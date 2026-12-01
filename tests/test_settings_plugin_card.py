@@ -1,18 +1,22 @@
-"""The Settings page must carry the vendor-plugin switches (CUR-368).
+"""The Settings page must keep its vendor-plugin switches (CUR-368).
 
-Operator, 2026-12-01: "in which settings are these plugin toggles?" — and the honest
-answer on this line was "nowhere in the UI". The toggle existed as
-``GET/POST /api/settings/plugins`` and had already provisioned ``agy`` in 14.6 s, but
-the 6-page UI rewrite never grew a card for it, so the only way to flip a vendor was
-curl. That is the exact way this feature can rot again: every backend test passes
-while the operator cannot reach the control.
+This is the STAGING variant of the card test. Staging's card is the older,
+server-rendered design: Jinja loops ``payload.plugins`` into rows
+(``pluginToggle_<name>``) and its toggle JS uses the ``box``/``want`` names —
+it does NOT use prod's client-rendered ``pluginRows`` container. Both designs
+share the same backend, the same endpoints and — since 2026-12-01 — the same
+sign-in flow and the same audit strip.
 
-Pinned here against the REAL renderer, not the template source:
+The reason this file exists is the same on both lines: every backend test can
+pass while the page never grew (or lost) the control, and the operator finds
+out by going looking for it. Pinned here against the REAL renderer:
 
-1. the card exists on the SERVED page, with the container the JS fills;
+1. the card exists on the SERVED page, one toggle per optional vendor;
 2. it reads and writes the SAME endpoint the backend serves, both verbs;
-3. a failed toggle puts the checkbox back — the server rolls the toggle back, and a
-   control that disagrees with the gateway is worse than no control.
+3. a failed toggle puts the checkbox back — the server rolls the toggle back,
+   and a control that disagrees with the gateway is worse than no control;
+4. the sign-in the gemini toggle starts is reachable from the page (URL link,
+   code box, submit), and the audit strip that proves install/uninstall is on it.
 
 The script block itself is parse-checked by ``test_rendered_scripts_parse.py``.
 """
@@ -38,7 +42,7 @@ def cfg():
     }
     c.profiles = {"agy-test": {"chain": [{"provider": "gemini-sub",
                                           "model": "gemini-4-neon"}]}}
-    c.server = {"port": 8734}
+    c.server = {"port": 8735}
     return c
 
 
@@ -52,11 +56,10 @@ def test_the_settings_page_renders_the_vendor_plugin_card(cfg, engine):
     assert "<h2>Vendor plugins</h2>" in html
 
 
-def test_the_card_has_the_container_the_script_fills(cfg, engine):
-    """Without #pluginRows the script returns early and the card stays empty forever."""
+def test_one_toggle_per_optional_vendor_is_server_rendered(cfg, engine):
     html = page(cfg, engine)
-    assert 'id="pluginRows"' in html
-    assert 'id="agyStatus"' in html
+    for vendor in ("commandcode", "opencode", "deepseek", "gemini"):
+        assert f'pluginToggle_{vendor}' in html, vendor
 
 
 def test_it_talks_to_the_endpoint_the_backend_actually_serves(cfg, engine):
@@ -69,13 +72,13 @@ def test_it_talks_to_the_endpoint_the_backend_actually_serves(cfg, engine):
 def test_a_rejected_toggle_puts_the_checkbox_back(cfg, engine):
     """The server rolls a failed toggle back; the checkbox has to follow it."""
     html = page(cfg, engine)
-    assert "input.checked = !wanted" in html
+    assert "box.checked = !want" in html
 
 
 def test_it_says_when_it_is_downloading_the_binary(cfg, engine):
     """280 MB with no message is indistinguishable from a hang."""
     html = page(cfg, engine)
-    assert "280 MB" in html
+    assert "provisions the" in html
 
 
 def test_the_card_carries_the_sign_in_flow(cfg, engine):
