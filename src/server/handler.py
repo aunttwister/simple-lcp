@@ -1387,6 +1387,14 @@ def _build_routes() -> RouteTable:
           lambda h, p: h._serve_plugin_toggles_api())
     t.post("api.settings.plugins.update", exact("/api/settings/plugins"),
            lambda h, p: h._serve_plugin_toggle_update_api())
+    # The sign-in session the gemini toggle starts: state, code submit, cancel.
+    # Same admin guard as the toggles — it spawns a process and mints tokens.
+    t.get("api.settings.plugins.login", exact("/api/settings/plugins/login"),
+          lambda h, p: h._serve_plugin_login_api())
+    t.post("api.settings.plugins.login", exact("/api/settings/plugins/login"),
+           lambda h, p: h._serve_plugin_login_update_api())
+    t.post("api.settings.plugins.login.cancel", exact("/api/settings/plugins/login/cancel"),
+           lambda h, p: h._serve_plugin_login_cancel_api())
     t.get("api.settings.relay", exact("/api/settings/relay"),
           lambda h, p: h._serve_relay_settings_api())
     t.get("api.routing.status", exact("/api/routing/status"),

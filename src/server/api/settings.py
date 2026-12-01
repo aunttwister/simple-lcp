@@ -578,15 +578,33 @@ class SettingsEndpoints:
         live so the page can show "installed, v1.5.20" rather than guess.
         """
         from ...api import plugin_toggles
+        from ...api import agy_login
         from ...api.tools import agy_cli
         from ...api.cost_cache import get_settings
         settings = _ep.resolve_service("settings", fallback=get_settings)
+        # Recent plugin/tool changes straight from the audit log: the operator
+        # asked to SEE that install/uninstall happened, in the page, without
+        # opening docker logs.
+        recent = self._recent_plugin_events()
         self._send_json({
             "plugins": plugin_toggles.describe(settings),
             "tools": {"agy": agy_cli.status().as_dict()},
             "optional": list(plugin_toggles.OPTIONAL_PLUGINS),
             "default_enabled": list(plugin_toggles.DEFAULT_ENABLED),
+            "login": agy_login.manager.status(),
+            "recent_events": recent,
         })
+
+    _PLUGIN_EVENT_ACTIONS = ("plugin.toggle", "agy.install", "agy.uninstall", "agy.login")
+
+    def _recent_plugin_events(self, limit: int = 8) -> list[dict]:
+        """The last plugin/tool audit rows, oldest last, for the card's log strip."""
+        try:
+            from ...api import audit as audit_mod
+            rows = audit_mod.recent_actions(self._PLUGIN_EVENT_ACTIONS, limit=limit)
+        except Exception:  # noqa: BLE001 — the log strip must never break the page
+            return []
+        return rows
 
     def _serve_plugin_toggle_update_api(self):
         """POST /api/settings/plugins — flip one vendor on or off.
@@ -597,6 +615,7 @@ class SettingsEndpoints:
         while ``agy`` is missing would leave a provider that answers nothing.
         """
         from ...api import plugin_toggles
+        from ...api import agy_login
         from ...api.cost_cache import get_settings
         try:
             body = self._read_body()
@@ -611,13 +630,23 @@ class SettingsEndpoints:
 
         settings = _ep.resolve_service("settings", fallback=get_settings)
         tool_report = None
+        events: list[dict] = []
+        login_report: dict | None = None
 
         if name in plugin_toggles.TOOL_FOR_PLUGIN and enabled:
             from ...api.tools import agy_cli
             try:
                 tool_report = agy_cli.install().as_dict()
+                events.append({"event": "agy_install_done", "version": tool_report.get("version")})
+                try:
+                    self._audit("agy.install", version=tool_report.get("version"),
+                                path=tool_report.get("path"))
+                except Exception:  # noqa: BLE001 — audit must never fail the toggle
+                    pass
             except agy_cli.AgyToolError as exc:
-                self._send_json({"error": str(exc), "name": name, "enabled": False}, 502)
+                self._send_json({"error": str(exc), "name": name, "enabled": False,
+                                 "events": [{"event": "agy_install_failed",
+                                             "detail": str(exc)}]}, 502)
                 return
 
         try:
@@ -628,7 +657,31 @@ class SettingsEndpoints:
 
         if name in plugin_toggles.TOOL_FOR_PLUGIN and not enabled:
             from ...api.tools import agy_cli
-            tool_report = {"uninstalled": agy_cli.uninstall()}
+            # A pending sign-in is part of the plugin's state: off means it dies
+            # WITH the binary, not outliving it as a half-open OAuth flow.
+            killed = agy_login.manager.cancel("plugin disabled")
+            agy_login.manager.reset()
+            un = agy_cli.uninstall()
+            tool_report = {"uninstalled": un}
+            events.append({"event": "agy_uninstall_done", "removed": un.get("removed")})
+            try:
+                self._audit("agy.uninstall", removed=un.get("removed"),
+                            leftovers=un.get("leftovers"))
+                if killed.get("state") != "idle":
+                    self._audit("agy.login.cancelled", state=killed.get("state"))
+            except Exception:  # noqa: BLE001 — audit must never fail the toggle
+                pass
+
+        if name in plugin_toggles.TOOL_FOR_PLUGIN and enabled:
+            # The sign-in starts HERE, at enable, from the toggle itself — not
+            # from a separate docker exec. The response carries the authorize
+            # URL; the card turns it into a link and a code box.
+            try:
+                login_report = agy_login.manager.start()
+            except agy_login.AgyLoginError as exc:
+                login_report = {"state": "failed", "detail": str(exc), "url": ""}
+            except Exception as exc:  # noqa: BLE001 — never break the toggle on login
+                login_report = {"state": "failed", "detail": str(exc), "url": ""}
 
         # Reconcile whichever registry this process serves requests from: the
         # runtime's when bound, the module singleton otherwise.
@@ -649,5 +702,49 @@ class SettingsEndpoints:
             "enabled": enabled,
             "registry": reconciled,
             "tool": tool_report,
+            "login": login_report or agy_login.manager.status(),
+            "events": events,
             "plugins": plugin_toggles.describe(settings),
         })
+
+    def _serve_plugin_login_api(self):
+        """GET /api/settings/plugins/login — the sign-in session's live state."""
+        from ...api import agy_login
+        self._send_json(agy_login.manager.status())
+
+    def _serve_plugin_login_update_api(self):
+        """POST /api/settings/plugins/login — submit the pasted code.
+
+        Body ``{code: "<paste>"}``. The pasted value is the OAuth authorization
+        code, or the full URL the browser landed on — the CLI accepts either.
+        The code is NEVER audited or logged; only the outcome is.
+        """
+        from ...api import agy_login
+        try:
+            body = self._read_body()
+        except Exception:
+            self._send_json({"error": "invalid JSON body"}, 400)
+            return
+        code = (body.get("code") or "").strip()
+        if not code:
+            self._send_json({"error": "expected {code: str}"}, 400)
+            return
+        try:
+            result = agy_login.manager.submit(code)
+        except agy_login.AgyLoginError as exc:
+            self._send_json({"error": str(exc), "state": "failed"}, 400)
+            return
+        try:
+            # Detail only — never the code itself (audit redacts *_token keys,
+            # and a code does not match those, so it must simply not be passed).
+            self._audit("agy.login", outcome=result.get("state"))
+        except Exception:  # noqa: BLE001 — audit must never fail the toggle
+            pass
+        status_code = 200 if result.get("state") == "done" else 502
+        self._send_json({"ok": result.get("state") == "done", **result}, status_code)
+
+    def _serve_plugin_login_cancel_api(self):
+        """POST /api/settings/plugins/login — abandon the pending sign-in."""
+        from ...api import agy_login
+        result = agy_login.manager.cancel("cancelled by operator")
+        self._send_json({"ok": True, **result})

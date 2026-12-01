@@ -150,6 +150,45 @@
           Always loaded: <span class="mono">local, llamacpp, anthropic</span> — no account, no switch.
         </div>
         <div class="set-foot-meta" id="pluginTogglesStatus" role="status" aria-live="polite" style="display:none"></div>
+
+        {# The Google sign-in the gemini toggle starts. The authorize URL is #}
+        {# produced by the SERVER spawning `agy acp --login`; the operator only #}
+        {# ever pastes the code the redirected page shows. #}
+        <div id="agyLogin" style="display:none;margin-top:.9rem">
+          <div class="set-row">
+            <div class="set-row-label">
+              <b>Google sign-in</b>
+              <span>Open the link, sign in, then paste the code (or the whole URL you land on) here.</span>
+            </div>
+            <span class="sc-pill" id="agyLoginState">pending</span>
+          </div>
+          <div class="set-fields-2" style="margin-top:.5rem">
+            <div class="sc-field">
+              <label for="agyLoginUrl">Authorize URL</label>
+              <a id="agyLoginUrl" href="#" target="_blank" rel="noopener noreferrer">Open Google sign-in</a>
+            </div>
+            <div class="sc-field">
+              <label for="agyLoginCode">Authorization code</label>
+              <input id="agyLoginCode" type="text" autocomplete="off"
+                     placeholder="paste the code or the full redirect URL">
+            </div>
+          </div>
+          <div class="set-foot-actions" style="margin-top:.5rem">
+            <button type="button" class="btn btn-primary btn-sm" id="agyLoginSubmit">Finish sign-in</button>
+            <button type="button" class="btn btn-outline btn-sm" id="agyLoginCancel">Cancel</button>
+          </div>
+          <div class="set-foot-meta" id="agyLoginStatus" role="status" aria-live="polite"></div>
+        </div>
+
+        {# What actually happened — straight from the audit log, so install and #}
+        {# uninstall are visible facts in the page, not just lines in docker logs. #}
+        <div class="set-row" style="margin-top:1rem">
+          <div class="set-row-label">
+            <b>Recent changes</b>
+            <span>From this gateway's audit log — who toggled what, and when agy was installed or removed.</span>
+          </div>
+        </div>
+        <div id="pluginEvents" class="muted" style="font-size:.8125rem">Loading&hellip;</div>
       </div>
     </div>
   </section>
@@ -221,6 +260,7 @@
       </div>
     </div>
   </section>
+
 
 </div>
 {% endblock %}
@@ -465,6 +505,11 @@
           if ((reg.added || []).length) parts.push('loaded ' + reg.added.join(', '));
           if ((reg.removed || []).length) parts.push('unloaded ' + reg.removed.join(', '));
           pluginStatus(name + (want ? ' on' : ' off') + (parts.length ? ' — ' + parts.join('; ') : '') + '.', true);
+          // The server spawns `agy acp --login` while enabling gemini; the URL
+          // rides in this same response. The events strip refreshes too, so
+          // the install/uninstall just performed is visible without docker logs.
+          if (want && name === 'gemini') { renderLogin(res.data.login); setTimeout(loginPolling, 1500); }
+          load();
         } else {
           box.checked = !want;
           if (label) label.textContent = box.checked ? 'Enabled' : 'Disabled';
@@ -499,5 +544,119 @@
       .finally(function () { runBtn.disabled = false; });
   });
 })();
+
+// ── Vendor plugin sign-in + audit strip (CUR-368) ──────────────────────────
+// The gemini toggle starts `agy acp --login` server-side; this block renders
+// its URL, submits the pasted code, and shows the audit rows that prove what
+// the toggles actually did. The row toggles themselves live in the block above.
+(function () {
+  var loginBox = document.getElementById('agyLogin');
+  if (!loginBox) return;
+  var loginUrlEl = document.getElementById('agyLoginUrl');
+  var loginCodeEl = document.getElementById('agyLoginCode');
+  var loginStateEl = document.getElementById('agyLoginState');
+  var loginStatusEl = document.getElementById('agyLoginStatus');
+  var loginSubmit = document.getElementById('agyLoginSubmit');
+  var loginCancel = document.getElementById('agyLoginCancel');
+  var eventsEl = document.getElementById('pluginEvents');
+
+  function renderLogin(login) {
+    var st = (login && login.state) || 'idle';
+    var needs = st === 'pending' || st === 'failed' || st === 'submitting';
+    loginBox.style.display = needs ? '' : 'none';
+    if (!needs) return;
+    loginStateEl.textContent = st;
+    loginStateEl.className = 'sc-pill' + (st === 'failed' ? '' : ' on');
+    if (login.url) {
+      loginUrlEl.href = login.url;
+      loginUrlEl.textContent = 'Open Google sign-in ↗';
+    } else {
+      loginUrlEl.href = '#';
+      loginUrlEl.textContent = 'no URL yet — reload';
+    }
+    loginStatusEl.textContent = (login.detail || '').slice(0, 300);
+    loginSubmit.disabled = st === 'submitting';
+  }
+
+  function loginPolling() {
+    fetch('/api/settings/plugins/login', {credentials: 'same-origin'})
+      .then(function (r) { return r.json(); })
+      .then(renderLogin)
+      .catch(function () {});
+  }
+
+  function fmtEvent(e) {
+    var when = (e.timestamp || '').replace('T', ' ').slice(0, 16);
+    var who = e.actor || 'unknown';
+    var what = e.action || '';
+    var d = e.detail || {};
+    if (what === 'plugin.toggle') what = (d.plugin || '?') + ' switched ' + (d.enabled ? 'ON' : 'OFF');
+    else if (what === 'agy.install') what = 'agy ' + (d.version || '') + ' installed';
+    else if (what === 'agy.uninstall') what = 'agy removed (' + ((d.removed || []).length) + ' files)';
+    else if (what === 'agy.login') what = 'Google sign-in ' + (d.outcome || '');
+    else if (what === 'agy.login.cancelled') what = 'sign-in cancelled';
+    return when + ' UTC — ' + what + ' — ' + who;
+  }
+
+  function renderEvents(events) {
+    if (!eventsEl) return;
+    if (!events || !events.length) { eventsEl.textContent = 'No plugin changes recorded yet.'; return; }
+    eventsEl.textContent = '';
+    events.forEach(function (e) {
+      var line = document.createElement('div');
+      line.textContent = fmtEvent(e);
+      eventsEl.appendChild(line);
+    });
+  }
+
+  function load() {
+    return fetch('/api/settings/plugins', {credentials: 'same-origin'})
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        renderLogin(data.login);
+        renderEvents(data.recent_events);
+      })
+      .catch(function () {
+        if (eventsEl) eventsEl.textContent = 'Could not read the plugin state.';
+      });
+  }
+
+  loginSubmit.addEventListener('click', function () {
+    var code = (loginCodeEl.value || '').trim();
+    if (!code) { loginStatusEl.textContent = 'Paste the code (or the full redirect URL) first.'; return; }
+    loginSubmit.disabled = true;
+    loginStatusEl.textContent = 'Verifying the token with Google…';
+    fetch('/api/settings/plugins/login', {
+      method: 'POST', credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({code: code})
+    }).then(function (r) {
+      return r.json().then(function (d) { return {ok: r.ok, data: d}; });
+    }).then(function (res) {
+      loginSubmit.disabled = false;
+      if (res.ok) {
+        loginCodeEl.value = '';
+        loginStatusEl.textContent = 'Signed in — the Gemini provider can take turns now.';
+        renderLogin({state: 'done'});
+        load();
+      } else {
+        renderLogin({state: 'failed', detail: res.data.error || res.data.detail || 'sign-in failed'});
+        load();
+      }
+    }).catch(function () {
+      loginSubmit.disabled = false;
+      loginStatusEl.textContent = 'Sign-in failed.';
+    });
+  });
+
+  loginCancel.addEventListener('click', function () {
+    fetch('/api/settings/plugins/login/cancel', {method: 'POST', credentials: 'same-origin'})
+      .then(function () { renderLogin({state: 'idle'}); load(); });
+  });
+
+  setInterval(loginPolling, 30000);
+  load();
+})();
+
 </script>
 {% endblock %}
