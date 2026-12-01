@@ -119,7 +119,42 @@
     </div>
   </section>
 
-  {# ══ 3. BACKGROUND CONVERSATION TITLING ═══════════════════════════════════ #}
+  {# ══ 3. VENDOR PLUGINS (opt-in cost providers) ═══════════════════════════ #}
+  <section class="set-section">
+    <div class="set-aside">
+      <h2>Vendor plugins</h2>
+      <p>
+        Which cost-account vendors this gateway loads. A vendor that is off is not
+        instantiated at all: no credit reads, no request rows, no credential slot, and
+        no panel on Spend. Turning one on loads it immediately — no restart.
+      </p>
+    </div>
+    <div class="set-card">
+      <div class="set-card-body">
+        {% for p in payload.plugins %}
+        <div class="set-row" data-plugin="{{ p.name }}">
+          <div class="set-row-label">
+            <b>{{ p.name }}</b>
+            <span>{{ p.description }}</span>
+            {% if p.tool %}<span>Enabling this provisions the <code>{{ p.tool }}</code> CLI; disabling it removes the binary.</span>{% endif %}
+          </div>
+          <label class="toggle" for="pluginToggle_{{ p.name }}">
+            <input type="checkbox" class="plugin-toggle" id="pluginToggle_{{ p.name }}"
+                   data-plugin="{{ p.name }}"{% if p.enabled %} checked{% endif %}>
+            <span class="toggle-track" aria-hidden="true"></span>
+            <span class="toggle-label" id="pluginToggleText_{{ p.name }}">{% if p.enabled %}Enabled{% else %}Disabled{% endif %}</span>
+          </label>
+        </div>
+        {% endfor %}
+        <div class="set-foot-meta" id="pluginTogglesHelp">
+          Always loaded: <span class="mono">local, llamacpp, anthropic</span> — no account, no switch.
+        </div>
+        <div class="set-foot-meta" id="pluginTogglesStatus" role="status" aria-live="polite" style="display:none"></div>
+      </div>
+    </div>
+  </section>
+
+  {# ══ 4. BACKGROUND CONVERSATION TITLING ═══════════════════════════════════ #}
   <section class="set-section">
     <div class="set-aside">
       <h2>Conversation titling</h2>
@@ -395,6 +430,52 @@
         status.textContent = 'Save failed.';
         status.style.color = 'hsl(var(--red-fg))';
       }).finally(function () { btn.disabled = false; });
+  });
+
+  // ── Vendor plugin toggles ────────────────────────────────────────────────
+  // Each switch posts to /api/settings/plugins, which persists the choice AND
+  // reconciles the live registry in the same call, so the panel on Spend
+  // appears/disappears without a restart. The switch is reverted on failure:
+  // showing "enabled" after the server refused would be a lie about state.
+  function pluginStatus(msg, ok) {
+    var el = document.getElementById('pluginTogglesStatus');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.style.color = ok === false ? 'hsl(var(--red-fg))' : (ok ? 'hsl(var(--green-fg))' : '');
+    el.style.display = msg ? '' : 'none';
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.plugin-toggle'), function (box) {
+    box.addEventListener('change', function () {
+      var name = box.getAttribute('data-plugin');
+      var want = box.checked;
+      var label = document.getElementById('pluginToggleText_' + name);
+      box.disabled = true;
+      pluginStatus('Switching ' + name + '…', null);
+      fetch('/api/settings/plugins', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({name: name, enabled: want})
+      }).then(function (r) {
+        return r.json().then(function (data) { return {ok: r.ok, data: data}; });
+      }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          if (label) label.textContent = want ? 'Enabled' : 'Disabled';
+          var reg = res.data.registry || {};
+          var parts = [];
+          if ((reg.added || []).length) parts.push('loaded ' + reg.added.join(', '));
+          if ((reg.removed || []).length) parts.push('unloaded ' + reg.removed.join(', '));
+          pluginStatus(name + (want ? ' on' : ' off') + (parts.length ? ' — ' + parts.join('; ') : '') + '.', true);
+        } else {
+          box.checked = !want;
+          if (label) label.textContent = box.checked ? 'Enabled' : 'Disabled';
+          pluginStatus((res.data && res.data.error) || 'Switch failed.', false);
+        }
+      }).catch(function () {
+        box.checked = !want;
+        if (label) label.textContent = box.checked ? 'Enabled' : 'Disabled';
+        pluginStatus('Switch failed.', false);
+      }).finally(function () { box.disabled = false; });
+    });
   });
 
   if (runBtn) runBtn.addEventListener('click', function () {

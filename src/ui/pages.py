@@ -863,6 +863,15 @@ def settings_payload(config=None) -> dict:
             return default
 
     from ..api import smart_routing as _sr
+    # Vendor plugins: the toggle list is read from the SAME store the boot path
+    # and /api/settings/plugins read, so the switch the operator sees always
+    # matches the registry the server actually built.
+    plugins: list[dict] = []
+    try:
+        from ..api import plugin_toggles
+        plugins = plugin_toggles.describe()
+    except Exception:  # noqa: BLE001 — the page must render, not 500
+        plugins = []
     return {
         "titling": {
             "enabled": bool(section.get("enabled", True)),
@@ -875,6 +884,8 @@ def settings_payload(config=None) -> dict:
         },
         "models": models,
         "models_json": _json.dumps(models),
+        "plugins": plugins,
+        "plugins_json": _json.dumps(plugins),
         "smart_classifier": _sr.get_classifier_config(config),
         "classifier_models": _sr.available_classifier_models(config),
     }
