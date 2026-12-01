@@ -274,3 +274,27 @@ def test_toggle_disable_kills_the_login_and_uninstalls(monkeypatch, fake_tools):
     # the login session did not outlive the plugin
     assert sent["obj"]["login"]["state"] != "pending"
 
+
+
+def test_the_production_singleton_resolves_tools_lazily():
+    """The live defect: manager = LoginManager() had _tools=None, so the first
+    real toggle died with "'NoneType' object has no attribute 'status'" while
+    every test (which injects a fake) passed. The singleton must lazy-resolve."""
+    m = agy_login.LoginManager()          # no injection — production shape
+    from src.api.tools import agy_cli
+    assert m._tools is agy_cli
+
+
+def test_an_empty_binary_dir_still_yields_a_clear_error(tmp_path):
+    """Not-installed must name the remedy, not crash on None."""
+    empty = tmp_path / "nope"
+    class T:
+        def status(self):
+            return agy_cli.status(empty)
+        def child_env(self):
+            return agy_cli.child_env(empty)
+        def signed_in(self, timeout_s=30, force=False):
+            return False
+    m = agy_login.LoginManager(T())
+    with pytest.raises(agy_login.AgyLoginError, match="not installed"):
+        m.start()

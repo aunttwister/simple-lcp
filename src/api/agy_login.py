@@ -71,8 +71,20 @@ class LoginManager:
     """One pending ``agy acp --login`` at a time, on the shared credential HOME."""
 
     def __init__(self, tools_module: Any = None):
-        self._tools = tools_module
+        # ``tools_module`` is for tests only. Production resolves the real
+        # agy_cli lazily on first use: a module-level singleton constructed at
+        # import time must not capture a half-initialized dependency — the
+        # first live toggle crashed with "'NoneType' object has no attribute
+        # 'status'" because the singleton held _tools=None.
+        self._injected = tools_module
         self._state = LoginState()
+
+    @property
+    def _tools(self):
+        if self._injected is not None:
+            return self._injected
+        from .tools import agy_cli  # lazy: the singleton outlives import order
+        return agy_cli
 
     # ── status ──────────────────────────────────────────────────────────
     def _expired(self) -> bool:
