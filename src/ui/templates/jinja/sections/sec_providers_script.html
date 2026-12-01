@@ -221,7 +221,7 @@ $t(loadPresets);
 // probes a provider that is not being called, which is why a pair can sit here
 // at "no data" indefinitely and why a six-week-old last success can still show
 // 100% uptime.
-var PH = {cells:{}, chains:{}, provs:[], profs:[], index:{}, sel:null, summary:{}, notice:null, pmeta:{}};
+var PH = {cells:{}, chains:{}, provs:[], profs:[], index:{}, sel:null, summary:{}, notice:null, pmeta:{}, testPick:{}};
 
 function phEsc(s){
   return String(s == null ? '' : s)
@@ -241,6 +241,48 @@ function phBase(prof, prov){
 function phModel(prof, prov){
   var hit = (PH.chains[prof] || []).filter(function(s){ return s.provider === prov; })[0];
   return hit ? (hit.model || '') : '';
+}
+
+// Every model this provider is REGISTERED to serve, in declared order — read
+// from /api/providers, which is the same source the Configuration tab shows.
+// Never a fixed list: a provider registered a minute ago has its models here.
+function phModelsOf(prov){
+  var m = (PH.pmeta || {})[prov] || {};
+  var out = [], seen = {};
+  (m.models || []).forEach(function(x){
+    if(x && !seen[x]){ seen[x] = 1; out.push(x); }
+  });
+  // A model only a chain step names is still a model this endpoint can be
+  // asked for, so it is probeable even when the row's catalogue lags.
+  Object.keys(PH.chains || {}).forEach(function(p){
+    (PH.chains[p] || []).forEach(function(s){
+      if(s && s.provider === prov && s.model && !seen[s.model]){ seen[s.model] = 1; out.push(s.model); }
+    });
+  });
+  return out;
+}
+
+// The model a probe for THIS pair should use: the operator's explicit pick if
+// they made one, else the model this chain step routes to, else the provider's
+// first registered model. Mirrors the server's own resolution order.
+function phTestModel(prof, prov){
+  var key = prof + '|' + prov;
+  if(PH.testPick && PH.testPick[key]) return PH.testPick[key];
+  var chainModel = phModel(prof, prov);
+  var models = phModelsOf(prov);
+  if(chainModel && models.indexOf(chainModel) !== -1) return chainModel;
+  return models.length ? models[0] : chainModel;
+}
+
+function phPickTestModel(model){
+  if(!PH.sel) return;
+  PH.testPick = PH.testPick || {};
+  PH.testPick[PH.sel.prof + '|' + PH.sel.prov] = model;
+  // The choice is state, not a DOM value: phPanel rebuilds this detail column
+  // after every action, and a bare <select> value would revert to its first
+  // option — the operator's pick would silently change under them.
+  PH.notice = null;
+  phPanel(PH.sel.prof, PH.sel.prov);
 }
 
 function loadProviderHealth(){
@@ -572,9 +614,31 @@ function phPanel(prof, prov){
   }
 
   var base = phBase(prof, prov);
+  // Test-with-model: the probe must name a model the ENDPOINT serves, and the
+  // operator gets to choose it — same control as the registration form. It
+  // defaults to the model THIS chain step routes to, because that is the link
+  // the operator is asking about when the pair reads dead.
+  var tested = phTestModel(prof, prov);
+  var provModels = phModelsOf(prov);
+  h += '<div class="ph-cp-testrow">';
+  if(provModels.length > 1){
+    h += '<label class="ph-test-label" for="phTestModel-' + phId(prof) + '-' + phId(prov) + '">Test with model</label>';
+    h += '<select class="form-select ph-test-select" id="phTestModel-' + phId(prof) + '-' + phId(prov)
+       + '" onchange="phPickTestModel(this.value)" title="The model id sent to the endpoint for this probe">';
+    provModels.forEach(function(m){
+      h += '<option value="' + phEsc(m) + '"' + (m === tested ? ' selected' : '') + '>' + phEsc(m) + '</option>';
+    });
+    h += '</select>';
+  } else if(provModels.length === 1){
+    h += '<span class="ph-test-label">Test model</span><span class="mono ph-test-one">' + phEsc(provModels[0]) + '</span>';
+  } else {
+    h += '<span class="ph-test-label" style="color:hsl(var(--amber-fg))">No model registered for this provider — add one on the Configuration tab before testing</span>';
+  }
+  h += '</div>';
   h += '<div class="ph-cp-actions">';
   if(es.length) h += '<button class="btn-sm" onclick="phAct(\'reset\')" title="Clear this pair\'s breaker state to healthy">Reset breaker</button>';
-  h += '<button class="btn-sm" onclick="phAct(\'test\')" title="Send one minimal completion to this provider\'s base URL now">Test connection</button>';
+  h += '<button class="btn-sm" onclick="phAct(\'test\')" title="Send one minimal completion to this provider\'s base URL now"'
+     + (provModels.length ? '' : ' disabled') + '>Test connection</button>';
   if(inChain){
     h += '<button class="btn-sm" onclick="phAct(\'degrade\')" title="Force this pair to degraded until reset">Degrade</button>';
     h += '<button class="btn-sm" onclick="phAct(\'kill\')" title="Force this pair to dead until reset">Kill</button>';
@@ -608,15 +672,35 @@ function phAct(kind){
   if(kind === 'reset')
     p = api('POST','/api/circuit-breaker/reset',{provider:s.prov, base_url:base, profile:s.prof});
   else if(kind === 'test')
-    p = api('POST','/api/providers/test',{provider:s.prov, api_base:base});
+    // Model AND profile travel together: the server probes this profile's chain
+    // model for this provider, which is the link the operator asked about. A
+    // probe with no model used to default to a literal "gpt-3.5-turbo" and every
+    // namespaced vendor answered 400 unsupported_model — a working provider
+    // reported as broken.
+    p = api('POST','/api/providers/test',{provider:s.prov, api_base:base,
+                                         profile:s.prof,
+                                         model:phTestModel(s.prof, s.prov)});
   else
     p = api('POST','/api/providers/' + encodeURIComponent(s.prov) + '/toggle',{profile:s.prof, action:kind});
 
   phMsg('Working…', '');
   p.then(function(d){
-    var ok = !!(d && !d.error && (d.ok || d.status || d.success || d.latency_ms != null));
-    var text = (ok ? 'Done' : 'Not applied') + ' — ' + JSON.stringify(d).slice(0, 400);
-    phMsg(text, ok ? 'ok' : 'err');
+    if(kind !== 'test'){
+      var ok = !!(d && !d.error && (d.ok || d.status || d.success || d.latency_ms != null));
+      phMsg((ok ? 'Done' : 'Not applied') + ' — ' + JSON.stringify(d).slice(0, 400), ok ? 'ok' : 'err');
+      loadProviderHealth();
+      return;
+    }
+    // A connection test has exactly two outcomes and the reader wants the
+    // verdict in words, not a JSON blob. Always say WHICH model was probed —
+    // without it an unsupported-model answer reads as a provider fault.
+    var tested = (d && d.tested_model) ? d.tested_model : phTestModel(s.prof, s.prov);
+    if(d && d.ok){
+      phMsg('Connected — probed ' + tested + ' (HTTP ' + (d.status || 200) + ')', 'ok');
+    } else {
+      var err = (d && d.error) || ('HTTP ' + ((d && d.status) || '?') + ' failed');
+      phMsg('Not connected — probed ' + tested + ': ' + err, 'err');
+    }
     loadProviderHealth();
   }).catch(function(e){
     phMsg('Request failed: ' + e, 'err');

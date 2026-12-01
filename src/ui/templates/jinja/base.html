@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="/static/theme.css?v={{ cache_buster }}">
 {% block head_extra %}{% endblock %}
 </head>
-<body>
+<body class="{% block body_class %}{% endblock %}">
 <noscript>
   <div style="background:#7f1d1d;color:#fff;padding:0.75rem 1rem;text-align:center;font-size:0.85rem">
     This control plane needs JavaScript for live data, filters and the conversation panel. Enable it or pages will render static and incomplete.

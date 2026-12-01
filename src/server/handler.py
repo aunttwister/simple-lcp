@@ -1253,6 +1253,10 @@ def _build_routes() -> RouteTable:
     # so it cannot shadow the per-profile `/{profile}/dashboard` suffix rule below.
     t.get("page.conversations", exact("/conversations"),
           lambda h, p: h._serve_conversations_page())
+    # The panel's "Pop out" target: one conversation in its own window. A
+    # sub-path of /conversations, so it sorts with the page it belongs to.
+    t.get("page.conversation_view", exact("/conversations/view"),
+          lambda h, p: h._serve_conversation_view_page())
     # Legacy URL: the live table now heads /conversations, so this redirects there.
     t.get("page.in_progress", exact("/in-progress"),
           lambda h, p: h._serve_in_progress_page())

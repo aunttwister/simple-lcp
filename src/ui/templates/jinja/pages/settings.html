@@ -119,81 +119,7 @@
     </div>
   </section>
 
-  {# ══ 3. VENDOR PLUGINS (opt-in cost providers) ═══════════════════════════ #}
-  <section class="set-section">
-    <div class="set-aside">
-      <h2>Vendor plugins</h2>
-      <p>
-        Which cost-account vendors this gateway loads. A vendor that is off is not
-        instantiated at all: no credit reads, no request rows, no credential slot, and
-        no panel on Spend. Turning one on loads it immediately — no restart.
-      </p>
-    </div>
-    <div class="set-card">
-      <div class="set-card-body">
-        {% for p in payload.plugins %}
-        <div class="set-row" data-plugin="{{ p.name }}">
-          <div class="set-row-label">
-            <b>{{ p.name }}</b>
-            <span>{{ p.description }}</span>
-            {% if p.tool %}<span>Enabling this provisions the <code>{{ p.tool }}</code> CLI; disabling it removes the binary.</span>{% endif %}
-          </div>
-          <label class="toggle" for="pluginToggle_{{ p.name }}">
-            <input type="checkbox" class="plugin-toggle" id="pluginToggle_{{ p.name }}"
-                   data-plugin="{{ p.name }}"{% if p.enabled %} checked{% endif %}>
-            <span class="toggle-track" aria-hidden="true"></span>
-            <span class="toggle-label" id="pluginToggleText_{{ p.name }}">{% if p.enabled %}Enabled{% else %}Disabled{% endif %}</span>
-          </label>
-        </div>
-        {% endfor %}
-        <div class="set-foot-meta" id="pluginTogglesHelp">
-          Always loaded: <span class="mono">local, llamacpp, anthropic</span> — no account, no switch.
-        </div>
-        <div class="set-foot-meta" id="pluginTogglesStatus" role="status" aria-live="polite" style="display:none"></div>
-
-        {# The Google sign-in the gemini toggle starts. The authorize URL is #}
-        {# produced by the SERVER spawning `agy acp --login`; the operator only #}
-        {# ever pastes the code the redirected page shows. #}
-        <div id="agyLogin" style="display:none;margin-top:.9rem">
-          <div class="set-row">
-            <div class="set-row-label">
-              <b>Google sign-in</b>
-              <span>Open the link, sign in, then paste the code (or the whole URL you land on) here.</span>
-            </div>
-            <span class="sc-pill" id="agyLoginState">pending</span>
-          </div>
-          <div class="set-fields-2" style="margin-top:.5rem">
-            <div class="sc-field">
-              <label for="agyLoginUrl">Authorize URL</label>
-              <a id="agyLoginUrl" href="#" target="_blank" rel="noopener noreferrer">Open Google sign-in</a>
-            </div>
-            <div class="sc-field">
-              <label for="agyLoginCode">Authorization code</label>
-              <input id="agyLoginCode" type="text" autocomplete="off"
-                     placeholder="paste the code or the full redirect URL">
-            </div>
-          </div>
-          <div class="set-foot-actions" style="margin-top:.5rem">
-            <button type="button" class="btn btn-primary btn-sm" id="agyLoginSubmit">Finish sign-in</button>
-            <button type="button" class="btn btn-outline btn-sm" id="agyLoginCancel">Cancel</button>
-          </div>
-          <div class="set-foot-meta" id="agyLoginStatus" role="status" aria-live="polite"></div>
-        </div>
-
-        {# What actually happened — straight from the audit log, so install and #}
-        {# uninstall are visible facts in the page, not just lines in docker logs. #}
-        <div class="set-row" style="margin-top:1rem">
-          <div class="set-row-label">
-            <b>Recent changes</b>
-            <span>From this gateway's audit log — who toggled what, and when agy was installed or removed.</span>
-          </div>
-        </div>
-        <div id="pluginEvents" class="muted" style="font-size:.8125rem">Loading&hellip;</div>
-      </div>
-    </div>
-  </section>
-
-  {# ══ 4. BACKGROUND CONVERSATION TITLING ═══════════════════════════════════ #}
+  {# ══ 3. BACKGROUND CONVERSATION TITLING ═══════════════════════════════════ #}
   <section class="set-section">
     <div class="set-aside">
       <h2>Conversation titling</h2>
@@ -261,6 +187,75 @@
     </div>
   </section>
 
+  {# ══ 4. OPTIONAL VENDOR PLUGINS (CUR-368) ═════════════════════════════════ #}
+  {# Each optional vendor pulls in code a deployment that does not use it should #}
+  {# never carry, and Gemini also a 280 MB native CLI. Off means UNLOADED: the #}
+  {# plugin leaves the cost registry, and for Gemini the agy binary and its #}
+  {# credential state go with it. The row is rendered from what the server says #}
+  {# it did, not from the checkbox position, because "on but no binary" is a #}
+  {# state the operator must never be left in. 'local' is deliberately absent: #}
+  {# it is the default path and has no off switch. #}
+  <section class="set-section">
+    <div class="set-aside">
+      <h2>Vendor plugins</h2>
+      <p>
+        Optional account integrations. Turning one off unloads it from this gateway so it stops
+        serving requests and writing cost rows. Turning <b>gemini</b> on provisions the Antigravity
+        CLI (<code>agy</code>) inside the container; turning it off deletes the binary and any
+        stored sign-in.
+      </p>
+    </div>
+    <div class="set-card">
+      <div class="set-card-body">
+        <div id="pluginRows" class="muted">Loading&hellip;</div>
+
+        {# The Google sign-in the gemini toggle starts. The authorize URL is #}
+        {# produced by the SERVER spawning `agy acp --login`; the operator only #}
+        {# ever pastes the code the redirected page shows. #}
+        <div id="agyLogin" style="display:none;margin-top:.9rem">
+          <div class="set-row">
+            <div class="set-row-label">
+              <b>Google sign-in</b>
+              <span>Open the link, sign in, then paste the code (or the whole URL you land on) here.</span>
+            </div>
+            <span class="sc-pill" id="agyLoginState">pending</span>
+          </div>
+          <div class="set-fields-2" style="margin-top:.5rem">
+            <div class="sc-field">
+              <label for="agyLoginUrl">Authorize URL</label>
+              <a id="agyLoginUrl" href="#" target="_blank" rel="noopener noreferrer">Open Google sign-in</a>
+            </div>
+            <div class="sc-field">
+              <label for="agyLoginCode">Authorization code</label>
+              <input id="agyLoginCode" type="text" autocomplete="off"
+                     placeholder="paste the code or the full redirect URL">
+            </div>
+          </div>
+          <div class="set-foot-actions" style="margin-top:.5rem">
+            <button type="button" class="btn btn-primary btn-sm" id="agyLoginSubmit">Finish sign-in</button>
+            <button type="button" class="btn btn-outline btn-sm" id="agyLoginCancel">Cancel</button>
+          </div>
+          <div class="set-foot-meta" id="agyLoginStatus" role="status" aria-live="polite"></div>
+        </div>
+
+        {# What actually happened — straight from the audit log, so install and #}
+        {# uninstall are visible facts in the page, not just lines in docker logs. #}
+        <div class="set-row" style="margin-top:1rem">
+          <div class="set-row-label">
+            <b>Recent changes</b>
+            <span>From this gateway's audit log — who toggled what, and when agy was installed or removed.</span>
+          </div>
+        </div>
+        <div id="pluginEvents" class="muted" style="font-size:.8125rem">Loading&hellip;</div>
+      </div>
+      <div class="set-card-foot">
+        <span class="set-foot-meta" id="agyStatus" role="status" aria-live="polite"></span>
+        <div class="set-foot-actions">
+          <button type="button" class="btn btn-outline btn-sm" id="pluginReload">Reload</button>
+        </div>
+      </div>
+    </div>
+  </section>
 
 </div>
 {% endblock %}
@@ -472,57 +467,6 @@
       }).finally(function () { btn.disabled = false; });
   });
 
-  // ── Vendor plugin toggles ────────────────────────────────────────────────
-  // Each switch posts to /api/settings/plugins, which persists the choice AND
-  // reconciles the live registry in the same call, so the panel on Spend
-  // appears/disappears without a restart. The switch is reverted on failure:
-  // showing "enabled" after the server refused would be a lie about state.
-  function pluginStatus(msg, ok) {
-    var el = document.getElementById('pluginTogglesStatus');
-    if (!el) return;
-    el.textContent = msg || '';
-    el.style.color = ok === false ? 'hsl(var(--red-fg))' : (ok ? 'hsl(var(--green-fg))' : '');
-    el.style.display = msg ? '' : 'none';
-  }
-  Array.prototype.forEach.call(document.querySelectorAll('.plugin-toggle'), function (box) {
-    box.addEventListener('change', function () {
-      var name = box.getAttribute('data-plugin');
-      var want = box.checked;
-      var label = document.getElementById('pluginToggleText_' + name);
-      box.disabled = true;
-      pluginStatus('Switching ' + name + '…', null);
-      fetch('/api/settings/plugins', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({name: name, enabled: want})
-      }).then(function (r) {
-        return r.json().then(function (data) { return {ok: r.ok, data: data}; });
-      }).then(function (res) {
-        if (res.ok && res.data.ok) {
-          if (label) label.textContent = want ? 'Enabled' : 'Disabled';
-          var reg = res.data.registry || {};
-          var parts = [];
-          if ((reg.added || []).length) parts.push('loaded ' + reg.added.join(', '));
-          if ((reg.removed || []).length) parts.push('unloaded ' + reg.removed.join(', '));
-          pluginStatus(name + (want ? ' on' : ' off') + (parts.length ? ' — ' + parts.join('; ') : '') + '.', true);
-          // The server spawns `agy acp --login` while enabling gemini; the URL
-          // rides in this same response. The events strip refreshes too, so
-          // the install/uninstall just performed is visible without docker logs.
-          if (want && name === 'gemini') { renderLogin(res.data.login); setTimeout(loginPolling, 1500); }
-          load();
-        } else {
-          box.checked = !want;
-          if (label) label.textContent = box.checked ? 'Enabled' : 'Disabled';
-          pluginStatus((res.data && res.data.error) || 'Switch failed.', false);
-        }
-      }).catch(function () {
-        box.checked = !want;
-        if (label) label.textContent = box.checked ? 'Enabled' : 'Disabled';
-        pluginStatus('Switch failed.', false);
-      }).finally(function () { box.disabled = false; });
-    });
-  });
-
   if (runBtn) runBtn.addEventListener('click', function () {
     runBtn.disabled = true;
     status.textContent = 'Titling…';
@@ -545,22 +489,37 @@
   });
 })();
 
-// ── Vendor plugin sign-in + audit strip (CUR-368) ──────────────────────────
-// The gemini toggle starts `agy acp --login` server-side; this block renders
-// its URL, submits the pasted code, and shows the audit rows that prove what
-// the toggles actually did. The row toggles themselves live in the block above.
+// ── Vendor plugins (CUR-368) ───────────────────────────────────────────────
+// The switch IS the feature, so the row reports what the server actually did
+// (registry added/removed, binary provisioned) instead of flipping a checkbox
+// and hoping. A failed toggle is rolled back server-side and the checkbox is
+// put back here, so the control can never disagree with the gateway.
 (function () {
+  var rowsEl = document.getElementById('pluginRows');
+  var statusEl = document.getElementById('agyStatus');
+  var reloadBtn = document.getElementById('pluginReload');
+  if (!rowsEl) return;
+
+  function describeTool(tool) {
+    if (!tool) return '';
+    return tool.installed
+      ? tool.name + ' ' + (tool.version || 'installed') + ' at ' + tool.path
+      : tool.name + ' not installed (' + (tool.detail || 'absent') + ')';
+  }
+
+  function say(text) { if (statusEl) statusEl.textContent = text || ''; }
+
+  // ── the Google sign-in the gemini toggle starts ──
   var loginBox = document.getElementById('agyLogin');
-  if (!loginBox) return;
   var loginUrlEl = document.getElementById('agyLoginUrl');
   var loginCodeEl = document.getElementById('agyLoginCode');
   var loginStateEl = document.getElementById('agyLoginState');
   var loginStatusEl = document.getElementById('agyLoginStatus');
   var loginSubmit = document.getElementById('agyLoginSubmit');
   var loginCancel = document.getElementById('agyLoginCancel');
-  var eventsEl = document.getElementById('pluginEvents');
 
   function renderLogin(login) {
+    if (!loginBox) return;
     var st = (login && login.state) || 'idle';
     var needs = st === 'pending' || st === 'failed' || st === 'submitting';
     loginBox.style.display = needs ? '' : 'none';
@@ -585,22 +544,33 @@
       .catch(function () {});
   }
 
+  // ── the audit-log strip: proof install/uninstall happened, in the page ──
+  var eventsEl = document.getElementById('pluginEvents');
   function fmtEvent(e) {
     var when = (e.timestamp || '').replace('T', ' ').slice(0, 16);
     var who = e.actor || 'unknown';
     var what = e.action || '';
+    var bits = [];
     var d = e.detail || {};
-    if (what === 'plugin.toggle') what = (d.plugin || '?') + ' switched ' + (d.enabled ? 'ON' : 'OFF');
-    else if (what === 'agy.install') what = 'agy ' + (d.version || '') + ' installed';
-    else if (what === 'agy.uninstall') what = 'agy removed (' + ((d.removed || []).length) + ' files)';
-    else if (what === 'agy.login') what = 'Google sign-in ' + (d.outcome || '');
-    else if (what === 'agy.login.cancelled') what = 'sign-in cancelled';
+    if (what === 'plugin.toggle') {
+      what = (d.plugin || '?') + ' switched ' + (d.enabled ? 'ON' : 'OFF');
+    } else if (what === 'agy.install') {
+      what = 'agy ' + (d.version || '') + ' installed';
+    } else if (what === 'agy.uninstall') {
+      what = 'agy removed (' + ((d.removed || []).length) + ' files)';
+    } else if (what === 'agy.login') {
+      what = 'Google sign-in ' + (d.outcome || '');
+    } else if (what === 'agy.login.cancelled') {
+      what = 'sign-in cancelled';
+    }
     return when + ' UTC — ' + what + ' — ' + who;
   }
-
   function renderEvents(events) {
     if (!eventsEl) return;
-    if (!events || !events.length) { eventsEl.textContent = 'No plugin changes recorded yet.'; return; }
+    if (!events || !events.length) {
+      eventsEl.textContent = 'No plugin changes recorded yet.';
+      return;
+    }
     eventsEl.textContent = '';
     events.forEach(function (e) {
       var line = document.createElement('div');
@@ -609,17 +579,114 @@
     });
   }
 
+  function render(data) {
+    rowsEl.textContent = '';
+    rowsEl.className = '';
+    var plugins = data.plugins || [];
+    if (!plugins.length) {
+      rowsEl.className = 'muted';
+      rowsEl.textContent = 'No optional vendor is registered in this build.';
+      return;
+    }
+    plugins.forEach(function (p) {
+      var row = document.createElement('div');
+      row.className = 'set-row';
+
+      var meta = document.createElement('div');
+      meta.className = 'set-row-label';
+      var name = document.createElement('b');
+      name.textContent = p.name + (p.tool ? ' (' + p.tool + ')' : '');
+      var desc = document.createElement('span');
+      desc.textContent = p.description || '';
+      meta.appendChild(name);
+      meta.appendChild(desc);
+
+      var label = document.createElement('label');
+      label.className = 'toggle';
+      var input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = !!p.enabled;
+      input.setAttribute('data-plugin', p.name);
+      input.setAttribute('aria-label', 'Enable the ' + p.name + ' vendor plugin');
+      var track = document.createElement('span');
+      track.className = 'toggle-track';
+      track.setAttribute('aria-hidden', 'true');
+      var text = document.createElement('span');
+      text.className = 'toggle-label';
+      text.textContent = p.enabled ? 'Enabled' : 'Disabled';
+      label.appendChild(input); label.appendChild(track); label.appendChild(text);
+
+      row.appendChild(meta);
+      row.appendChild(label);
+      rowsEl.appendChild(row);
+    });
+    var tools = data.tools || {};
+    say(Object.keys(tools).map(function (k) { return describeTool(tools[k]); })
+        .filter(Boolean).join(' · '));
+    renderLogin(data.login);
+    renderEvents(data.recent_events);
+  }
+
   function load() {
     return fetch('/api/settings/plugins', {credentials: 'same-origin'})
       .then(function (r) { return r.json(); })
-      .then(function (data) {
-        renderLogin(data.login);
-        renderEvents(data.recent_events);
-      })
+      .then(render)
       .catch(function () {
-        if (eventsEl) eventsEl.textContent = 'Could not read the plugin state.';
+        rowsEl.className = 'muted';
+        rowsEl.textContent = 'Could not read the plugin list.';
       });
   }
+
+  rowsEl.addEventListener('change', function (ev) {
+    var input = ev.target;
+    var name = input && input.getAttribute('data-plugin');
+    if (!name) return;
+    var wanted = input.checked;
+    var labelEl = input.parentNode && input.parentNode.querySelector('.toggle-label');
+    input.disabled = true;
+    if (labelEl) labelEl.textContent = wanted ? 'Enabling…' : 'Disabling…';
+    say(wanted && name === 'gemini'
+      ? 'Provisioning the Antigravity CLI — this downloads about 280 MB.'
+      : 'Working…');
+
+    fetch('/api/settings/plugins', {
+      method: 'POST', credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({name: name, enabled: wanted})
+    }).then(function (r) {
+      return r.json().then(function (d) { return {ok: r.ok, data: d}; });
+    }).then(function (res) {
+      input.disabled = false;
+      if (!res.ok) {
+        // The server rolled the toggle back; the checkbox must show that.
+        input.checked = !wanted;
+        if (labelEl) labelEl.textContent = wanted ? 'Disabled' : 'Enabled';
+        say((res.data && res.data.error) || 'Toggle failed.');
+        return;
+      }
+      var reg = res.data.registry || {};
+      var moved = (reg.added || []).length + (reg.removed || []).length;
+      var tools = {};
+      if (res.data.tool && res.data.tool.name) tools[res.data.tool.name] = res.data.tool;
+      render({plugins: res.data.plugins || [], tools: tools});
+      say((wanted ? 'Enabled ' : 'Disabled ') + name + '.'
+          + (moved ? ' Registry updated without a restart.' : ''));
+      if (wanted && name === 'gemini') {
+        // The server spawned `agy acp --login` while flipping the toggle; show
+        // its URL straight away, and start polling in case it is still warming.
+        renderLogin(res.data.login);
+        setTimeout(loginPolling, 1500);
+      }
+      load();
+    }).catch(function () {
+      input.disabled = false;
+      input.checked = !wanted;
+      if (labelEl) labelEl.textContent = wanted ? 'Disabled' : 'Enabled';
+      say('Toggle failed.');
+    });
+  });
+
+  if (reloadBtn) reloadBtn.addEventListener('click', load);
 
   loginSubmit.addEventListener('click', function () {
     var code = (loginCodeEl.value || '').trim();
@@ -650,13 +717,15 @@
   });
 
   loginCancel.addEventListener('click', function () {
-    fetch('/api/settings/plugins/login/cancel', {method: 'POST', credentials: 'same-origin'})
-      .then(function () { renderLogin({state: 'idle'}); load(); });
+    fetch('/api/settings/plugins/login/cancel', {
+      method: 'POST', credentials: 'same-origin'
+    }).then(function () { renderLogin({state: 'idle'}); load(); });
   });
 
+  // A pending session may have expired or finished while the page sat open.
   setInterval(loginPolling, 30000);
+
   load();
 })();
-
 </script>
 {% endblock %}

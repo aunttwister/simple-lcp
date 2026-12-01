@@ -67,3 +67,4 @@ qa/*.log
 cut-receipt.json
 cut.log
 .env.staging-oidc
+.env.prod-oidc

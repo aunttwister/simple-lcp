@@ -1086,6 +1086,21 @@ details.prou-sect[open] > summary {
   font-size: 0.75rem;
   color: hsl(var(--muted-foreground));
 }
+/* Vendor-plugin rows: the toggle owns a column at EVERY width.
+   .set-row is flex+wrap, so whether a toggle sits inline-right or wraps to its
+   own left-aligned line was an accident of description length vs viewport — on
+   a phone the three long rows wrapped and only deepseek (the shortest
+   description) kept its toggle at the right edge, reading as a layout bug.
+   A two-column grid pins the toggle right on all four rows; the description
+   wraps inside its own column instead. Scoped to #pluginRows so the runtime
+   and titling rows keep their current wrap behaviour. */
+#pluginRows .set-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 1rem;
+  row-gap: 0.4rem;
+}
 .set-divider {
   height: 1px;
   background: hsl(var(--card-border));

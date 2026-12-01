@@ -61,12 +61,20 @@ function ipFmt(v) {
 }
 
 function ipRender(p) {
-  document.getElementById('ipCount').textContent = p.count;
-  document.getElementById('ipProfiles').textContent = p.profiles.length ? p.profiles.join(', ') : '0';
-  document.getElementById('ipProviders').textContent = p.providers.length ? p.providers.join(', ') : '0';
-  document.getElementById('ipOldest').textContent = p.items.length ? p.items[0].elapsed_s + 's' : '—';
+  // The in-flight cards/table belong to /traffic. The standalone pop-out window
+  // carries the panel only, so every element here is optional: a missing one
+  // must skip its own update rather than throw and take the transcript with it.
+  var set = function (id, val) {
+    var n = document.getElementById(id);
+    if (n) n.textContent = val;
+  };
+  set('ipCount', p.count);
+  set('ipProfiles', p.profiles.length ? p.profiles.join(', ') : '0');
+  set('ipProviders', p.providers.length ? p.providers.join(', ') : '0');
+  set('ipOldest', p.items.length ? p.items[0].elapsed_s + 's' : '—');
 
   var tbody = document.getElementById('ipRows');
+  if (!tbody) return;
   tbody.textContent = '';
   p.items.forEach(function (it) {
     var tr = document.createElement('tr');
@@ -89,12 +97,22 @@ function ipRender(p) {
     });
     tbody.appendChild(tr);
   });
-  document.getElementById('ipEmpty').style.display = p.items.length ? 'none' : '';
+  var empty = document.getElementById('ipEmpty');
+  if (empty) empty.style.display = p.items.length ? 'none' : '';
+}
+
+// One poll serves both the in-flight table and the open transcript. The
+// standalone window has no table, so it skips the fetch entirely rather than
+// polling /api/in-progress for a table that is not on the page.
+var IP_POLL_MS = 2000;
+function ipPolling() {
+  return !!document.getElementById('ipRows');
 }
 
 // Self-scheduling: the next poll is booked from the END of the previous one, so a
 // slow response cannot stack requests. A stopped gateway cannot hot-loop this.
 async function ipPoll() {
+  if (!ipPolling()) return;
   try {
     var r = await fetch('/api/in-progress', {headers: {'Accept': 'application/json'}});
     if (r.ok) ipRender(await r.json());
@@ -213,12 +231,30 @@ function renderAudit(box, a) {
 // what makes a 5874-message conversation unreadable, so the filter switches which
 // question the transcript is answering rather than showing both at all times.
 var PAGE = 200;
-var CONV = { msgs: [], total: 0, filter: 'all', shown: PAGE };
+// `chat` is the DEFAULT view and the reason is in the message mix: an agent
+// conversation is mostly tool scaffolding, so "All" opens on a wall of collapsed
+// groups and the prose — the actual exchange — is buried. Chat is the reading
+// view; the other filters are for auditing what ran.
+var CONV = { msgs: [], total: 0, filter: 'chat', shown: PAGE, cid: null, lastSeq: 0 };
+// One scroll listener for the panel body, replaced on every render — see the
+// note in renderMessages for why it cannot be attached per call.
+var CONV_SCROLL_HANDLER = null;
 
 // The store records whatever role the source used. Fixed classes keep the styling
 // stable without inventing a colour for a role this page has never seen.
 var KNOWN_ROLES = ['user', 'assistant', 'tool', 'system'];
 function roleClass(role) { return KNOWN_ROLES.indexOf(role) >= 0 ? role : 'unknown'; }
+
+// Chat view = the conversation as a conversation: user and assistant turns, with
+// tool-call scaffolding suppressed. An assistant turn that ONLY called tools has
+// no prose, so it renders as nothing and is dropped — that is the filter working,
+// not a gap.
+function isChatRow(m) {
+  var role = m.role || 'unknown';
+  if (role === 'user') return true;
+  if (role !== 'assistant') return false;
+  return !!(m.content && String(m.content).trim());
+}
 
 // Consecutive tool calls are one collapsed group, not N separate boxes: a
 // conversation here has 1085 tool results, and one-line summaries for each would
@@ -372,6 +408,10 @@ function appendGrouped(scroll, rows) {
     }
 
     var calls = callsOf(m);
+    // Chat view suppresses the scaffolding entirely: the filter's promise is
+    // "what was said, no tool calls", so an assistant turn's chips must not ride
+    // along with its prose.
+    var chatOnly = CONV.filter === 'chat';
     if (m.content) {
       // Assistant patch-messages get the real diff view (red/green columns);
       // everything else is a normal monospaced block.
@@ -381,8 +421,8 @@ function appendGrouped(scroll, rows) {
         wrap.appendChild(el('pre', 'conv-pre', m.content));
       }
     }
-    if (calls.length) wrap.appendChild(callList(calls));
-    if (!m.content && !calls.length) {
+    if (calls.length && !chatOnly) wrap.appendChild(callList(calls));
+    if (!m.content && (!calls.length || chatOnly)) {
       wrap.appendChild(el('div', 'muted conv-trunc-note',
         'No stored text for this turn' + (m.reasoning ? ' (reasoning stored, not shown)' : '')));
     }
@@ -424,7 +464,7 @@ function withBoundary(rows) {
 
 function renderMessages(box, msgs, truncated, total) {
   CONV = { msgs: msgs, total: total || msgs.length, truncated: !!truncated,
-           filter: 'all', shown: PAGE };
+           filter: 'chat', shown: PAGE, cid: CONV.cid, lastSeq: CONV.lastSeq };
   box.textContent = '';
 
   var head = el('div', 'conv-msgs-head');
@@ -432,17 +472,21 @@ function renderMessages(box, msgs, truncated, total) {
   head.appendChild(count);
 
   var filters = el('div', 'conv-filters');
-  [['all', 'All'], ['user', 'User'], ['assistant', 'Assistant'], ['tool', 'Tools']]
+  [['chat', 'Chat'], ['all', 'All'], ['user', 'User'], ['assistant', 'Assistant'], ['tool', 'Tools']]
     .forEach(function (pair) {
-      var b = el('button', 'btn-sm conv-filter' + (pair[0] === 'all' ? ' active' : ''), pair[1]);
+      var b = el('button', 'btn-sm conv-filter' + (pair[0] === 'chat' ? ' active' : ''), pair[1]);
       b.type = 'button';
+      if (pair[0] === 'chat') {
+        b.title = 'User and assistant messages only — no tool calls (default)';
+      }
+      // Switching to a role filter keeps the tool calls visible; only Chat
+      // suppresses them, because only Chat is claiming to show the conversation.
+      b.setAttribute('data-filter', pair[0]);
       b.addEventListener('click', function () {
-        CONV.filter = pair[0];
-        CONV.shown = PAGE;
+        setFilter(pair[0]);
         Array.prototype.forEach.call(filters.children, function (c) {
           c.classList.toggle('active', c === b);
         });
-        paint();
       });
       filters.appendChild(b);
     });
@@ -453,15 +497,36 @@ function renderMessages(box, msgs, truncated, total) {
   box.appendChild(scroll);
 
   function matched() {
+    if (CONV.filter === 'chat') return CONV.msgs.filter(isChatRow);
     if (CONV.filter === 'all') return CONV.msgs;
     return CONV.msgs.filter(function (m) { return (m.role || 'unknown') === CONV.filter; });
   }
 
-  function paint() {
+  // The REAL scrolling container is the panel body, not .conv-scroll (which has
+  // no overflow of its own). Anchoring on .conv-scroll was a no-op, which is why
+  // a conversation opened at its OLDEST message instead of its newest.
+  function scrollerOf() { return scroll.closest('.conv-panel-body') || scroll; }
+
+  function pinToBottom() {
+    var s = scrollerOf();
+    s.scrollTop = s.scrollHeight;
+  }
+
+  function atBottom(px) {
+    var s = scrollerOf();
+    return (s.scrollHeight - s.scrollTop - s.clientHeight) <= (px == null ? 24 : px);
+  }
+
+  function filterLabel() {
+    return CONV.filter === 'chat' ? 'chat messages' : CONV.filter + ' messages';
+  }
+
+  function paint(opts) {
+    opts = opts || {};
     var rows = matched();
     count.textContent = '';
     count.appendChild(rep(rows.length,
-      CONV.filter === 'all' ? 'messages' : CONV.filter + ' messages'));
+      CONV.filter === 'all' ? 'messages' : filterLabel()));
     var bits = [];
     if (CONV.total > CONV.msgs.length) bits.push(CONV.total + ' in store');
     if (rows.length > CONV.shown) bits.push('showing ' + CONV.shown);
@@ -471,9 +536,16 @@ function renderMessages(box, msgs, truncated, total) {
     // (the most recent CONV.shown), then grow UPWARD as the operator asks for
     // more — "Show older", the opposite of a blog paginator.
     var tail = rows.slice(-CONV.shown);
+    var s = scrollerOf();
+    var prevTop = s.scrollTop;
+    var wasBottom = atBottom();
+
     scroll.textContent = '';
     if (!tail.length) {
-      scroll.appendChild(el('p', 'muted conv-none', 'Nothing matches this filter in the loaded range.'));
+      scroll.appendChild(el('p', 'muted conv-none',
+        CONV.filter === 'chat'
+          ? 'No user or assistant text in this range — switch to All to see the tool calls.'
+          : 'Nothing matches this filter in the loaded range.'));
       return;
     }
     appendGrouped(scroll, withBoundary(tail));
@@ -482,15 +554,165 @@ function renderMessages(box, msgs, truncated, total) {
       var more = el('button', 'btn-sm conv-more',
         'Show ' + Math.min(PAGE, left) + ' older of ' + left + ' remaining');
       more.type = 'button';
-      more.addEventListener('click', function () { CONV.shown += PAGE; paint(); });
+      more.addEventListener('click', function () {
+        // Growing UPWARD must not move the messages being read: after the
+        // repaint, subtract what was added above the viewport.
+        var top0 = s.scrollTop, h0 = s.scrollHeight;
+        CONV.shown += PAGE;
+        paint({ growUp: { top: top0, height: h0 } });
+      });
       scroll.insertBefore(more, scroll.firstChild);
     }
-    // Anchor at the bottom so the latest messages are what you see on load,
-    // and stay pinned to the bottom on a filter change.
-    scroll.scrollTop = scroll.scrollHeight;
+
+    if (opts.growUp) {
+      // Older messages were prepended: keep the same content under the cursor.
+      s.scrollTop = opts.growUp.top + (s.scrollHeight - opts.growUp.height);
+    } else if (opts.keepTop != null) {
+      s.scrollTop = opts.keepTop;
+    } else if (opts.append || wasBottom) {
+      // Anchored at the bottom on load, on a filter change, and while pinned.
+      pinToBottom();
+    } else {
+      s.scrollTop = prevTop;
+    }
   }
 
-  paint();
+  function setFilter(next) {
+    CONV.filter = next;
+    CONV.shown = PAGE;
+    clearNewPill();
+    paint({});
+  }
+
+  paint({});
+
+  // ── Live tail ──────────────────────────────────────────────────────────────
+  // A conversation being written to while it is open should fill in on its own.
+  // The poll asks only for rows newer than the highest seq rendered, so the cost
+  // is the new turns, not the transcript. Self-scheduling (next tick booked from
+  // the END of the previous one) so a slow or restarting gateway cannot stack
+  // requests or hot-loop.
+  var pill = el('button', 'btn-sm conv-new-pill', '');
+  pill.type = 'button';
+  pill.hidden = true;
+  pill.addEventListener('click', function () {
+    pinToBottom();
+    clearNewPill();
+  });
+  box.appendChild(pill);
+
+  function clearNewPill() { CONV.pending = 0; pill.hidden = true; pill.textContent = ''; }
+  function bumpNewPill(n) {
+    CONV.pending = (CONV.pending || 0) + n;
+    pill.textContent = CONV.pending + ' new message' + (CONV.pending === 1 ? '' : 's') +
+                       ' — jump to latest';
+    pill.hidden = false;
+  }
+
+  // An operator scrolling back to the bottom has dismissed the notice by hand.
+  // The scroll event fires on .conv-panel-body, which OUTLIVES each render, so a
+  // fresh listener per conversation would pile up and the older closures would
+  // keep operating on a discarded pill. One handler, replaced on each render.
+  if (CONV_SCROLL_HANDLER) scrollerOf().removeEventListener('scroll', CONV_SCROLL_HANDLER);
+  CONV_SCROLL_HANDLER = function () {
+    if (pill.hidden) return;
+    if (atBottom(8)) clearNewPill();
+  };
+  scrollerOf().addEventListener('scroll', CONV_SCROLL_HANDLER, { passive: true });
+
+  function mergeRows(fresh) {
+    if (!fresh.length) return 0;
+    var before = new Set(CONV.msgs.map(function (m) { return m.seq; }));
+    var added = fresh.filter(function (m) { return !before.has(m.seq); });
+    if (!added.length) return 0;
+    CONV.msgs = CONV.msgs.concat(added);
+    CONV.lastSeq = added[added.length - 1].seq;
+    return added.length;
+  }
+
+  function appendFresh(added) {
+    // Appending beats repainting: a repaint rebuilds 200+ nodes and throws away
+    // any group the operator had expanded.
+    var keep = atBottom();
+    var top = scrollerOf().scrollTop;
+    var tailAdded = added.filter(function (m) {
+      if (CONV.filter === 'chat') return isChatRow(m);
+      if (CONV.filter === 'all') return true;
+      return (m.role || 'unknown') === CONV.filter;
+    });
+    // The boundary marker is position-dependent, so a plain append is only safe
+    // when the live window did not just start. Recompute it over the whole tail
+    // when a boundary is present; otherwise append the delta.
+    if (boundaryIndex(CONV.msgs) > 0) {
+      paint({ keepTop: keep ? null : top, append: keep });
+      return tailAdded.length;
+    }
+    if (tailAdded.length) {
+      appendGrouped(scroll, tailAdded);
+      paintCount();
+    }
+    if (keep) pinToBottom();
+    else { scrollerOf().scrollTop = top; }
+    return tailAdded.length;
+  }
+
+  // The count line is rebuilt rather than patched: it carries up to three
+  // fragments (count, "N in store", "showing N") and they drop in and out.
+  function paintCount() {
+    var rows = matched();
+    count.textContent = '';
+    count.appendChild(rep(rows.length,
+      CONV.filter === 'all' ? 'messages' : filterLabel()));
+    var bits = [];
+    if (CONV.total > CONV.msgs.length) bits.push(CONV.total + ' in store');
+    if (rows.length > CONV.shown) bits.push('showing ' + CONV.shown);
+    if (bits.length) count.appendChild(el('span', 'muted', bits.join(' \u00b7 ')));
+  }
+
+  function convTailPoll() {
+    var cid = CONV.cid;
+    if (!cid || !document.body.contains(scroll)) return; // panel cleared/navigated
+    var afterSeq = CONV.lastSeq || 0;
+    fetch('/api/conversations/messages?cid=' + encodeURIComponent(cid) +
+          '&after=' + encodeURIComponent(afterSeq) + '&limit=50',
+          {headers: {'Accept': 'application/json'}})
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || CONV.cid !== cid) return; // cleared, or switched mid-flight
+        var fresh = data.messages || [];
+        // Read the pin state BEFORE the DOM grows: this is the decision the
+        // operator's scroll position was making for us.
+        var pinned = atBottom();
+        // `total` is the store's count, not the number of rows loaded: the
+        // header says "N in store · showing M", and taking the max against the
+        // loaded window would print a count this conversation does not have.
+        if (data.total != null) CONV.total = data.total;
+        if (mergeRows(fresh)) {
+          var shown = appendFresh(fresh);
+          if (pinned) clearNewPill();
+          else if (shown) bumpNewPill(shown);
+          refreshAuditCount(data.total);
+        }
+        // `truncated` means a burst larger than one page: keep draining rather
+        // than waiting a full interval with a backlog on screen.
+        setTimeout(convTailPoll, data.truncated ? 0 : 3000);
+      })
+      .catch(function () { setTimeout(convTailPoll, 3000); });
+  }
+
+  // Keep the audit header's message count honest as turns land.
+  function refreshAuditCount(total) {
+    if (total == null) return;
+    var line = document.querySelector('#convAudit .conv-audit-line');
+    if (!line) return;
+    var spans = line.querySelectorAll('span');
+    // The audit line is fixed-order: profile | model | source | N messages | ...
+    if (spans[3]) {
+      spans[3].textContent = total + (total === 1 ? ' message' : ' messages');
+    }
+  }
+
+  convTailPoll();
 }
 
 // ── Column 3: the conversation panel ─────────────────────────────────────────
@@ -506,6 +728,22 @@ var CONV_EMPTY_HINT = 'Click a row in the table — the conversation opens here 
 var convPanelEl = document.getElementById('convPanel');
 var convBackdropEl = document.getElementById('convBackdrop');
 
+// ── Pop-out ─────────────────────────────────────────────────────────────────
+// The header's Pop out link opens /conversations/view?cid=… in a named window.
+// One fixed window NAME, so clicking Pop out again reuses the same window
+// instead of stacking a new one per conversation; the href carries the cid, so
+// the window follows whatever the panel is showing.
+var convPopoutEl = document.getElementById('convPanelPopout');
+
+function convSetPopout(cid) {
+  if (!convPopoutEl) return;
+  convPopoutEl.href = '/conversations/view' + (cid ? '?cid=' + encodeURIComponent(cid) : '');
+}
+
+// A standalone window has no table and therefore no selection to change: the
+// cid is the one it was opened with. Nothing else here applies.
+var CONV_STANDALONE = document.body.classList.contains('conv-standalone');
+
 function convPanelShow() {
   convPanelEl.classList.add('open');
   convBackdropEl.classList.add('open');
@@ -518,6 +756,10 @@ function convPanelHide() {
 
 function convPanelSetEmpty() {
   document.getElementById('convPanelTitle').textContent = 'Conversation';
+  // Stop the tail poll: with no conversation on screen, a poll would keep
+  // fetching turns nobody is looking at.
+  CONV.cid = null;
+  CONV.lastSeq = 0;
   var auditBox = document.getElementById('convAudit');
   var msgsBox = document.getElementById('convMessages');
   auditBox.textContent = CONV_EMPTY_HINT;
@@ -544,6 +786,12 @@ function convPanelSetActive(cid, name) {
 async function loadConversation(cid) {
   var auditBox = document.getElementById('convAudit');
   var msgsBox = document.getElementById('convMessages');
+  // The tail poll keys off these: a stale cid or seq from the previous
+  // conversation would either poll the wrong transcript or re-request rows the
+  // new one does not have.
+  CONV.cid = cid;
+  CONV.lastSeq = 0;
+  convSetPopout(cid);
   auditBox.textContent = '';
   auditBox.appendChild(el('span', 'muted', 'Loading…'));
   msgsBox.textContent = '';
@@ -558,7 +806,9 @@ async function loadConversation(cid) {
                         {headers: {'Accept': 'application/json'}});
     if (m.ok) {
       var data = await m.json();
-      renderMessages(msgsBox, data.messages || [], data.truncated, data.total);
+      var rows = data.messages || [];
+      CONV.lastSeq = rows.length ? rows[rows.length - 1].seq : 0;
+      renderMessages(msgsBox, rows, data.truncated, data.total);
     } else {
       msgsBox.textContent = 'Messages unavailable.';
     }
@@ -585,8 +835,10 @@ document.querySelectorAll('.conv-row').forEach(function (row) {
 });
 
 // Close/Reset: on mobile it dismisses the sheet; on desktop (lane always
-// visible) it resets the content to the empty-state hint.
+// visible) it resets the content to the empty-state hint. In the standalone
+// pop-out window there is nothing to reset — Close closes the window.
 document.getElementById('convPanelClose').addEventListener('click', function () {
+  if (CONV_STANDALONE) { window.close(); return; }
   if (!CONV_DESKTOP.matches) convPanelHide();
   convPanelSetEmpty();
 });
@@ -621,29 +873,35 @@ function convSetWidth(px, persist) {
   if (v) convSetWidth(v, false);
 })();
 
-var convDragging = false;
-convResizer.addEventListener('pointerdown', function (e) {
-  convDragging = true;
-  convResizer.classList.add('dragging');
-  convResizer.setPointerCapture(e.pointerId);
-  document.body.classList.add('conv-resizing');
-});
-convResizer.addEventListener('pointermove', function (e) {
-  if (!convDragging) return;
-  convSetWidth(window.innerWidth - e.clientX, false);
-});
-convResizer.addEventListener('pointerup', function (e) {
-  if (!convDragging) return;
-  convDragging = false;
-  convResizer.classList.remove('dragging');
-  convResizer.releasePointerCapture(e.pointerId);
-  document.body.classList.remove('conv-resizing');
-  convSetWidth(window.innerWidth - e.clientX, true);
-});
-convResizer.addEventListener('dblclick', function () {
-  document.body.style.removeProperty('--conv-width');
-  try { localStorage.removeItem('conv-panel-width'); } catch (e) { /* private mode */ }
-});
+// The standalone pop-out window has no splitter (its width IS the window), so
+// every listener here is conditional. Without this guard the block throws on a
+// null element and takes the bootstrap below it with it — the transcript would
+// never load at all.
+if (convResizer) {
+  var convDragging = false;
+  convResizer.addEventListener('pointerdown', function (e) {
+    convDragging = true;
+    convResizer.classList.add('dragging');
+    convResizer.setPointerCapture(e.pointerId);
+    document.body.classList.add('conv-resizing');
+  });
+  convResizer.addEventListener('pointermove', function (e) {
+    if (!convDragging) return;
+    convSetWidth(window.innerWidth - e.clientX, false);
+  });
+  convResizer.addEventListener('pointerup', function (e) {
+    if (!convDragging) return;
+    convDragging = false;
+    convResizer.classList.remove('dragging');
+    convResizer.releasePointerCapture(e.pointerId);
+    document.body.classList.remove('conv-resizing');
+    convSetWidth(window.innerWidth - e.clientX, true);
+  });
+  convResizer.addEventListener('dblclick', function () {
+    document.body.style.removeProperty('--conv-width');
+    try { localStorage.removeItem('conv-panel-width'); } catch (e) { /* private mode */ }
+  });
+}
 
 // Keep the open-state honest across viewport flips: dropping to mobile hides
 // the sheet (a drag-open lane must not land covering the table after a
@@ -666,6 +924,14 @@ if (!CONV_DESKTOP.matches) convPanelHide();
 // mobile the sheet stays closed until a row is tapped — covering the table on
 // load would be a modal, and modal behaviour was rejected.
 (function () {
+  if (CONV_STANDALONE) {
+    // Pop-out window: the cid came from the URL. No table, no selection, no
+    // empty state — load it and stop the tail poll from fighting the close.
+    var cid = new URLSearchParams(window.location.search).get('cid');
+    if (cid) { loadConversation(cid); return; }
+    convPanelSetEmpty();
+    return;
+  }
   if (!CONV_DESKTOP.matches) { convPanelSetEmpty(); return; }
   var first = document.querySelector('.conv-row');
   if (first) first.click();

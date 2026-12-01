@@ -508,7 +508,8 @@ def conversation_audit(conversation_id: str) -> dict[str, Any]:
 
 
 def read_messages(conversation_id: str, limit: int = 2000,
-                  include_inactive: bool = True, newest: bool = False) -> list[dict[str, Any]]:
+                  include_inactive: bool = True, newest: bool = False,
+                  after: Optional[int] = None) -> list[dict[str, Any]]:
     """The stored transcript of a conversation, oldest first.
 
     ``include_inactive=False`` hides compacted context — the rows the agent no
@@ -520,25 +521,42 @@ def read_messages(conversation_id: str, limit: int = 2000,
     that only ever shows the opening is the least useful part of it: the live
     window — what the agent is doing now — sits at the end. The slice is taken
     from the tail and re-sorted so the reading order is still oldest first.
+
+    ``after=<seq>`` is the live-tail query: only rows NEWER than ``seq``, still in
+    reading order. The panel polls it while a conversation is open, so the poll
+    cost is the new rows rather than the whole transcript on every tick.
     """
     con = _connect()
     try:
         sql = ("SELECT seq, role, content, content_len, truncated, tool_name, "
                "tool_call_id, tool_calls, reasoning, ts, active, compacted, origin, msg_hash "
                "FROM conv_messages WHERE conversation_id=?")
+        params: list[Any] = [conversation_id]
         if not include_inactive:
             sql += " AND active=1"
+        if after is not None:
+            # Deliberately NOT combined with `newest`: "the N rows after seq" is
+            # unambiguous, while "the newest N of the rows after seq" would drop
+            # the middle of a burst. Oldest-first over the window is what the
+            # panel appends.
+            sql += " AND seq > ?"
+            params.append(int(after))
+            sql += " ORDER BY seq LIMIT ?"
+            params.append(limit)
+            return [dict(r) for r in con.execute(sql, tuple(params))]
         if newest:
             sql += " ORDER BY seq DESC LIMIT ?"
-            return [dict(r) for r in reversed(list(con.execute(sql, (conversation_id, limit))))]
+            return [dict(r) for r in reversed(list(con.execute(
+                sql, tuple(params) + (limit,))))]
         sql += " ORDER BY seq LIMIT ?"
-        return [dict(r) for r in con.execute(sql, (conversation_id, limit))]
+        return [dict(r) for r in con.execute(sql, tuple(params) + (limit,))]
     finally:
         con.close()
 
 
 def messages_view(conversation_id: str, limit: int = 2000,
-                  include_inactive: bool = True, newest: bool = True) -> dict[str, Any]:
+                  include_inactive: bool = True, newest: bool = True,
+                  after: Optional[int] = None) -> dict[str, Any]:
     """A conversation's transcript plus whether the limit cut it short.
 
     ``read_messages`` applies a hard LIMIT with no way for a caller to tell a
@@ -549,7 +567,20 @@ def messages_view(conversation_id: str, limit: int = 2000,
     the transcript, and the opening is the part already summarised by the audit.
     The window is contiguous because the tail of the transcript is ordered, so a
     clipped slice is a real window rather than a sample.
+
+    ``after=<seq>`` switches to tail mode: the rows newer than ``seq``, oldest
+    first, plus the highest ``seq`` seen so the caller can poll again. ``total``
+    stays the whole conversation's count, because that is what the header shows.
     """
+    if after is not None:
+        rows = read_messages(conversation_id, limit=limit + 1,
+                             include_inactive=include_inactive, after=after)
+        truncated = len(rows) > limit
+        kept = rows[:limit]
+        return {"id": conversation_id, "messages": kept,
+                "truncated": truncated, "total": message_count(conversation_id),
+                "newest": False, "after": int(after),
+                "last_seq": kept[-1]["seq"] if kept else int(after)}
     messages = read_messages(conversation_id, limit=limit + 1,
                              include_inactive=include_inactive, newest=newest)
     truncated = len(messages) > limit

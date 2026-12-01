@@ -2428,6 +2428,28 @@ tr.log-row-failed td.num { opacity: 0.55; }
 .conv-messages .conv-scroll,
 #convMessages > .conv-scroll { display: flex; flex-direction: column; align-items: stretch; }
 
+/* ── "N new messages" pill ────────────────────────────────────────────────
+   The live tail appends without moving the viewport when the operator has
+   scrolled up, so arrival has to be announced rather than shown: a new turn
+   landing silently below the fold is the same as no live update at all.
+
+   Sticky, not fixed: it rides the bottom of the scrolling panel body and
+   disappears with it, so it cannot outlive the transcript it belongs to. It is
+   a BUTTON — the label is an action ("jump to latest"), and an unclickable
+   notice would be a dead end. No animation: the panel already polls, and a
+   pulse on a thing that appears on every burst reads as alarm. */
+.conv-new-pill {
+  position: sticky; bottom: 0.25rem; align-self: center; margin: 0.25rem auto;
+  display: block; width: fit-content; z-index: 2;
+  border-radius: 999px; padding: 0.3rem 0.75rem;
+  background: hsl(var(--primary)); color: hsl(var(--primary-foreground, 0 0% 100%));
+  border: 1px solid hsl(var(--primary)); font-weight: 600;
+  box-shadow: 0 2px 10px hsl(0 0% 0% / 0.35);
+}
+.conv-new-pill[hidden] { display: none; }
+.conv-new-pill:hover { filter: brightness(1.1); }
+.conv-new-pill:focus-visible { outline: 2px solid hsl(var(--ring, 217.2, 91.2%, 59.8%)); outline-offset: 2px; }
+
 /* ── Unified-diff view (old in red, new in green) ──
    Assistant patch-messages render as one monospaced block, per line: removed
    lines tinted red with a "-", added tinted green with a "+", @@ hunks
@@ -2631,11 +2653,33 @@ tr.log-row-failed td.num { opacity: 0.55; }
   box-shadow: -8px 0 24px -12px rgba(0, 0, 0, 0.5);
 }
 .conv-panel.open { transform: translateX(0); }
+/* The handle must paint ABOVE .conv-panel-body, not above the panel: the body is
+   a later sibling with overflow-y:auto, and without a stacking order of its own
+   it covers the handle everywhere except the header strip. Measured live before
+   this fix: elementFromPoint at the handle's centre returned .conv-panel-body,
+   so only the top 40px of a 577px-tall handle could be grabbed at all. Same
+   stacking context as the body (z-index auto within the panel), so one step
+   above auto is enough. `.dragging` also widens the grab area — a 7px target is
+   a hit-test to aim at, not a handle to catch while moving. */
 .conv-resizer {
   position: absolute; left: 0; top: 0; bottom: 0; width: 7px;
-  cursor: col-resize; touch-action: none;
+  z-index: 2; cursor: col-resize; touch-action: none;
 }
-.conv-resizer:hover, .conv-resizer.dragging { background: hsl(var(--primary) / 0.3); }
+.conv-resizer:hover, .conv-resizer.dragging {
+  background: hsl(var(--primary) / 0.3);
+  width: 9px;
+}
+/* Visible without hovering: a handle nobody can find is not a feature. A 1px
+   groove plus the resize affordance on the panel's edge, and the grab area
+   lights up on hover. */
+.conv-resizer::before {
+  content: ''; position: absolute; left: 3px; top: 50%;
+  width: 1px; height: 48px; transform: translateY(-50%);
+  background: hsl(var(--card-border)); border-radius: 1px;
+}
+.conv-resizer:hover::before, .conv-resizer.dragging::before {
+  background: hsl(var(--primary) / 0.8);
+}
 body.conv-resizing { user-select: none; cursor: col-resize; }
 .conv-backdrop {
   display: none; position: fixed; inset: 0; z-index: 125;
@@ -2672,6 +2716,20 @@ body.conv-resizing { user-select: none; cursor: col-resize; }
 }
 .conv-panel-title {
   margin: 0; font-size: 0.9375rem; font-weight: 600; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* Pop out sits in the same header row as Clear: same affordance size, but it is
+   a link (target=_blank window), so it needs the anchor reset the button does
+   not — .btn-sm alone leaves it underlined in some browsers. */
+.conv-panel-popout {
+  flex: none; text-decoration: none;
+  display: inline-flex; align-items: center; gap: 0.35rem;
+}
+.conv-panel-popout::after {
+  content: '⧉'; font-size: 0.8em; line-height: 1;
+}
+.conv-standalone-cid {
+  flex: none; font-size: 0.75rem; max-width: 16rem;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .conv-panel-body { padding: 0.75rem 1rem; overflow-y: auto; min-height: 0; flex: 1 1 auto; }

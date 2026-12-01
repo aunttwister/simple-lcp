@@ -478,6 +478,109 @@ class ProviderEndpoints:
                          "chain_steps_updated": steps_updated,
                          "registry_rows": registry_rows})
 
+    # ── Test-connection model resolution ─────────────────────────────────────
+
+    def _provider_models(self, provider: str) -> list:
+        """Models this provider is REGISTERED to serve, in declared order.
+
+        Read from the provider row first (``config.providers[name]["models"]``),
+        then union any models the profile chains name — a model served only via a
+        chain step is still a model this endpoint can be asked for, and probing
+        with it is meaningful. Never invents an id: an empty list means the
+        provider genuinely has no model to test with.
+        """
+        if not provider:
+            return []
+        cfg = self.config
+        out, seen = [], set()
+
+        def add(m):
+            m = m.strip() if isinstance(m, str) else ""
+            if m and m not in seen:
+                seen.add(m)
+                out.append(m)
+
+        row = {}
+        providers = getattr(cfg, "providers", None) or {}
+        if isinstance(providers, dict):
+            row = providers.get(provider) or {}
+        if isinstance(row, dict):
+            for m in (row.get("models") or []):
+                add(m)
+        for pcfg in ((getattr(cfg, "profiles", None) or {}) or {}).values():
+            for step in ((pcfg or {}).get("chain") or []):
+                if (step or {}).get("provider") == provider:
+                    add(step.get("model"))
+        return out
+
+    def _resolve_test_model(self, provider: str, requested: str = "",
+                            profile: str = "") -> tuple:
+        """(model, source) to probe with — never a hardcoded model id.
+
+        Priority: an explicit ``requested`` model (source ``request``) → the model
+        the named ``profile``'s chain uses for this provider (source ``chain``) →
+        the provider's first registered model (source ``provider_models``).
+        Returns ``("", "none")`` when there is nothing to probe, so the endpoint
+        refuses instead of inventing a model the endpoint does not serve.
+
+        The old ``"gpt-3.5-turbo"`` default answered ``400 unsupported_model`` on
+        every provider whose catalogue is namespaced (commandcode):
+        ``Model "gpt-3.5-turbo" is not supported on this endpoint`` — which read
+        as a broken provider rather than a broken probe, and buried the real
+        verdict (the pair's actual model answering 429 insufficient_quota).
+        """
+        if isinstance(requested, str) and requested.strip():
+            return requested.strip(), "request"
+
+        models = self._provider_models(provider)
+        if not models:
+            return "", "none"
+
+        # The dead pair is identified by (profile, provider) on the health page:
+        # probe the model THAT chain step names, because that is the link the
+        # operator is asking about.
+        if profile:
+            pcfg = (getattr(self.config, "profiles", None) or {}).get(profile) or {}
+            for step in (pcfg.get("chain") or []):
+                if (step or {}).get("provider") == provider and (step.get("model") or "").strip():
+                    m = step["model"].strip()
+                    if m in models:
+                        return m, "chain"
+                    # A chain step naming a model the row no longer lists is still
+                    # the model being routed to — probe it, and say so.
+                    return m, "chain_unregistered"
+
+        # Any profile's chain, then the provider's own first entry.
+        chain_models = []
+        for pcfg in ((getattr(self.config, "profiles", None) or {}) or {}).values():
+            for step in ((pcfg or {}).get("chain") or []):
+                if (step or {}).get("provider") == provider and step.get("model"):
+                    chain_models.append(step["model"])
+        for m in chain_models:
+            if m in models:
+                return m, "chain"
+        return models[0], "provider_models"
+
+    def _test_wire_is_anthropic(self, provider: str, model: str) -> bool:
+        """True when the proxy would address *model* over the Anthropic Messages API.
+
+        Delegates to the pipeline's own selector so the Test button cannot
+        disagree with the request path: an explicit ``wire`` on the provider row
+        (e.g. ``anthropic`` on commandcode) makes EVERY model Anthropic-wired and
+        an id-only guess would probe the wrong endpoint.
+        """
+        try:
+            from ...api.request_pipeline import (
+                ANTHROPIC_WIRE, _provider_row, _select_wire_format,
+            )
+            row = _provider_row({"provider": provider, "model": model}, self.config)
+            return _select_wire_format({"provider": provider, "model": model,
+                                        **row}, {"model": model}, self.config) == ANTHROPIC_WIRE
+        except Exception as exc:  # noqa: BLE001 — never let wire detection break a probe
+            logger.warning("provider_test_wire_detect_failed", provider=provider,
+                           model=model, error=str(exc))
+            return is_anthropic_model(model)
+
     def _serve_provider_test(self):
         import urllib.request
         import urllib.error
@@ -493,6 +596,7 @@ class ProviderEndpoints:
         api_key = body.get("api_key", "")
         model = body.get("model", "")
         provider = body.get("provider", "")
+        profile = (body.get("profile") or "").strip()
         # Resolve API key from credential store if not provided inline
         key_source = "inline"
         if not api_key and provider:
@@ -512,12 +616,24 @@ class ProviderEndpoints:
             self._send_json({"error": f"api_base not allowed: {ssrf_reason}"}, 400)
             return
 
-        test_model = model or "gpt-3.5-turbo"
+        test_model, model_source = self._resolve_test_model(provider, model, profile)
+        if not test_model:
+            logger.warning("provider_test_no_model", provider=provider or "",
+                           api_base=api_base)
+            self._send_json({
+                "ok": False,
+                "code": "test_model_required",
+                "error": ("No model to test with: this provider has no registered models "
+                          "and no profile chain names one. Add a model on the "
+                          "Configuration tab, or pass one explicitly."),
+            }, 400)
+            return
         # Claude models on providers such as commandcode answer 403 on
         # /chat/completions and only speak the Anthropic Messages API. The Test
         # button therefore has to select the same wire format the proxy path
         # does, or a perfectly working Claude route reports as broken here.
-        test_anthropic = is_anthropic_model(test_model)
+        test_anthropic = self._test_wire_is_anthropic(provider, test_model)
+
         if test_anthropic:
             url = f"{api_base}{ANTHROPIC_MESSAGES_PATH}"
             # 64, not 5: Claude 5 emits a `thinking` block ahead of the answer and
@@ -567,7 +683,9 @@ class ProviderEndpoints:
                     status=resp.status,
                     duration_ms=duration_ms,
                 )
-                self._send_json({"ok": True, "model": model_used, "status": resp.status})
+                self._send_json({"ok": True, "model": model_used, "status": resp.status,
+                                 "tested_model": test_model,
+                                 "model_source": model_source})
         except urllib.error.HTTPError as e:
             duration_ms = round((time.monotonic() - start_ts) * 1000)
             err_body = ""
@@ -622,7 +740,9 @@ class ProviderEndpoints:
                 error_preview=err_body[:500],
             )
 
-            response = {"ok": False, "status": e.code}
+            response = {"ok": False, "status": e.code,
+                        "tested_model": test_model,
+                        "model_source": model_source}
             if is_cloudflare:
                 response["error"] = (
                     "Cloudflare block (error 1010) — the request was rejected at the "
@@ -648,7 +768,9 @@ class ProviderEndpoints:
                 error_message=str(e)[:500],
                 duration_ms=duration_ms,
             )
-            self._send_json({"ok": False, "error": str(e)})
+            self._send_json({"ok": False, "error": str(e),
+                             "tested_model": test_model,
+                             "model_source": model_source})
 
     def _serve_provider_discover(self):
         """Proxy a /models call via the provider's plugin, or generic HTTP fallback."""

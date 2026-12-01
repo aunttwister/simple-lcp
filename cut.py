@@ -105,6 +105,55 @@ def rollback(reason):
     sys.exit(0 if ok else 2)
 
 
+OIDC_PREFIX = "LCP_OIDC_"
+OIDC_FILE = ".env.prod-oidc"
+
+
+def oidc_file_keys():
+    """Which OIDC var NAMES the worktree's env file declares (never read values into logs)."""
+    import os
+    if not os.path.exists(OIDC_FILE):
+        return []
+    keys = []
+    with open(OIDC_FILE) as fh:
+        for line in fh:
+            line = line.strip()
+            if line.startswith(OIDC_PREFIX) and "=" in line:
+                keys.append(line.split("=", 1)[0])
+    return sorted(keys)
+
+
+
+def env_map():
+    """The running container's env, as the process sees it (names -> values)."""
+    rc, out = sh(["docker", "inspect", CTR, "--format",
+                  "{{range .Config.Env}}{{println .}}{{end}}"])
+    env = {}
+    for line in out.splitlines():
+        line = line.strip()
+        if not line or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        env[k] = v
+    return env
+
+
+def oidc_fingerprint(env):
+    """(name, sha256[:12]) for every OIDC var — never the value itself.
+
+    2026-12-01: a cut recreated the production container from a worktree that did not
+    carry ``.env.prod-oidc``. Compose declares that file ``required: false``, so it
+    silently started WITHOUT SSO: ``/admin/oidc/start`` answered 503 and the login page
+    had no SSO button, while every other post-condition passed. Container env is the only
+    place that difference is visible, so the cut now compares it across the recreate.
+    """
+    import hashlib
+    return sorted(
+        (k, hashlib.sha256(v.encode()).hexdigest()[:12])
+        for k, v in env.items() if k.startswith(OIDC_PREFIX)
+    )
+
+
 def main():
     global ROLLBACK_IMAGE
 
@@ -120,8 +169,9 @@ def main():
     pre_requests = db_scalar("select count(*) from requests")
     pre_stamp = db_scalar("select version_num from alembic_version")
     pre_health = health(timeout=10)
+    pre_oidc = oidc_fingerprint(env_map())
     log("pre_state", health=pre_health, requests=pre_requests, alembic=pre_stamp,
-        image=ROLLBACK_IMAGE)
+        image=ROLLBACK_IMAGE, oidc_vars=[k for k, _ in pre_oidc])
     if pre_health != "200":
         log("abort", why="gateway is not healthy BEFORE the cut — refusing to make it worse")
         write_receipt("aborted", why="pre-cut health was not 200")
@@ -162,6 +212,40 @@ def main():
                      "{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}"])
     if f"{PROD_DATA} -> /app/data" not in mounts:
         return rollback(f"the data mount is not the PROD path ({PROD_DATA})")
+    # SSO must survive the recreate: compose would rather drop it than fail.
+    post_oidc = oidc_fingerprint(env_map())
+    pre_h, post_h = dict(pre_oidc), dict(post_oidc)
+    # Losing or altering a var that was serving before is always a regression.
+    lost = sorted(set(pre_h) - set(post_h))
+    changed = sorted(k for k in set(pre_h) & set(post_h) if pre_h[k] != post_h[k])
+    if lost or changed:
+        detail = []
+        if lost:
+            detail.append(f"lost {lost}")
+        if changed:
+            detail.append(f"changed {changed}")
+        return rollback("the OIDC env block did not survive the recreate: "
+                        + "; ".join(detail))
+    # Whatever the worktree's OIDC file declares must be IN the container. Compose
+    # declares it `required: false`, so an absent file silently means "no SSO" —
+    # which is how the 2026-12-01 cut shipped a prod gateway with SSO off.
+    expected = oidc_file_keys()
+    missing = sorted(k for k in expected if not post_h.get(k))
+    if missing:
+        return rollback(f"the worktree declares OIDC vars the container did not get: "
+                        f"{missing} — is the env file in the compose context?")
+    if expected:
+        log("oidc_restored", vars=[k for k in expected], from_file=OIDC_FILE)
+    log("oidc_env", vars=sorted(post_h), unchanged=not expected,
+        added_if_not_previously_present=sorted(set(post_h) - set(pre_h)))
+    if post_oidc:
+        rc, out = sh(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+                      "http://127.0.0.1:8734/admin/oidc/start"])
+        code = out.strip()
+        log("oidc_route", code=code)
+        if code == "503":
+            return rollback("OIDC env is present but /admin/oidc/start answers 503")
+
     post_stamp = db_scalar("select version_num from alembic_version")
     post_requests = db_scalar("select count(*) from requests")
     log("post_state", image=post_image, mounts_ok=True, alembic=post_stamp,

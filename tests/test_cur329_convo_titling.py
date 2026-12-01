@@ -699,10 +699,22 @@ def test_tool_calls_render_as_compact_chips():
 
 def test_transcript_starts_at_the_bottom():
     """The transcript loads the TAIL (newest) and anchors at the bottom — like a
-    chat — and grows upward with 'Show older', not the old top-first pager."""
+    chat — and grows upward with 'Show older', not the old top-first pager.
+
+    The anchor must be set on the element that actually SCROLLS. The previous
+    assertion looked for ``scroll.scrollTop = scroll.scrollHeight``, which passed
+    against a line that was a no-op: ``.conv-scroll`` has no overflow of its own,
+    so the panel really opened at its oldest message. Checking for the string
+    encoded the bug; this checks the container it addresses.
+    """
     html = _conv_template_src()
     assert "rows.slice(-CONV.shown)" in html, "the transcript does not load the tail"
-    assert "scroll.scrollTop = scroll.scrollHeight" in html, "the transcript is not bottom-anchored"
+    assert "scrollerOf()" in html, "the transcript does not resolve the scrolling container"
+    assert ".conv-panel-body" in html, "the anchor must target the panel body, not .conv-scroll"
+    assert "s.scrollTop = s.scrollHeight" in html, "the transcript is not bottom-anchored"
+    # The bug this replaced: setting scrollTop on the non-scrolling div.
+    assert "scroll.scrollTop = scroll.scrollHeight" not in html, \
+        "bottom anchor set on .conv-scroll again — that element does not scroll"
     assert "older" in html, "the growth direction is not reversed"
 
 
