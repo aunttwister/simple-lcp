@@ -45,13 +45,18 @@ from src.api.provider_type import provider_type, type_of
 
 def _engine_and_rows(rows):
     """In-memory gateway DB with a ``requests`` table seeded from *rows*."""
+    from datetime import datetime, timezone
+
     from src.api.models import Base, Request, get_engine, get_session
 
     engine = get_engine(":memory:")
     Base.metadata.create_all(engine, tables=[Base.metadata.tables["requests"]])
     for row in rows:
         defaults = {
-            "timestamp": "2026-11-02T12:00:00",
+            # Now-based: fetch_summary's monthly window starts on the 1st of the
+            # current month, so a hardcoded date silently falls out of it when
+            # the month rolls over (CI went red on 2026-12-01 for exactly this).
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
             "profile": "default",
             "model": "deepseek-v4-pro",
             "provider": "commandcode",
