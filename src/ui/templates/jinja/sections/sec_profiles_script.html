@@ -3,5 +3,5 @@
     (profiles) inside a tab guard for the tab 'profiles'. -#}
 
 {% if tab == 'profiles' %}
-<script src="/static/js/profiles.js?v={{ cache_buster }}"></script>
+<script src="/static/js/profiles.js?v={{ cache_buster }}" defer></script>
 {% endif %}

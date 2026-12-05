@@ -6,5 +6,5 @@
     visit. The tag sits exactly where the inline block sat, so the execution
     order relative to the other inline scripts is unchanged. -#}
 {% if tab == 'usage' %}
-<script src="/static/js/usage.js?v={{ cache_buster }}"></script>
+<script src="/static/js/usage.js?v={{ cache_buster }}" defer></script>
 {% endif %}

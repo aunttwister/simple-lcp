@@ -16,22 +16,22 @@
 -#}
 
 {% if tab == 'providers' %}
-<script src="/static/js/providers-tab.js?v={{ cache_buster }}"></script>
+<script src="/static/js/providers-tab.js?v={{ cache_buster }}" defer></script>
 {% endif %}
 
 {# ═══ CONFIGURATION — the registry, its credentials and discovery ═════════ #}
 {% if pane == 'config' %}
-<script src="/static/js/providers-config.js?v={{ cache_buster }}"></script>
+<script src="/static/js/providers-config.js?v={{ cache_buster }}" defer></script>
 {% endif %}
 
 {% if pane == 'health' %}
-<script src="/static/js/providers-health.js?v={{ cache_buster }}"></script>
+<script src="/static/js/providers-health.js?v={{ cache_buster }}" defer></script>
 {% endif %}
 
 {% if pane == 'routing' %}
-<script src="/static/js/providers-routing.js?v={{ cache_buster }}"></script>
+<script src="/static/js/providers-routing.js?v={{ cache_buster }}" defer></script>
 {% endif %}
 
 {% if pane == 'capabilities' %}
-<script src="/static/js/providers-capabilities.js?v={{ cache_buster }}"></script>
+<script src="/static/js/providers-capabilities.js?v={{ cache_buster }}" defer></script>
 {% endif %}

@@ -22,6 +22,6 @@ window._hostUrl = {{ host_url | tojson }};
 {#- The behaviour is a static asset: an inline script is re-sent on every
     navigation, cannot be cached, and cannot be revalidated with a 304.
     Only the per-request data above stays inline. -#}
-<script src="/static/js/overview.js?v={{ cache_buster }}"></script>
+<script src="/static/js/overview.js?v={{ cache_buster }}" defer></script>
 
 {% endif %}

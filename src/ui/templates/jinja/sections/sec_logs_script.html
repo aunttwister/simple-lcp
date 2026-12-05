@@ -3,7 +3,7 @@
     (activity) inside a tab guard for the tab 'logs'. -#}
 
 {% if tab in ('logs', 'requests', 'decisions') %}
-<script src="/static/js/logtable.js?v={{ cache_buster }}"></script>
+<script src="/static/js/logtable.js?v={{ cache_buster }}" defer></script>
 <script>
 /* ── The four log mounts ────────────────────────────────────────────────────
    Same module, four column specs. Ordering/pagination live on the server
