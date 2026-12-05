@@ -23,6 +23,20 @@ def create_server(config, engine, port=8734):
     ConfiguredHandler.config = config
     ConfiguredHandler.engine = engine
 
-    server = ThreadingHTTPServer(("0.0.0.0", port), ConfiguredHandler)
+    # Two ``ThreadingHTTPServer`` defaults cost this app real time and both must
+    # be set on the CLASS before ``__init__`` runs (it binds and listens there):
+    #
+    # * ``request_queue_size`` is 5, so a page that fires ~15 parallel fetches
+    #   overflows the accept backlog and the browser retries the dropped SYNs;
+    # * ``daemon_threads`` is False, so a shutdown waits on every in-flight
+    #   long-poll instead of letting them be reaped.
+    #
+    # Set through the module-level name so the boot tests' patch of
+    # ``ThreadingHTTPServer`` still intercepts construction.
+    server_cls = ThreadingHTTPServer
+    server_cls.daemon_threads = True
+    server_cls.request_queue_size = 128
+
+    server = server_cls(("0.0.0.0", port), ConfiguredHandler)
     logger.info("server_created", port=port, profiles=list(config.profiles.keys()))
     return server

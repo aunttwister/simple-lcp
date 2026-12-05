@@ -480,9 +480,14 @@ function loadProviderHealth(){
   // yet. Calling it unguarded threw a ReferenceError that killed the matrix
   // render entirely (proven in-browser: body stuck on "Loading…").
   if (typeof phLoadProbe === 'function') phLoadProbe();
-  api('GET','/api/providers').then(function(p){
-    api('GET','/api/providers/health').then(function(h){
-      PH.chains = (p && p.profile_chains) || {};
+  // Both reads are independent; running them in parallel halves the wait before
+  // the matrix can paint (they used to be nested: health waited for providers).
+  Promise.all([
+    api('GET','/api/providers'),
+    api('GET','/api/providers/health')
+  ]).then(function (both) {
+    var p = both[0], h = both[1];
+    PH.chains = (p && p.profile_chains) || {};
       PH.provs  = Object.keys((p && p.providers) || {});
       // The per-provider metadata the column HEADER is built from. The column
       // set must never come from a literal list here: a provider registered a
@@ -514,8 +519,7 @@ function loadProviderHealth(){
       PH.provs = PH.provs.filter(function(x){ return x; }).sort();
       PH.summary = (h && h.summary) || {};
       phRender();
-    });
-  });
+  }).catch(function(e){ console.error('provider matrix load failed', e); });
 }
 
 function phRender(){

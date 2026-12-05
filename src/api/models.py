@@ -340,7 +340,24 @@ class AuditLog(Base):
 # ── Engine + session factory ───────────────────────────────────────────────
 
 def get_engine(db_path: str):
-    """Create a SQLAlchemy engine with WAL mode for SQLite."""
+    """Create a SQLAlchemy engine with WAL mode for SQLite.
+
+    Besides WAL, four pragmas matter for a DB that is 8 GB with 189k request
+    rows and is read by several endpoint threads at once:
+
+    * ``cache_size`` — the default is 2000 pages (2 MB). Every UI query is a
+      range scan over a timestamp index; a 2 MB page cache means the index
+      pages are evicted between queries. 64 MB keeps them resident.
+    * ``mmap_size`` — lets SQLite read pages through a mapping instead of
+      read() syscalls, which removes a copy per page.
+    * ``temp_store=MEMORY`` — the grouped/ordered aggregates used by the
+      provider-health and usage endpoints otherwise spill to a temp file.
+    * ``synchronous=NORMAL`` — safe under WAL (a power loss can lose the last
+      transaction, not corrupt the DB) and skips an fsync per commit. Cost
+      recording commits on every request, so this is on the hot path.
+    * ``busy_timeout`` — a concurrent writer retries for 5 s instead of
+      raising "database is locked" immediately.
+    """
     engine = create_engine(f"sqlite:///{db_path}", echo=False)
     # Enable WAL mode on connect
     from sqlalchemy import event
@@ -348,6 +365,11 @@ def get_engine(db_path: str):
     @event.listens_for(engine, "connect")
     def set_wal(dbapi_connection, connection_record):
         dbapi_connection.execute("PRAGMA journal_mode=WAL")
+        dbapi_connection.execute("PRAGMA synchronous=NORMAL")
+        dbapi_connection.execute("PRAGMA cache_size=-65536")      # 64 MB
+        dbapi_connection.execute("PRAGMA mmap_size=268435456")    # 256 MB
+        dbapi_connection.execute("PRAGMA temp_store=MEMORY")
+        dbapi_connection.execute("PRAGMA busy_timeout=5000")
 
     return engine
 

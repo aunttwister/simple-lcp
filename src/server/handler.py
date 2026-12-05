@@ -201,6 +201,14 @@ class LCPHandler(
     config: Any = None
     engine: Any = None
 
+    # HTTP/1.1 enables persistent connections. ``BaseHTTPRequestHandler``
+    # defaults to HTTP/1.0, which closes the socket after every response: a page
+    # load issued ~15 fetches, so the browser paid 15 TCP handshakes plus 15
+    # TLS-less-but-still-slow connect/teardown cycles, and there was no way to
+    # keep the connection warm for the /health poll either. With 1.1 the
+    # connection is reused for every asset and every API call on the page.
+    protocol_version = "HTTP/1.1"
+
     # Route tables are built once per process and reused across requests.
     _routes: "RouteTable | None" = None
 
@@ -771,12 +779,17 @@ class LCPHandler(
             if cached is not None:
                 latency_ms = 1  # near-instant
                 try:
+                    _cached_bytes = json.dumps(cached).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
+                    # Content-Length is mandatory under HTTP/1.1: without it the
+                    # client waits for the connection to close to know the body
+                    # ended, which a keep-alive connection never does.
+                    self.send_header("Content-Length", str(len(_cached_bytes)))
                     self.send_header("X-LCP-Cache", "HIT")
                     self.send_header("X-Estimated-Cost", str(estimation["estimated_total_cost"]))
                     self.end_headers()
-                    self.wfile.write(json.dumps(cached).encode("utf-8"))
+                    self.wfile.write(_cached_bytes)
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     logger.debug("client_disconnected", path=self.path, cache="HIT")
                 logger.info("cache_hit_served", profile=profile, model=primary_model)
