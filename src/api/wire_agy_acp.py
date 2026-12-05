@@ -869,20 +869,16 @@ def _relay_tool_calls(requested: Iterable[dict], specs: list[dict]) -> tuple[lis
 
 def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
                      read_timeout: float,
-                     on_chunk: Optional[Callable[[str], None]] = None,
-                     ) -> tuple[dict, "TurnResult", bool]:
+                     on_text: "Callable[[str], None] | None" = None) -> tuple[dict, "TurnResult", bool]:
     """Run ONE turn through the official agy binary over ACP.
 
     Returns ``(openai_response_dict, turn, model_param_accepted)``. Raises the
     provider error classes the chain understands, so an agy failure fails over
     like any other provider instead of surfacing as a generic gateway 500.
 
-    ``on_chunk`` — if given, called with each incremental text fragment as it
-    arrives from the relay (agy streams ``agent_message_chunk`` frames over
-    ACP). Used by ``forward_agy_acp`` to push real-time SSE instead of
-    buffering the whole turn. Classification still happens on the full turn
-    before any byte is emitted, so a failing turn (credits / empty / auth)
-    still fails over to the next chain step instead of streaming garbage.
+    ``on_text`` (optional) is invoked with each ``agent_message_chunk`` piece as
+    agy emits it — the channel the streaming caller uses to see real content
+    before the whole turn completes (CUR-377). Non-streaming callers pass None.
     """
     from .exceptions import (
         ProviderAuthError,
@@ -1008,15 +1004,10 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
         env = agy_identity.child_env_for(provider_identity)
     else:
         env = agy_cli.child_env()
-    # Relay the incremental text fragments to the caller in real time. agy
-    # streams ``agent_message_chunk`` frames over ACP; without this the wire
-    # buffers the whole turn and a caller (Hermes, any streaming client) sees
-    # ZERO bytes until the model finishes — the freeze (CUR-377). ``collect``
-    # in ``AgyAcpClient.prompt`` already invokes ``on_text`` per chunk.
     model_param_accepted = True
     try:
         with AgyAcpClient(binary=binary, request_timeout=read_timeout,
-                          env=env, on_text=on_chunk) as client:
+                          env=env, on_text=on_text) as client:
             client.initialize()
             try:
                 session_id = client.new_session(model=wire_model or None)
@@ -1220,191 +1211,210 @@ def forward_agy_acp(provider_cfg: dict, body: dict, headers: dict | None = None,
                     read_timeout: float = 300.0):
     """Execute the agy_acp wire. Same return contract as ``forward_request``.
 
-    Non-streaming returns ``(response_body_dict, 200)``; streaming returns a
-    real-time SSE ``(chunk_iterable_of_bytes, 200)``.
+    Non-streaming returns ``(response_body_dict, 200)``. Streaming returns
+    ``(chunk_iterable_of_bytes, 200)``.
 
-    Streaming (CUR-377): the ACP turn runs on a background thread and its
-    incremental ``on_chunk`` fragments are pushed through a queue, so the SSE
-    generator emits ``content`` deltas the moment the relay produces them —
-    no more buffering the whole turn before the first byte. A caller now sees
-    the first token at ~prefill time (~5s) instead of only at turn end.
+    Streaming is REAL (CUR-377): the turn runs in a worker thread and each
+    ``agent_message_chunk`` deltas is pushed onto the SSE stream as agy emits it,
+    instead of buffering the whole turn and dumping it at the end. TTFB becomes
+    the first real token (~5s) rather than the full turn (10-38s), which is what
+    made a streaming caller look frozen.
 
-    Failure semantics follow every other streaming wire: chain failover only
-    happens for errors raised *before* the generator is returned (they are,
-    via the thread's exception, when NOTHING was emitted). Once content has
-    started streaming there is no cross-provider failover — identical to
-    commandcode/deepseek/opencode, who already stream lazily. A zero-chunk
-    failure (empty turn, credits, transport) re-raises cleanly so the caller
-    gets an error, not a silent empty 200.
+    Failover is preserved: this function still BLOCKS until the first event, so
+    an auth/empty/credits failure that happens before any content raises HERE,
+    before the handler sends 200 — the chain fails over exactly as before. Once
+    the first real token is streamed the caller is committed (as with every
+    streaming provider); a *post*-content failure can only be surfaced as a
+    terminal SSE error frame, not a failover.
     """
     import json as _json
+    import queue as _queue
+    import threading as _threading
     import time as _time
 
     if not body.get("stream"):
         resp, turn, _accepted = _agy_openai_body(provider_cfg, body, headers, read_timeout)
         return resp, 200
 
-    # Real-time streaming path. The turn runs on a daemon thread (so the entire
-    # relay wall-time does not block forward_request) and its incremental text
-    # fragments land in ``chunk_q`` as they arrive. The generator drains the
-    # queue, emitting SSE deltas live. Any exception the thread raises is
-    # re-raised on the main consumer side; if it raised BEFORE emitting any
-    # chunk we re-raise it so the caller (and try_chain) treats it as a
-    # failure rather than a silent empty 200.
-    from .exceptions import ProviderInternalError
+    # ── streaming: run the turn in a worker, relay deltas as they arrive ──
+    q: "_queue.Queue" = _queue.Queue()
 
-    import threading as _threading
-
-    # Compute the response envelope once, up front, so every streamed frame
-    # carries a stable id/model even before the turn completes (which is when
-    # ``_agy_openai_body`` would otherwise supply them). Matches the
-    # non-streaming path's shape.
-    stream_resp_id, stream_model = _agy_response_envelope(
-        provider_cfg, body.get("model") or provider_cfg.get("model") or "")
-
-    chunk_q: queue.Queue = queue.Queue()
-    state: dict = {"error": None, "resp": None, "done": False}
-    sentinel = object()
-    provider_name = provider_cfg.get("provider") or "gemini"
-
-    def _run() -> None:
+    def _worker():
         try:
-            resp, turn, _accepted = _agy_openai_body(
-                provider_cfg, body, headers, read_timeout, on_chunk=chunk_q.put)
-            state["resp"] = resp
-        except Exception as exc:  # noqa: BLE001 — any provider-classified error
-            state["error"] = exc
-        finally:
-            state["done"] = True
-            chunk_q.put(sentinel)
+            resp, turn, _acc = _agy_openai_body(
+                provider_cfg, body, headers, read_timeout,
+                on_text=lambda piece: q.put(("delta", piece)),
+            )
+            q.put(("done", resp, turn))
+        except BaseException as exc:  # hand the error to the consumer via the queue
+            q.put(("error", exc))
 
-    thread = _threading.Thread(target=_run, daemon=True, name="agy-acp-stream")
-    thread.start()
+    _threading.Thread(target=_worker, name="agy-stream-turn", daemon=True).start()
 
-    #: A credits/funds rejection can arrive as PROSE inside a completed turn;
-    #: ``_agy_openai_body`` classifies that AFTER the full turn. Streaming that
-    #: prose live would be unretractable, so hold ONLY while the text so far
-    #: could still be the beginning of a credit message (or already contains
-    #: one). As soon as it clearly cannot be — the common case, first chunk
-    #: almost always diverges from every marker — stream it immediately. This
-    #: keeps the freeze fix (first byte at prefill) without leaking a funding
-    #: rejection as a 200 success.
-    _CREDIT_MARKERS = (
-        "insufficient balance", "balance is insufficient", "balance has insufficient",
-        "insufficient funds", "insufficient credits", "out of credits", "no credits",
-        "payment required", "payment is required", "billing required",
-        "billing is required", "account has been suspended", "upgrade your plan",
-        "out of usage", "quota exceeded", "resource exhausted", "check quota",
+    # Block until the FIRST event. Pre-content failure raises here → failover.
+    first = q.get()
+    if first[0] == "error":
+        raise first[1]
+
+    def _chunk(delta: dict, finish: str | None) -> bytes:
+        obj = {"id": resp_id, "object": "chat.completion.chunk",
+               "created": int(_time.time()), "model": model,
+               "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+        return f"data: {_json.dumps(obj)}\n\n".encode("utf-8")
+
+    # Funding-rejection prose can arrive as a delta from a drained account. It is
+    # the whole turn text and lands in the first chunk, so withhold that first
+    # chunk if it already reads as a credits error — this keeps the drained-account
+    # case failing over (the worker will raise ProviderCreditsError on done) instead
+    # of streaming "insufficient funds" to the caller as if it were an answer.
+    _credits_markers = (
+        "insufficient balance", "insufficient funds", "insufficient credits",
+        "out of credits", "no credits", "payment required", "billing required",
+        "account has been suspended", "upgrade your plan", "out of usage",
+        "quota exceeded", "resource exhausted", "check quota",
         "resource_exhausted", "not_enough_quota", "no quota",
     )
 
-    def _could_be_credits(text_lower: str) -> bool:
-        stripped = text_lower.lstrip()
-        if any(marker in stripped for marker in _CREDIT_MARKERS):
-            return True  # a marker already present → classify at turn end
-        # still a possible opening of a marker → keep holding a few chars
-        return any(marker.startswith(stripped) for marker in _CREDIT_MARKERS)
+    def _looks_like_credits(text: str) -> bool:
+        low = (text or "").lower()
+        return any(m in low for m in _credits_markers)
 
-    def _frames():
-        emitted_any = False
-        held: list[str] = []
-        streaming = False
-        resp = None
-        created = int(_time.time())
-
-        def _emit(text_piece: str):
-            chunk = {
-                "id": stream_resp_id, "object": "chat.completion.chunk",
-                "created": created, "model": stream_model,
-                "choices": [{"index": 0,
-                             "delta": {"role": "assistant", "content": text_piece},
-                             "finish_reason": None}],
-            }
-            return f"data: {_json.dumps(chunk)}\n\n".encode("utf-8")
-
-        try:
-            while True:
-                item = chunk_q.get()
-                if item is sentinel:
-                    break
-                if not isinstance(item, str) or not item:
-                    continue
-                if streaming:
-                    emitted_any = True
-                    yield _emit(item)
-                    continue
-                # Hold only while this could still be a credits message; the
-                # moment it cannot be, flush what we held and stream live.
-                held.append(item)
-                if _could_be_credits("".join(held).lower()):
-                    continue
-                streaming = True
-                for piece in held:
-                    emitted_any = True
-                    yield _emit(piece)
-                held = []
-        except GeneratorExit:
-            # Caller disconnected mid-stream. Nothing to clean up beyond the
-            # daemon thread, which owns its own agy process and will close on
-            # its own turn boundary.
-            thread.join(timeout=0.1)
-            raise
-        except Exception as exc:  # noqa: BLE001
-            logger.error("agy_stream_aborted", extra={
-                "provider": provider_name, "error": str(exc)})
-            raise
-
-        # Turn finished. Surface a failure if the thread raised before any
-        # content was emitted (the empty-turn / credits / transport case).
-        err = state.get("error")
-        if err is not None and not emitted_any:
-            raise err
-        # Flush anything still held from the probe window (a normal short
-        # reply that finished inside the probe: no credits marker, no error).
-        if held and not emitted_any:
-            for piece in held:
-                emitted_any = True
-                yield _emit(piece)
-            held = []
-
-        resp = state.get("resp") or resp
-        if resp is None:
-            raise ProviderInternalError(
-                f"Provider {provider_name}: agy streaming turn finished "
-                "without a response")
-        resp_id = resp["id"]
-        model = resp["model"]
+    if first[0] == "done":
+        # No deltas before completion (e.g. a pure tool-call turn emits no prose).
+        # Nothing was streamed, so emit the same buffered frames as before.
+        resp, turn = first[1], first[2]
+        resp_id, model = resp["id"], resp["model"]
         finish = resp["choices"][0]["finish_reason"]
-        message = resp["choices"][0].get("message") or {}
-        # A tool-call turn carries no prose (agy asks for a tool and stops), so
-        # nothing was streamed above. Emit the relayed tool calls as OpenAI
-        # ``tool_calls`` deltas — one index per call — or a streaming caller
-        # sees an empty turn. This is the agent-shaped case (the one that used
-        # to freeze ~37s): the deltas still go out the instant the turn ends.
-        tool_calls = message.get("tool_calls") or []
-        if tool_calls:
-            index = 0
-            for call in tool_calls:
-                tool_delta: dict = {"tool_calls": [{
-                    "index": index,
-                    "id": call.get("id") or f"call_{index}",
-                    "type": "function",
-                    "function": {"name": call["function"]["name"],
-                                 "arguments": call["function"]["arguments"]},
-                }]}
-                if index == 0 and not emitted_any:
-                    tool_delta["role"] = "assistant"
-                yield f"data: {_json.dumps({'id': resp_id, 'object': 'chat.completion.chunk', 'created': created, 'model': model, 'choices': [{'index': 0, 'delta': tool_delta, 'finish_reason': None}]})}\n\n".encode("utf-8")
-                index += 1
-        # Emit the final frame carrying finish_reason + usage (content/tool
-        # deltas were already streamed above — no duplication).
-        final = {
-            "id": resp_id, "object": "chat.completion.chunk",
-            "created": created, "model": model,
-            "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
-            "usage": resp.get("usage"),
-        }
-        yield f"data: {_json.dumps(final)}\n\n".encode("utf-8")
-        yield b"data: [DONE]\n\n"
+
+        def _buffered():
+            choice = resp["choices"][0]
+            message = choice["message"]
+            if message.get("tool_calls"):
+                index = 0
+                for call in message["tool_calls"]:
+                    tool_delta: dict = {"tool_calls": [{
+                        "index": index, "id": call["id"], "type": "function",
+                        "function": {"name": call["function"]["name"],
+                                     "arguments": call["function"]["arguments"]},
+                    }]}
+                    if index == 0:
+                        tool_delta["role"] = "assistant"
+                    yield _chunk(tool_delta, None)
+                    index += 1
+            else:
+                yield _chunk({"role": "assistant", "content": turn.text}, None)
+            final = {"id": resp_id, "object": "chat.completion.chunk",
+                     "created": int(_time.time()), "model": model,
+                     "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                     "usage": resp["usage"]}
+            yield f"data: {_json.dumps(final)}\n\n".encode("utf-8")
+            yield b"data: [DONE]\n\n"
+
+        return _buffered(), 200
+
+    # We have at least one delta.
+    resp_id, model = _agy_response_envelope(provider_cfg, body.get("model") or "")
+    first_piece = first[1] or ""
+
+    if _looks_like_credits(first_piece):
+        # First content looks like a funding rejection. A drained account answers
+        # with credits prose as the WHOLE body, so this is fast — buffer to the
+        # end (no failover risk from a premature 200) and let the worker's
+        # ProviderCreditsError surface as a synchronous raise, exactly as the
+        # non-streaming path does.
+        while True:
+            ev = q.get()
+            if ev[0] == "delta":
+                continue
+            if ev[0] == "error":
+                raise ev[1]
+            # ev[0] == "done": completed cleanly after all (marker was a false
+            # positive) — emit the buffered frames so the caller still gets an
+            # answer.
+            resp, turn = ev[1], ev[2]
+            break
+
+        def _buffered_credits_fp():
+            choice = resp["choices"][0]
+            message = choice["message"]
+            finish = choice["finish_reason"]
+            if message.get("tool_calls"):
+                index = 0
+                for call in message["tool_calls"]:
+                    td: dict = {"tool_calls": [{
+                        "index": index, "id": call["id"], "type": "function",
+                        "function": {"name": call["function"]["name"],
+                                     "arguments": call["function"]["arguments"]}}]}
+                    if index == 0:
+                        td["role"] = "assistant"
+                    yield _chunk(td, None)
+                    index += 1
+            else:
+                yield _chunk({"role": "assistant", "content": turn.text}, None)
+            final = {"id": resp_id, "object": "chat.completion.chunk",
+                     "created": int(_time.time()), "model": model,
+                     "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                     "usage": resp["usage"]}
+            yield f"data: {_json.dumps(final)}\n\n".encode("utf-8")
+            yield b"data: [DONE]\n\n"
+
+        return _buffered_credits_fp(), 200
+
+    # Real content — stream it live from here. The caller is now committed (as
+    # with every streaming provider); a later failure surfaces as a terminal SSE
+    # error frame rather than a failover.
+    def _frames():
+        streamed_any = False
+        if first_piece:
+            streamed_any = True
+            yield _chunk({"role": "assistant", "content": first_piece}, None)
+
+        while True:
+            ev = q.get()
+            if ev[0] == "delta":
+                piece = ev[1] or ""
+                if not piece:
+                    continue
+                if not streamed_any:
+                    yield _chunk({"role": "assistant", "content": piece}, None)
+                    streamed_any = True
+                else:
+                    yield _chunk({"content": piece}, None)
+            elif ev[0] == "error":
+                exc = ev[1]
+                logger.warning("agy_stream_post_content_error",
+                               extra={"provider": provider_cfg.get("provider"),
+                                      "error": f"{type(exc).__name__}: {exc}"})
+                err = {"error": {"message": str(exc),
+                                 "type": type(exc).__name__,
+                                 "code": getattr(exc, "status", None)}}
+                yield f"data: {_json.dumps(err)}\n\n".encode("utf-8")
+                yield b"data: [DONE]\n\n"
+                return
+            elif ev[0] == "done":
+                resp, turn = ev[1], ev[2]
+                choice = resp["choices"][0]
+                message = choice["message"]
+                finish = choice["finish_reason"]
+                # Tool-call turns: emit the tool_call deltas now (they carry no
+                # prose to stream earlier). Content was already streamed live.
+                if message.get("tool_calls"):
+                    index = 0
+                    for call in message["tool_calls"]:
+                        td: dict = {"tool_calls": [{
+                            "index": index, "id": call["id"], "type": "function",
+                            "function": {"name": call["function"]["name"],
+                                         "arguments": call["function"]["arguments"]}}]}
+                        if index == 0 and not streamed_any:
+                            td["role"] = "assistant"
+                        yield _chunk(td, None)
+                        index += 1
+                final = {"id": resp_id, "object": "chat.completion.chunk",
+                         "created": int(_time.time()), "model": model,
+                         "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                         "usage": resp["usage"]}
+                yield f"data: {_json.dumps(final)}\n\n".encode("utf-8")
+                yield b"data: [DONE]\n\n"
+                return
 
     return _frames(), 200
