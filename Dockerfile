@@ -28,6 +28,18 @@ RUN if [ "$WITH_MEMORY" = "1" ]; then \
 
 # ── Application code ──
 COPY src/ ./src/
+# Minified CSS is generated, never hand-edited: base.html links dashboard.min.css
+# and theme.min.css, so a stale or missing min file would silently restyle the
+# admin UI. Regenerating on every build makes the committed copies advisory.
+RUN python3 scripts/minify_css.py \
+    src/ui/templates/jinja/static/dashboard.css \
+    src/ui/templates/jinja/static/theme.css
+# Pre-compress the compressible assets (css, js, vendored libs) so a cold
+# process serves the same gzipped bytes without paying gzip CPU on first hit;
+# fonts are already compressed (woff2) and are skipped. ``-n`` keeps the output
+# deterministic (no timestamp), ``-k`` keeps the original next to the sidecar.
+RUN cd src/ui/templates/jinja/static \
+    && for f in *.css js/*.js vendor/*.js; do gzip -9nkc "$f" > "$f.gz"; done
 COPY config/ ./config/
 # Public marketing landing page (served at /welcome — see handler._serve_landing).
 COPY landing/ ./landing/

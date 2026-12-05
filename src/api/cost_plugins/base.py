@@ -359,6 +359,37 @@ _SHARED_QUOTA_MARKERS: tuple[str, ...] = (
 _EMBEDDED_QUOTA_MAX_CONTENT_CHARS = 600
 
 
+def streamed_quota_banner(plugin: "CostPlugin | None", data: bytes) -> Optional[str]:
+    """Audit a CONSUMED stream for a quota banner, whole-answer view.
+
+    The chain's first-chunk peek catches a warning that leads the stream, but a
+    wire may emit a preamble chunk (role delta, keepalive, reasoning) first —
+    and once the handler is writing SSE to the client the chain can no longer
+    fail over. This is the end-of-stream audit: concatenate every content piece
+    in order and apply the banner shape to the RESULT, not to each frame. A
+    per-frame check would false-positive on a short delta of a legitimate answer
+    that happens to open with the word "quota"; a banner instead REPLACES the
+    whole answer, so the concatenation is short (< 600 chars) and leads with the
+    marker.
+
+    Returns the banner text (truncated) when the stream was a quota banner,
+    ``None`` otherwise — including when the plugin declares no markers.
+    """
+    markers: tuple[str, ...] = ()
+    if plugin is not None:
+        try:
+            markers = plugin.embedded_quota_markers() or ()
+        except Exception:  # noqa: BLE001 — never let a plugin break detection
+            markers = ()
+    if not markers or not data:
+        return None
+    raw = data.decode("utf-8", errors="replace")
+    combined = "".join(_content_strings_from_stream(raw)).strip()
+    if combined and _looks_like_quota_banner(combined, markers):
+        return combined[:200]
+    return None
+
+
 def is_embedded_quota_error(plugin: "CostPlugin | None", resp) -> bool:
     """Return True when a *successful-status* provider response is a quota
     exhaustion banner sent as CONTENT, so the chain can fail over even though

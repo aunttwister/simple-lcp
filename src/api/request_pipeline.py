@@ -23,6 +23,7 @@ from .cost_plugins.base import (
     select_rates,
     is_embedded_quota_error,
     embedded_quota_reason,
+    streamed_quota_banner,
 )
 from .runtime import resolve_service
 from . import inflight as in_flight
@@ -1072,6 +1073,61 @@ def _prepend_chunk(reader: Any, head: Any) -> Any:
     return wrapped
 
 
+def _monitored_stream(reader: Any, head: Any, plugin, provider_name: str,
+                      base_url: str, profile_name: str, cb) -> Any:
+    """Deliver a stream untouched, then audit it once it has been consumed.
+
+    The first-chunk peek in ``try_chain`` catches a quota banner that LEADS the
+    stream, but a wire is free to emit a preamble chunk first (role delta,
+    keepalive, reasoning) — and once the handler is writing SSE to the client
+    the chain can no longer fail over: the bytes are gone. What made the
+    operator's quota banner look like "no failover" was exactly this: a 200
+    whose entire content was the warning, delivered as stream chunk two.
+
+    So let the response go out and audit the CONCATENATED content when the
+    reader is exhausted (or closed on a client disconnect). If the whole answer
+    was a quota banner, record a breaker failure for the pair — the next request
+    then fails over BEFORE the provider is touched, instead of every turn until
+    the quota window resets being poisoned.
+
+    Preserves the ``_RelayStream`` close/``upstream_reader`` contract so the
+    handler's cancel-on-disconnect path still reaches the raw upstream socket.
+    """
+    inner = iter(reader)
+    upstream = getattr(reader, "upstream_reader", None)
+    buf: list[bytes] = []
+
+    def _gen():
+        try:
+            if head is not None:
+                buf.append(head if isinstance(head, bytes) else str(head).encode("utf-8", "replace"))
+                yield head
+            for chunk in inner:
+                buf.append(chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace"))
+                yield chunk
+        finally:
+            try:
+                reason = streamed_quota_banner(plugin, b"".join(buf))
+                if reason:
+                    try:
+                        cb.record_failure(provider_name, base_url, profile_name,
+                                          error_type="ProviderCreditsError",
+                                          error_reason=f"streamed quota banner: {reason}")
+                    except Exception:  # noqa: BLE001 — breaker is not the response path
+                        pass
+                    logger.warning(
+                        "chain_stream_quota_banner",
+                        profile=profile_name,
+                        provider=provider_name,
+                        reason=reason,
+                    )
+            except Exception:  # noqa: BLE001 — an audit must never break the stream
+                pass
+
+    wrapped = _RelayStream(_gen(), upstream) if upstream is not None else _gen()
+    return wrapped
+
+
 def close_upstream_stream(reader: Any) -> None:
     """Close a streaming relay and the RAW upstream reader behind it. Never raises.
 
@@ -1823,7 +1879,16 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                         first_chunk = None
                     if first_chunk and is_embedded_quota_error(plugin, first_chunk):
                         raise ProviderCreditsError(embedded_quota_reason(plugin, first_chunk))
-                    resp = _prepend_chunk(resp, first_chunk)
+                    # Not a banner in the head chunk — but a wire may emit a
+                    # preamble (role delta / keepalive) before the warning, and
+                    # once the handler is streaming to the client failover is
+                    # impossible. _monitored_stream delivers this response
+                    # untouched and audits the CONCATENATED content at
+                    # end-of-stream, tripping the breaker for the pair so the
+                    # NEXT request fails over instead of being poisoned too.
+                    resp = _monitored_stream(resp, first_chunk, plugin,
+                                             provider_name, base_url,
+                                             profile_name, cb)
             cb.record_success(provider_name, base_url, profile_name)
             logger.info(
                 "chain_success",

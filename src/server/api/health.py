@@ -6,6 +6,7 @@ import base64
 import ipaddress
 import json
 import os
+import time
 from datetime import timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import urlparse, parse_qs
@@ -409,8 +410,15 @@ class HealthEndpoints:
             return {}
         return {r[0] or "unknown": int(r[1]) for r in rows}
 
-    def _serve_providers_health_api(self):
-        """GET /api/providers/health — all provider health with uptime + failures."""
+    # The payload is two grouped queries over an indexed table plus a breaker
+    # walk — 40-60 ms — but the admin health page polls it every 10-15 s, so a
+    # short TTL serves most polls from memory. Long enough to collapse a page's
+    # burst of parallel fetches, short enough that a breaker transition shows
+    # within one poll interval. ?refresh=1 bypasses it (the UI's reload button).
+    _HEALTH_CACHE_TTL = 5.0
+    _health_cache: tuple[float, dict] | None = None
+
+    def _build_providers_health_payload(self) -> dict:
         cb = _ep.resolve_service("circuit_breaker", fallback=_ep.get_circuit_breaker)
         summary = {"total": 0, "healthy": 0, "degraded": 0, "dead": 0, "unprobeable": 0}
         providers_out: dict[str, dict] = {}
@@ -514,7 +522,24 @@ class HealthEndpoints:
         except Exception:  # noqa: BLE001 — never 500 the health page
             pass
 
-        self._send_json({"summary": summary, "providers": providers_out})
+        return {"summary": summary, "providers": providers_out}
+
+    def _serve_providers_health_api(self):
+        """GET /api/providers/health — all provider health with uptime + failures.
+
+        Served from a 5 s TTL cache (see _HEALTH_CACHE_TTL); ?refresh=1 rebuilds.
+        """
+        qs = parse_qs(urlparse(self.path).query)
+        now = time.monotonic()
+        cached = HealthEndpoints._health_cache
+        if qs.get("refresh", ["0"])[0] not in ("1", "true") and cached is not None:
+            built_at, payload = cached
+            if (now - built_at) < HealthEndpoints._HEALTH_CACHE_TTL:
+                self._send_json(payload)
+                return
+        payload = self._build_providers_health_payload()
+        HealthEndpoints._health_cache = (now, payload)
+        self._send_json(payload)
 
     def _serve_provider_failures_api(self, name: str):
         """GET /api/providers/{name}/failures?window=24h|7d|30d — breakdown by error_type."""

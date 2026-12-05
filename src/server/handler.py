@@ -5,6 +5,7 @@ import os
 import re
 import time
 import traceback
+from pathlib import Path
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 from typing import Any
@@ -292,6 +293,28 @@ class LCPHandler(
         hit = cache.get(key)
         if hit is not None:
             return hit
+
+        # A build-baked ``.gz`` sibling is preferred over compressing here: the
+        # Dockerfile pre-compresses css/js/vendor with ``gzip -9n``, so a cold
+        # process serves the same bytes without paying gzip CPU on first hit,
+        # and the bytes are identical across processes and restarts. The
+        # sidecar is only trusted when it is at least as new as the source —
+        # a stale sidecar (source edited after the build) falls through to
+        # compressing the real file.
+        if self._accepts_gzip():
+            gz_path = Path(str(file_path) + ".gz")
+            if gz_path.exists():
+                try:
+                    if gz_path.stat().st_mtime_ns >= st.st_mtime_ns:
+                        body = gz_path.read_bytes()
+                        headers = {"Content-Encoding": "gzip",
+                                   "Vary": "Accept-Encoding"}
+                        if len(cache) > self._STATIC_CACHE_MAX:
+                            cache.clear()
+                        cache[key] = (body, headers)
+                        return body, headers
+                except OSError:  # noqa: BLE001 — unreadable sidecar, compress instead
+                    pass
 
         raw = file_path.read_bytes()
         body, enc_headers = self._encode_body(raw, content_type)
