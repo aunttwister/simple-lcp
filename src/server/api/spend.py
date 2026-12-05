@@ -382,6 +382,27 @@ class PluginEndpoints:
         has = bool(store and store.has_cookie(provider))
         self._send_json({"provider": provider, "has_cookie": has})
 
+    def _serve_credential_status(self):
+        """Every provider's credential presence in ONE response.
+
+        The usage page used to ask five times: a cookie probe per credential
+        card (opencode, commandcode, commandcode2…) plus a workspace-id probe
+        for the opencode card. Those are five round trips on a keep-alive
+        connection just to learn three booleans per provider, and each one
+        builds its own credential store handle. All of it is a local dict
+        lookup, so one call answering for every provider is strictly cheaper
+        and the page cannot drift between an added provider and its probes.
+        """
+        store = _ep._credential_store_for(self)
+        out: dict = {}
+        providers = list((self.config.providers or {}).keys()) if self.config else []
+        for prov in providers:
+            out[prov] = {
+                "has_cookie": bool(store and store.has_cookie(prov)),
+                "has_workspace_id": bool(store and store.has_workspace_id(prov)),
+            }
+        self._send_json({"credentials": out})
+
     def _serve_plugin_cookie_set(self, provider: str):
         """POST body {cookie: '...'} to upsert (or clear) a UI-managed cookie."""
         try:

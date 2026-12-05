@@ -752,18 +752,40 @@ function loadBalances() {
 // vendor land on its own card and its own stored cookie instead of silently
 // reusing the first account's field: `commandcode` and `commandcode2` each get
 // their own input, and each read/write goes to /api/cost-plugins/cookie/<key>.
+// After a write, the page-wide snapshot is stale by definition: re-read it, then
+// repaint that provider's card. `isCc` picks which summary renderer to use.
+function reloadCredStatus(prov, isCc) {
+    loadCredentialStatus(true).then(function () {
+        if (isCc) loadCcCredStatus(prov); else loadOcCredStatus(prov);
+    });
+}
+
+// provider -> {has_cookie, has_workspace_id}, filled by ONE request per page.
+var _credStatus = {};
+
+// Every credential card's presence in a single round trip. Five providers used
+// to mean five requests (one cookie probe each, plus a workspace-id probe) all
+// answering the same question from the same local store.
+var _credStatusPromise = null;
+function loadCredentialStatus(force) {
+    if (_credStatusPromise && !force) return _credStatusPromise;
+    _credStatusPromise = fetch('/api/cost-plugins/credential-status')
+        .then(function (r) { return r.ok ? r.json() : {credentials: {}}; })
+        .then(function (d) { _credStatus = d.credentials || {}; return _credStatus; })
+        .catch(function () { _credStatusPromise = null; return {}; });
+    return _credStatusPromise;
+}
+
 var _ocCredState = {};   // prov -> {cookie: bool, wsid: bool}
 var _ccCredState = {};   // prov -> {cookie: bool}
 
 function loadOcCredStatus(prov) {
     var key = prov || 'opencode';
-    Promise.all([
-        fetch('/api/cost-plugins/cookie/' + encodeURIComponent(key)).then(function(r){return r.json()}),
-        fetch('/api/cost-plugins/workspace-id/' + encodeURIComponent(key)).then(function(r){return r.json()})
-    ]).then(function(res){
-        _ocCredState[key] = {cookie: !!res[0].has_cookie, wsid: !!res[1].has_workspace_id};
-        updateOcCredSummary(key);
-    }).catch(function () {});
+    // Reads the page-wide credential snapshot instead of two per-provider
+    // probes; see loadCredentialStatus().
+    var c = _credStatus[key] || {};
+    _ocCredState[key] = {cookie: !!c.has_cookie, wsid: !!c.has_workspace_id};
+    updateOcCredSummary(key);
 }
 
 function updateOcCredSummary(prov) {
@@ -800,7 +822,7 @@ function saveOcCookie(prov) {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({cookie: val})
     }).then(function(r) { return r.json(); }).then(function(d) {
-        if (d.ok) { if (input) input.value = ''; loadOcCredStatus(key); loadPage(); }
+        if (d.ok) { if (input) input.value = ''; reloadCredStatus(key, false); loadPage(); }
         else alert('Error: ' + (d.error || 'unknown'));
     });
 }
@@ -813,7 +835,7 @@ function clearOcCookie(prov) {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({cookie: ''})
     }).then(function(r) { return r.json(); }).then(function(d) {
-        if (d.ok) { loadOcCredStatus(key); loadPage(); }
+        if (d.ok) { reloadCredStatus(key, false); loadPage(); }
         else alert('Error: ' + (d.error || 'unknown'));
     });
 }
@@ -828,7 +850,7 @@ function saveOcWsId(prov) {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({workspace_id: val})
     }).then(function(r) { return r.json(); }).then(function(d) {
-        if (d.ok) { if (input) input.value = ''; loadOcCredStatus(key); loadPage(); }
+        if (d.ok) { if (input) input.value = ''; reloadCredStatus(key, false); loadPage(); }
         else alert('Error: ' + (d.error || 'unknown'));
     });
 }
@@ -841,7 +863,7 @@ function clearOcWsId(prov) {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({workspace_id: ''})
     }).then(function(r) { return r.json(); }).then(function(d) {
-        if (d.ok) { loadOcCredStatus(key); loadPage(); }
+        if (d.ok) { reloadCredStatus(key, false); loadPage(); }
         else alert('Error: ' + (d.error || 'unknown'));
     });
 }
@@ -849,10 +871,9 @@ function clearOcWsId(prov) {
 // ── Credentials (collapsible card in each commandcode panel) ──
 function loadCcCredStatus(prov) {
     var key = prov || 'commandcode';
-    fetch('/api/cost-plugins/cookie/' + encodeURIComponent(key)).then(function(r){return r.json()}).then(function(res){
-        _ccCredState[key] = {cookie: !!res.has_cookie};
-        updateCcCredSummary(key);
-    }).catch(function () {});
+    var c = _credStatus[key] || {};
+    _ccCredState[key] = {cookie: !!c.has_cookie};
+    updateCcCredSummary(key);
 }
 
 function updateCcCredSummary(prov) {
@@ -887,7 +908,7 @@ function saveCcCookie(prov) {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({cookie: val})
     }).then(function(r) { return r.json(); }).then(function(d) {
-        if (d.ok) { if (input) input.value = ''; loadCcCredStatus(key); loadPage(); }
+        if (d.ok) { if (input) input.value = ''; reloadCredStatus(key, true); loadPage(); }
         else alert('Error: ' + (d.error || 'unknown'));
     });
 }
@@ -900,7 +921,7 @@ function clearCcCookie(prov) {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({cookie: ''})
     }).then(function(r) { return r.json(); }).then(function(d) {
-        if (d.ok) { loadCcCredStatus(key); loadPage(); }
+        if (d.ok) { reloadCredStatus(key, true); loadPage(); }
         else alert('Error: ' + (d.error || 'unknown'));
     });
 }
@@ -937,7 +958,11 @@ function buildPage(providers) {
         loadBalances(),
         // Self-hosted providers are read from their own box (one request each,
         // only for type=local). A failure resolves to null and costs nothing.
-        Promise.all(providers.map(function(p) { return loadEngine(p); }))
+        Promise.all(providers.map(function(p) { return loadEngine(p); })),
+        // One request for every credential card's STORED/not-set badge. It is
+        // part of the initial fan-out so the badges are correct the first time
+        // the panels render, not repainted a moment later.
+        loadCredentialStatus()
     ]).then(function(results) {
         var statsList = results[0];
         var summaries = results[1];

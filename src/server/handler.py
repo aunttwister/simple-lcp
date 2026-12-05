@@ -1624,6 +1624,10 @@ def _build_routes() -> RouteTable:
           lambda h, p: h._serve_plugin_summary())
     t.get("api.cost-plugins.subscriptions", exact("/api/cost-plugins/subscriptions"),
           lambda h, p: h._serve_plugin_subscriptions())
+    # One request for every credential's presence (see _serve_credential_status).
+    t.get("api.cost-plugins.credential-status",
+          exact("/api/cost-plugins/credential-status"),
+          lambda h, p: h._serve_credential_status())
     t.get("api.cost-plugins.cookie",
           regex(r"^/api/cost-plugins/cookie/(?P<provider>[^/]+)$"),
           lambda h, p: h._serve_plugin_cookie_get(h._path_part(h.path, 4)))
