@@ -626,35 +626,61 @@ class PluginRegistry:
                 result[name] = data
         return result
 
+    def _fetch_all(self, method: str) -> dict[str, Optional[dict]]:
+        """Call ``method`` on every plugin CONCURRENTLY and collect results.
+
+        Each of these reads is a network round trip to a different vendor, so
+        running them one after another made the page wait for the SUM of every
+        vendor's latency: ``/api/cost-plugins/summary`` measured 0.50 s because
+        three plugins were awaited in series. Concurrent fetches make it the
+        slowest single vendor instead.
+
+        A plugin that raises yields ``None`` for its slot — one broken vendor
+        must not blank the whole payload, which is exactly what the serial loop
+        did when it propagated the exception.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+
+        plugins = list(self._plugins.items())
+        if not plugins:
+            return {}
+        if len(plugins) == 1:
+            name, plugin = plugins[0]
+            try:
+                return {name: getattr(plugin, method)()}
+            except Exception:  # noqa: BLE001 — same contract as the loop below
+                return {name: None}
+
+        def _one(item):
+            name, plugin = item
+            try:
+                return name, getattr(plugin, method)()
+            except Exception:  # noqa: BLE001 — isolate per-vendor failures
+                return name, None
+
+        with ThreadPoolExecutor(max_workers=min(8, len(plugins))) as pool:
+            return dict(pool.map(_one, plugins))
+
     def fetch_all_balances(self) -> dict[str, Optional[dict]]:
         """Fetch balances from every plugin that supports it.
 
         Returns {provider_name: balance_dict_or_None}.
         """
-        result: dict[str, Optional[dict]] = {}
-        for name, plugin in self._plugins.items():
-            result[name] = plugin.fetch_balance()
-        return result
+        return self._fetch_all("fetch_balance")
 
     def fetch_all_summaries(self) -> dict[str, Optional[dict]]:
         """Fetch rich provider summaries from every plugin.
 
         Returns {provider_name: summary_dict_or_None}.
         """
-        result: dict[str, Optional[dict]] = {}
-        for name, plugin in self._plugins.items():
-            result[name] = plugin.fetch_summary()
-        return result
+        return self._fetch_all("fetch_summary")
 
     def fetch_all_subscriptions(self) -> dict[str, Optional[dict]]:
         """Fetch subscription snapshots from every plugin.
 
         Returns {provider_name: subscription_dict_or_None}.
         """
-        result: dict[str, Optional[dict]] = {}
-        for name, plugin in self._plugins.items():
-            result[name] = plugin.fetch_subscription()
-        return result
+        return self._fetch_all("fetch_subscription")
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Module-level singleton

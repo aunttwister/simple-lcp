@@ -215,8 +215,11 @@ class TestPageRenderers:
         html = render_usage_page(mock_config)
         assert "<!DOCTYPE html>" in html
         assert "Spend" in html and "LCP" in html
-        # Usage page loads Chart.js
-        assert "chart.js" in html.lower()
+        # Usage page loads Chart.js from the app itself, deferred — the CDN copy
+        # was render-blocking and made the page depend on an internet round trip.
+        assert "/static/vendor/chart.umd.min.js" in html
+        assert "cdn.jsdelivr.net" not in html
+        assert 'defer' in html
         # Command Code credentials card (cookie input) renders in the Usage tab
         assert "ccCookieInput" in html
         assert "saveCcCookie" in html

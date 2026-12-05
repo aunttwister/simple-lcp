@@ -3,7 +3,12 @@
     (activity) inside a tab guard for the tab 'usage'. -#}
 
 {% if tab == 'usage' %}
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+{# Chart.js is served from the app, not from a public CDN. The CDN version was
+   a render-blocking <script> in <head> that made the whole Usage page wait on
+   an internet round trip (and fail entirely on an offline LAN). It is now a
+   same-origin, versioned, cacheable, gzip-able asset loaded with defer, so it
+   is fetched in parallel with the HTML and never blocks parsing. #}
+<script src="/static/vendor/chart.umd.min.js?v=4.4.0" defer></script>
 <style>
 .page-section { margin-bottom: 2rem; }
 .page-section h2 { font-size: 1.1rem; margin-bottom: 0.75rem; display: flex; align-items: center; gap: 0.5rem; }

@@ -44,10 +44,14 @@ class DashboardEndpoints:
         return {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
 
     def _send_html(self, html: str):
+        body, enc_headers = self._encode_body(html.encode("utf-8"), "text/html")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in enc_headers.items():
+            self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(html.encode("utf-8"))
+        self.wfile.write(body)
 
     def _redirect(self, location: str, code: int = 302):
         """Send the visitor to the page that now owns this content (M2).

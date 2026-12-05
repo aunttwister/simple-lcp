@@ -255,30 +255,60 @@ function geminiPanelHtml(prov, stats, sub) {
   }
 
   // Real quota percentages (agy CLI 1.5.22+): the account's own remaining
-  // quota per model group for the 5-hour and weekly windows, exactly like
-  // commandcode/opencode carry. Absent (old binary / signed-out) → omitted.
+  // quota per model group for the 5-hour and weekly windows. Rendered as the
+  // SAME radial gauge commandcode and opencode use, so the three subscription
+  // providers read identically: dial = share of a fixed allowance consumed,
+  // numeric percentage beside it as DOM text (the canvas is decoration).
   // Values are USED percent (1 - remaining_fraction); remaining is derived so
   // the card reads the way Google's own UI does.
   var quotaCards = '';
   var fh = sub.five_hour_pct, wk = sub.weekly_pct;
   if ((fh !== undefined && fh !== null) || (wk !== undefined && wk !== null)) {
     var qGroup = sub.quota_group ? escC(sub.quota_group) : 'Subscription quota';
-    quotaCards += '<div class="stat-cards" style="margin-bottom:1rem">';
-    if (fh !== undefined && fh !== null) {
-      quotaCards += '<div class="stat-card"><div class="label">' + qGroup + ' · 5h</div>'
-        + '<div class="value">' + fh + '% used</div>'
-        + '<div class="sub">' + (100 - fh).toFixed(1) + '% left'
-        + (sub.five_hour_reset_at ? ' · resets ' + escC(sub.five_hour_reset_at) : '') + '</div>'
-        + '</div>';
+
+    // Reset times arrive as absolute ISO stamps (agy reports reset_time), not
+    // as "seconds from now". Convert to the same countdown+clock legend the
+    // other providers show, and degrade to "no reset reported" if unparseable.
+    function gemResetLegend(iso) {
+      if (!iso) return 'no reset reported';
+      var t = Date.parse(iso);
+      if (isNaN(t)) return 'no reset reported';
+      var sec = Math.max(0, Math.round((t - Date.now()) / 1000));
+      // Inlined rather than reusing buildPage's fmtCountdown: that helper is a
+      // local of buildPage's callback, and this function lives at module scope.
+      var d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600),
+          m = Math.floor((sec % 3600) / 60), parts = [];
+      if (d > 0) parts.push(d + 'd');
+      if (h > 0) parts.push(h + 'h');
+      if (m > 0 || parts.length === 0) parts.push(m + 'm');
+      var legend = 'resets in <b>' + parts.join(' ') + '</b>';
+      var dt = new Date(t);
+      legend += '<br>at <b>' + monthNames[dt.getMonth()] + ' ' + dt.getDate() + ' ' +
+        String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0') + '</b>';
+      return legend;
     }
-    if (wk !== undefined && wk !== null) {
-      quotaCards += '<div class="stat-card"><div class="label">' + qGroup + ' · weekly</div>'
-        + '<div class="value">' + wk + '% used</div>'
-        + '<div class="sub">' + (100 - wk).toFixed(1) + '% left'
-        + (sub.weekly_reset_at ? ' · resets ' + escC(sub.weekly_reset_at) : '') + '</div>'
-        + '</div>';
-    }
-    quotaCards += '</div>';
+
+    var gemWindows = [
+      { key: 'five_hour', label: 'Rolling (5h)', pct: fh, reset: sub.five_hour_reset_at },
+      { key: 'weekly', label: 'Weekly', pct: wk, reset: sub.weekly_reset_at }
+    ];
+    var gemGauges = '';
+    gemWindows.forEach(function (w) {
+      if (w.pct === undefined || w.pct === null) return;
+      var pct = Number(w.pct);
+      var canvasId = 'gauge-gem-' + prov + '-' + w.key;
+      _gaugeSeries[canvasId] = pct;
+      gemGauges += '<div class="usage-bar-item usage-gauge-item">' +
+        '<div class="gauge-head"><span class="bar-label">' + qGroup + ' · ' + w.label + '</span>' +
+        '<span class="bar-pct">' + pct.toFixed(0) + '%</span></div>' +
+        '<div class="gauge-body">' +
+          '<canvas id="' + canvasId + '" aria-hidden="true"></canvas>' +
+          '<div class="gauge-legend"><b>' + (100 - pct).toFixed(1) + '%</b> left<br>' +
+            gemResetLegend(w.reset) + '</div>' +
+        '</div>' +
+      '</div>';
+    });
+    if (gemGauges) quotaCards += '<div class="usage-bars">' + gemGauges + '</div>';
   }
 
   return '<div class="stat-cards" style="margin-bottom:1rem">' + cards + '</div>'
@@ -873,6 +903,25 @@ function loadPage() {
 }
 
 function buildPage(providers) {
+    // Paint the tab bar immediately. It depends only on the provider list,
+    // which the server already rendered into the page — before this, the whole
+    // page sat empty until every provider's stats, summaries, subscriptions,
+    // balances and engine reads had resolved, i.e. as slow as the SLOWEST of
+    // ~15 requests. Tabs now appear in milliseconds and the panels fill in.
+    var _tb = document.getElementById('providerTabs');
+    if (_tb) {
+        var _early = '<button class="tab-btn" id="tabBtn-cache" onclick="switchTab(\'cache\')">Cache config</button>';
+        providers.forEach(function (p, i) {
+            _early += '<button class="tab-btn' + (i === 0 ? ' active' : '') +
+                '" onclick="switchTab(\'' + p + '\')">' + providerDisplayName(p) + '</button>';
+        });
+        _tb.innerHTML = _early;
+        var _pd = document.getElementById('providerPanels');
+        if (_pd && !_pd.innerHTML.trim()) {
+            _pd.innerHTML = '<div class="stat-card"><div class="label">Loading usage</div>' +
+                '<div class="sub">Reading ' + providers.length + ' providers…</div></div>';
+        }
+    }
     return Promise.all([
         Promise.all(providers.map(function(p) { return loadStats(p, INITIAL_DAYS); })),
         loadSummaries(),

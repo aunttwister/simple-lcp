@@ -216,13 +216,66 @@ class LCPHandler(
         """Suppress default http.server logging — we use structlog."""
         pass
 
+    # ── Response body plumbing (compression) ──────────────────────────────
+    #
+    # Every page, JSON payload and static asset used to go out uncompressed on
+    # the wire. The usage page is 101 KB of HTML and dashboard.css is 202 KB,
+    # so a single navigation moved ~340 KB over the LAN (and over WireGuard for
+    # a remote operator) against ~40 KB compressed. ``gzip`` is in the stdlib
+    # and every browser sends it.
+    _GZIP_MIN_BYTES = 1024
+    _COMPRESSIBLE_TYPES = (
+        "text/", "application/json", "application/javascript",
+        "image/svg+xml", "application/xml",
+    )
+
+    def _accepts_gzip(self) -> bool:
+        """True when the client advertised gzip and did not forbid it."""
+        try:
+            ae = (self.headers.get("Accept-Encoding") or "").lower()
+        except Exception:  # noqa: BLE001 — headers are optional in unit tests
+            return False
+        if "gzip" not in ae:
+            return False
+        # "gzip;q=0" is an explicit refusal.
+        import re as _re
+        m = _re.search(r"gzip\s*;\s*q=0(?:\.0+)?\b", ae)
+        return m is None
+
+    def _encode_body(self, body: bytes, content_type: str):
+        """Return ``(body, extra_headers)``, gzipping compressible payloads.
+
+        Compression is skipped for bodies under 1 KB (the framing costs more
+        than it saves) and for already-compressed formats (woff2, png, gzip),
+        which would otherwise grow.
+        """
+        ctype = (content_type or "").split(";")[0].strip().lower()
+        if len(body) < self._GZIP_MIN_BYTES:
+            return body, {}
+        if not any(ctype.startswith(t) for t in self._COMPRESSIBLE_TYPES):
+            return body, {}
+        if not self._accepts_gzip():
+            return body, {"Vary": "Accept-Encoding"}
+        import gzip as _gzip
+        packed = _gzip.compress(body, compresslevel=6)
+        # Never send a "compressed" body that is bigger than the original.
+        if len(packed) >= len(body):
+            return body, {"Vary": "Accept-Encoding"}
+        return packed, {
+            "Content-Encoding": "gzip",
+            "Vary": "Accept-Encoding",
+        }
+
     def _send_json(self, data: dict, status: int = 200, headers: dict | None = None):
         """Send a JSON response. Logs but does not crash on client disconnect."""
         body = json.dumps(data).encode("utf-8")
+        body, enc_headers = self._encode_body(body, "application/json")
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            for name, value in enc_headers.items():
+                self.send_header(name, value)
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()
@@ -302,12 +355,50 @@ class LCPHandler(
             self._send_json({"error": "not found"}, 404)
             return
 
+        # ── Conditional GET + caching ────────────────────────────────────
+        # Without an ETag or Last-Modified every navigation re-sent 234 KB of
+        # CSS and every JS file in full, because the Cache-Control below was
+        # "no-cache". The validators make that a 304 with no body; the
+        # ``?v=<build>`` query string the templates already append lets a
+        # versioned asset be cached for a year, since a new build changes it.
+        import hashlib as _hashlib
+        st = file_path.stat()
+        etag_seed = f"{st.st_mtime_ns}:{st.st_size}".encode()
+        etag = '"' + _hashlib.md5(etag_seed, usedforsecurity=False).hexdigest() + '"'
+        last_modified = self.date_time_string(int(st.st_mtime))
+        versioned = "v=" in (self.path.split("?", 1)[1] if "?" in self.path else "")
+
+        inm = (self.headers.get("If-None-Match") or "").strip()
+        ims = (self.headers.get("If-Modified-Since") or "").strip()
+        if (inm and inm == etag) or (not inm and ims and ims == last_modified):
+            try:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Last-Modified", last_modified)
+                self.send_header("Cache-Control",
+                                 "public, max-age=31536000, immutable" if versioned
+                                 else "no-cache")
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+            return
+
         data = file_path.read_bytes()
+        data, enc_headers = self._encode_body(data, content_type)
         try:
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-cache, max-age=0")
+            self.send_header("ETag", etag)
+            self.send_header("Last-Modified", last_modified)
+            # A versioned URL points at exactly one build's bytes, so it may be
+            # cached forever; an unversioned one must revalidate (304 above).
+            self.send_header("Cache-Control",
+                             "public, max-age=31536000, immutable" if versioned
+                             else "no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for name, value in enc_headers.items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
