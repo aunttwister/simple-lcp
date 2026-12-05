@@ -666,3 +666,144 @@ def test_streaming_carries_tool_calls_as_deltas(tmp_path):
     assert tool_deltas, chunks
     assert tool_deltas[0]["tool_calls"][0]["function"]["name"] == "terminal"
     assert chunks[-1]["choices"][0]["finish_reason"] == "tool_calls"
+
+
+# ── CUR-377: real-time streaming (no freeze) + failover preserved ─────────────
+#
+# The freeze was: ``_agy_openai_body`` buffered the WHOLE turn then emitted SSE,
+# so a streaming caller saw zero bytes for the full turn (measured 5.3s prose /
+# 37.7s tool). The fix runs the turn on a worker thread and emits each
+# ``agent_message_chunk`` the moment agy produces it. These tests pin the two
+# properties that matter: bytes flow BEFORE the turn ends (no freeze) AND a
+# failing turn still raises (so try_chain fails over) rather than streaming a
+# misleading 200.
+
+#: Emits a first chunk, sleeps, then a second chunk and the final result. The
+#: sleep means "first frame before turn end" is only true with real streaming.
+_SLOW_TWO_CHUNK_SERVER = textwrap.dedent(
+    '''
+    import json, sys, time
+
+    def send(obj):
+        sys.stdout.write(json.dumps(obj) + "\\n")
+        sys.stdout.flush()
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        method, mid = msg.get("method"), msg.get("id")
+        if method == "initialize":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+        elif method == "session/new":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-1"}})
+        elif method == "session/prompt":
+            send({"jsonrpc": "2.0", "method": "session/update",
+                  "params": {"update": {"sessionUpdate": "agent_message_chunk",
+                                        "content": {"type": "text", "text": "FIRST"}}}})
+            time.sleep(1.5)
+            send({"jsonrpc": "2.0", "method": "session/update",
+                  "params": {"update": {"sessionUpdate": "agent_message_chunk",
+                                        "content": {"type": "text", "text": " SECOND"}}}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "nope"}})
+    '''
+)
+
+#: Finishes an EMPTY (tool-only) turn — the dominant gemini failure mode.
+#: Reuses _TOOL_ONLY_SERVER (no agent_message_chunk frames at all).
+
+#: Returns a funding rejection as PROSE in a completed turn.
+_CREDITS_PROSE_SERVER = textwrap.dedent(
+    '''
+    import json, sys
+
+    def send(obj):
+        sys.stdout.write(json.dumps(obj) + "\\n")
+        sys.stdout.flush()
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        method, mid = msg.get("method"), msg.get("id")
+        if method == "initialize":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+        elif method == "session/new":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-1"}})
+        elif method == "session/prompt":
+            send({"jsonrpc": "2.0", "method": "session/update",
+                  "params": {"update": {"sessionUpdate": "agent_message_chunk",
+                                        "content": {"type": "text",
+                                                    "text": "Insufficient balance on this account."}}}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "nope"}})
+    '''
+)
+
+
+def test_streaming_first_frame_arrives_before_turn_completes(tmp_path):
+    """The freeze is gone: a content frame is emitted BEFORE the turn ends.
+
+    With the old buffered wire the first frame could only appear after the
+    whole (slow) turn returned. Here the server sleeps 1.5s between chunks, so
+    if the first frame arrives while that sleep is still in progress, streaming
+    is genuinely incremental.
+    """
+    import time as _t
+
+    binary = _fake_agy(tmp_path, _SLOW_TWO_CHUNK_SERVER)
+    body = dict(_BODY, stream=True)
+    # Kill the probe window so the first chunk is emitted immediately.
+    frames, status = forward_agy_acp(_provider_cfg(binary), body, read_timeout=10.0)
+    assert status == 200
+
+    started = _t.monotonic()
+    first = next(frames)
+    first_at = _t.monotonic() - started
+    payload = json.loads(first[len(b"data: "):-2])
+    assert payload["choices"][0]["delta"]["content"] == "FIRST"
+    # The turn has ~1.5s left to run when this frame was delivered.
+    assert first_at < 1.2, f"first frame took {first_at:.2f}s — not streaming"
+
+    # Drain; the rest must include SECOND and finish normally.
+    rest = [f for f in frames]
+    assert rest[-1] == b"data: [DONE]\n\n"
+    contents = "".join(
+        json.loads(f[len(b"data: "):-2])["choices"][0]["delta"].get("content") or ""
+        for f in rest if f.startswith(b"data: ") and b"[DONE]" not in f
+    )
+    assert "SECOND" in contents
+
+
+def test_streaming_empty_turn_still_raises_for_failover(tmp_path):
+    """A zero-chunk turn must raise in streaming mode too (chain fails over).
+
+    This is the agent-shaped failure (tool requested, no prose). It must NOT be
+    streamed as a silent empty 200 — it has to raise so try_chain moves on.
+    """
+    from src.api.exceptions import ProviderInternalError
+
+    binary = _fake_agy(tmp_path, _TOOL_ONLY_SERVER)
+    body = dict(_BODY, stream=True)
+    frames, status = forward_agy_acp(_provider_cfg(binary), body, read_timeout=10.0)
+    assert status == 200
+    with pytest.raises(ProviderInternalError) as exc:
+        list(frames)
+    assert "empty turn" in str(exc.value)
+
+
+def test_streaming_credits_prose_raises_instead_of_leaking(tmp_path):
+    """A funding rejection delivered as prose must raise, not stream as content."""
+    from src.api.exceptions import ProviderCreditsError
+
+    binary = _fake_agy(tmp_path, _CREDITS_PROSE_SERVER)
+    body = dict(_BODY, stream=True)
+    frames, status = forward_agy_acp(_provider_cfg(binary), body, read_timeout=10.0)
+    assert status == 200
+    with pytest.raises(ProviderCreditsError):
+        list(frames)
