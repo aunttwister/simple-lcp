@@ -71,6 +71,14 @@ _DEFAULT_MODELS_PATHS = ("/v1/models", "/models")
 # else that happens to start with a profile name is an admin path and is guarded.
 _PROXY_SUFFIXES = frozenset({
     "/chat/completions",
+    # OpenAI clients, the README quick-start, docs/API_REFERENCE.md, the profile
+    # card's copy button and the profile detail header all address the proxy as
+    # /{profile}/v1/chat/completions. It was missing here, so those calls were
+    # answered by the admin guard with a 302 to /admin/login instead of reaching
+    # the proxy — verified live 2026-12-05: POST /l2/v1/chat/completions -> 302,
+    # POST /l2/chat/completions -> the chain. Same handler and same per-profile
+    # key check either way, so this adds an alias, not reach.
+    "/v1/chat/completions",
     "/v1/models",
     "/models",
 })

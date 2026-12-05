@@ -169,6 +169,23 @@ class TestIsPublicPath:
         assert admin_auth.is_public_path("/l2/v1/models", profiles)
         assert admin_auth.is_public_path("/l2/models", profiles)
 
+    def test_proxy_v1_chat_completions_public(self):
+        """The /v1/ form is what the README, docs/API_REFERENCE.md, the profile
+        card's copy button and OpenAI clients all address by default. It was
+        absent from the proxy allowlist, so those calls got a 302 to
+        /admin/login instead of the chain — reproduced live 2026-12-05."""
+        profiles = {"l2": {}, "l1": {}}
+        assert admin_auth.is_public_path("/l2/v1/chat/completions", profiles)
+        assert admin_auth.is_public_path("/l1/v1/chat/completions", profiles)
+
+    def test_proxy_allowlist_stays_narrow(self):
+        """Adding the /v1/ alias must not turn "anything under a profile" public:
+        other OpenAI-style verbs and admin pages stay guarded."""
+        profiles = {"l2": {}}
+        for path in ("/l2/v1/embeddings", "/l2/v1/completions",
+                     "/l2/v1/chat/completions/../keys", "/l2/messages"):
+            assert not admin_auth.is_public_path(path, profiles), path
+
     def test_profile_prefixed_admin_pages_are_guarded(self):
         """A path must be public because it is a proxy endpoint, not because its
         first segment is a profile name. /{profile}/dashboard is an admin page."""

@@ -43,7 +43,8 @@ Everything in the app is either **that**, or a view over what happened.
 | field | meaning |
 |---|---|
 | `chain` | the ordered `(provider, model)` steps this profile may use — the order is the static fallback order |
-| `routing` | 3-mode Smart Routing: `static`, `smart_provider` (cheapest healthy provider), or `auto_tier` (Turn-1 effort classification) |
+| `routing` | `static` (walk this chain in order) or `dynamic` (let the router score it); absent means inherit the gateway switch. See [Routing](#routing) |
+| routing mode | the Smart Routing mode for this profile — `static`, `smart_provider` (cheapest healthy provider serving the step-1 model), or `auto_tier` (Turn-1 effort classification). Set on **Chain & Routing** |
 | `breaker` | circuit-breaker thresholds applied to this profile's own pool |
 | `permissions` | per-profile tool policy, applied on the request path |
 | `budget` / `alerts` | per-profile and global spend caps and webhook alerts |
@@ -401,8 +402,10 @@ Omitting the file fails loudly (`required variable LCP_HOST_DATA_DIR is missing 
 than mounting an empty directory, because an empty mount renders as "no data" and is
 indistinguishable from a genuinely empty estate.
 
-Then add a provider (**Providers → Add**, with its API base URL and key) and send a request —
-the bare `/v1` paths use the default profile, `/<profile>/...` targets a named one:
+Then add a provider (**Providers → Add**, with its API base URL and key) and send a request to a
+profile's own path. `/<profile>/v1/chat/completions` and `/<profile>/chat/completions` are the same
+endpoint; `GET /v1/models` at the root lists every profile's models, which is what the model pickers
+read:
 
 ```bash
 curl http://localhost:8734/l2/v1/chat/completions \
@@ -444,8 +447,13 @@ Environment variables needed to bootstrap:
 | `LCP_EVIDENCE_SIGNING_KEY` | generated | key for signing exported evidence packs (`/export`). |
 | `LCP_ESTATE` | hostname | name recorded in an exported evidence pack. |
 
+### Admin SSO (OIDC)
+
 Admin SSO (OIDC) is configured per **instance**, not per app — copy `.env.oidc.example` to the
-name the compose file reads and fill in all five values:
+name the compose file reads (`docker-compose.yml` → `.env.prod-oidc`,
+`docker-compose.staging.yml` → `.env.staging-oidc`) and fill in all five values. It is deliberately
+not in `.env`, which every compose file reads: one instance's client there would send another
+instance's logins to the wrong redirect URI.
 
 ### Running against a local model server (read this before the first 403)
 
@@ -593,7 +601,8 @@ python3 scripts/config-parity.py --seed
 python3 -m alembic heads          # must print a single head (042)
 ```
 
-2,918 passing tests (38 skipped when optional `lancedb` is absent, 15 integration deselected). CI runs the suite on Python 3.11 and 3.12 — see `.github/workflows/ci.yml`, which also validates seeded config with `scripts/config-parity.py --seed`.
+2,933 passing tests, 28 skipped, 15 integration deselected (measured 2026-12-05 on Linux/Python 3.12;
+the skip count moves with whether the optional `lancedb` extra is installed). CI runs the suite on Python 3.11 and 3.12 — see `.github/workflows/ci.yml`, which also validates seeded config with `scripts/config-parity.py --seed`.
 
 ## Documentation
 
