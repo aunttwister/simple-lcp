@@ -20,13 +20,14 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from datetime import datetime, timezone
 import tempfile
 import threading
 import time
 import urllib.request
 from dataclasses import dataclass, asdict
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from ..logging_config import get_logger
 
@@ -173,6 +174,171 @@ def status(tools_dir: Optional[Path] = None) -> ToolStatus:
         version=ver,
         detail="" if installed else "not installed",
     )
+
+
+#: A normalised view of one quota bucket from ``agy usage``. ``used_pct`` is
+#: ``(1 - remainingFraction) * 100`` — the honest "percent of the window used",
+#: matching the shape commandcode/opencode present. ``window`` is ``"5h"`` or
+#: ``"weekly"``. Either value may be None when the field is absent/failed.
+def _bucket_used_pct(bucket: dict) -> Optional[float]:
+    """``used%`` from a quota bucket, handling both JSON field spellings."""
+    sellar = bucket.get("remainingFraction")
+    if sellar is None:
+        sellar = bucket.get("remaining_fraction")
+    frac = _coerce_float(sellar)
+    if frac is None:
+        return None
+    frac = min(max(frac, 0.0), 1.0)
+    return round((1.0 - frac) * 100.0, 1)
+
+
+def _coerce_float(value: Any) -> Optional[float]:
+    """Return value as float, or None when it is missing/not numeric."""
+    if value is None:
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f
+
+
+def _bucket_window(bucket: dict) -> Optional[str]:
+    """Normalise the window identifier: '5h' | 'weekly' | None."""
+    raw = str(
+        bucket.get("window")
+        or bucket.get("pool") or bucket.get("id") or bucket.get("display_name") or ""
+    ).lower()
+    if "week" in raw:
+        return "weekly"
+    if any(k in raw for k in ("5h", "five", "5-hour", "five-hour", "hourly")):
+        return "5h"
+    return None
+
+
+def _bucket_reset(bucket: dict) -> Optional[str]:
+    """Reset timestamp (ISO), from either field spelling."""
+    val = bucket.get("resetTime") or bucket.get("reset_at")
+    if isinstance(val, str) and val:
+        # ``agy`` may hand back epoch seconds as a bare number string.
+        if val.replace(".", "").isdigit() and len(val) < 16:
+            try:
+                secs = float(val)
+                val = datetime.fromtimestamp(secs, tz=timezone.utc).isoformat()
+            except (ValueError, OSError):
+                pass
+        return val
+    return None
+
+
+def usage_snapshot(tools_dir: Optional[Path] = None, timeout: int = 60) -> Optional[dict]:
+    """Fetch the account's model-quota snapshot (``agy usage --json``).
+
+    CLI 1.5.22+ exposes ``agy usage``; on older binaries (e.g. the 1.5.21
+    currently provisioned) the subcommand does not exist and this returns
+    ``None`` — the caller degrades to the ledger-only card, which is the honest
+    answer until the binary is upgraded. The command checks quota WITHOUT
+    starting a conversation, so it neither spends quota nor writes a stray chat.
+
+    The JSON shape is not contractual across versions, so the parser is
+    defensive (camelCase + snake_case field spellings) and never raises — a
+    malformed response becomes ``None`` rather than an exception.
+    """
+    binary = binary_path(tools_dir)
+    if not binary.exists():
+        return None
+    try:
+        for args in (
+            [str(binary), "usage", "--json"],
+            # Fall back to the text form if a version rejects --json.
+            [str(binary), "usage"],
+        ):
+            proc = _run(args, env=_child_env(tools_dir), timeout=timeout)
+            if proc.returncode != 0:
+                # Failed because the subcommand is unknown → not supported.
+                if "unexpected argument" in (proc.stderr or ""):
+                    return None
+                continue
+            out = (proc.stdout or proc.stderr or "").strip()
+            if not out:
+                continue
+            payload = _parse_usage_text(out)
+            if payload is not None:
+                return payload
+            break
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def _parse_usage_text(text: str) -> Optional[dict]:
+    """Normalise raw ``agy usage`` output (JSON or text-ish) into the card shape.
+
+    Returns None when no quota buckets could be recognised (wrong version,
+    signed-out, or an unrecognised layout).
+    """
+    import json
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return None
+        buckets = _extract_buckets(data)
+        if not buckets:
+            return None
+        groups = []
+        for b in buckets:
+            used = _bucket_used_pct(b)
+            if used is None:
+                continue
+            w = _bucket_window(b)
+            groups.append({
+                "window": w or "unknown",
+                "used_pct": used,
+                "remaining_pct": round(100.0 - used, 1) if used is not None else None,
+                "reset_at": _bucket_reset(b),
+                "name": str(b.get("pool_display_name") or b.get("display_name")
+                            or b.get("modelId") or b.get("id") or "quota"),
+            })
+        if not groups:
+            return None
+        five = next((g for g in groups if g["window"] == "5h"), None)
+        weekly = next((g for g in groups if g["window"] == "weekly"), None)
+        return {
+            "source": "agy usage",
+            "five_hour_pct": five["used_pct"] if five else None,
+            "weekly_pct": weekly["used_pct"] if weekly else None,
+            "five_hour_reset_at": five["reset_at"] if five else None,
+            "weekly_reset_at": weekly["reset_at"] if weekly else None,
+            "groups": groups,
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+        }
+    # Not JSON (e.g. --json unsupported and text returned): no reliable parse.
+    return None
+
+
+def _extract_buckets(data: Any) -> list:
+    """Walk a parsed ``agy usage`` response for a list of quota buckets.
+
+    Accommodates the shapes seen across versions: a top-level ``buckets``
+    list, a ``{quota: {buckets: [...]}}`` nesting, or a list under ``groups``/
+    ``quotas``. Returns [] when none found.
+    """
+    if isinstance(data, list):
+        return [b for b in data if isinstance(b, dict)]
+    if not isinstance(data, dict):
+        return []
+    for key in ("buckets", "groups", "quotas", "pools"):
+        val = data.get(key)
+        if isinstance(val, list):
+            got = [b for b in val if isinstance(b, dict)]
+            if got:
+                return got
+    for val in data.values():
+        got = _extract_buckets(val)
+        if got:
+            return got
+    return []
 
 
 def install(tools_dir: Optional[Path] = None, timeout: int = 900) -> ToolStatus:

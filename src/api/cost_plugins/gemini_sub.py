@@ -230,30 +230,60 @@ class GeminiSubCostPlugin(CostPlugin):
     # ── Subscription snapshot (flat-rate; computed from the ledger) ─────────
 
     def fetch_subscription(self) -> Optional[dict]:
-        """Flat-rate subscription snapshot — there is no vendor API to read.
+        """Flat-rate subscription snapshot — ledger + (when available) real quota.
 
-        A consumer Gemini subscription is flat-rate: Google exposes no quota,
-        allowance window or usage counter to the ``agy`` binary (``agy`` only
-        reports sign-in/version), so there is no percentage to draw and no
-        per-token price to attribute. What IS honest is the gateway's own
-        ledger — how many turns and estimated tokens this subscription served
-        per window — so the snapshot returns exactly that, plus the reasons,
-        and never invents a price, a cap or a reset time.
+        A consumer Gemini subscription is flat-rate: there is no per-token price
+        to attribute, so spend stays ``not computable`` and the ledger (turns and
+        estimated tokens per window) is kept as the record. On top of that,
+        agy CLI 1.5.22+ exposes ``agy usage`` — the account's real remaining
+        quota per model group (5-hour and weekly windows) — so when the binary
+        supports it we surface ``five_hour_pct`` / ``weekly_pct`` and their resets,
+        exactly the shape commandcode/opencode present. When the binary is older
+        or signed out, those fields are ``None`` and the card falls back to the
+        ledger-only view rather than inventing a number.
         """
         summary = self.fetch_summary()
         if summary is None:
             return None
-        return {
+        quota = self._quota_snapshot()
+        base = {
             "billing": "flat",
             "metered": False,
             "summary": summary,
             "note": (
                 "Flat-rate subscription — no per-token price and no allowance "
-                "window. Google exposes no usage counters to the agy binary, so "
-                "tokens are estimated at the ACP boundary (chars/4) and spend is "
-                "reported as not computable rather than a fabricated number."
+                "window. Tokens are estimated at the ACP boundary (chars/4) and "
+                "spend is reported as not computable rather than a fabricated "
+                "number."
             ),
         }
+        if not quota:
+            return base
+        base.update({
+            "five_hour_pct": quota.get("five_hour_pct"),
+            "weekly_pct": quota.get("weekly_pct"),
+            "five_hour_reset_at": quota.get("five_hour_reset_at"),
+            "weekly_reset_at": quota.get("weekly_reset_at"),
+            "quota_source": quota.get("source"),
+            "quota_groups": quota.get("groups"),
+            "quota_fetched_at": quota.get("fetched_at"),
+        })
+        return base
+
+    def _quota_snapshot(self) -> Optional[dict]:
+        """Run ``agy usage`` under THIS provider's identity and return the snapshot.
+
+        Returns None when the provider is the catalogue-level instance (no
+        credential identity), the binary predates the ``usage`` subcommand, or
+        the call/parse fails — the caller degrades honestly.
+        """
+        from ..tools import agy_cli, agy_identity
+        ident = self._identity()
+        if not ident:
+            # Catalogue-level 'gemini' owns no credential identity; nothing to read.
+            return None
+        tdir = agy_identity.tools_dir_for(ident)
+        return agy_cli.usage_snapshot(tools_dir=tdir)
 
     # ── Balance (not available) ─────────────────────────────────────────────
 
