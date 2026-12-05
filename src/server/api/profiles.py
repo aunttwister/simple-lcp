@@ -13,6 +13,7 @@ from urllib.parse import urlparse, parse_qs
 from ...api.logging_config import get_logger
 from ...api.provider_type import type_of
 from ...api.models import Request as RequestModel, Budget, ApiKey, FailoverEvent
+from ...api import budget_scope
 from ...api.wire_anthropic import (
     ANTHROPIC_API_VERSION,
     ANTHROPIC_MESSAGES_PATH,
@@ -249,17 +250,22 @@ class ProfileEndpoints:
                     Budget.key_id.is_(None),
                 ).first()
                 if budget:
+                    # Ledger-derived (alembic 044), same helper as the budgets pages, so
+                    # the profile page and the budgets page cannot show different numbers.
+                    derived = budget_scope.snapshot(budget, session)
                     self._send_json({
                         "budget": {
                             "id": budget.id,
                             "name": budget.name,
                             "amount": budget.amount,
-                            "current_spend": budget.current_spend,
-                            "period": budget.period,
+                            "current_spend": derived["current_spend"],
+                            "period": derived["period"],
                             "threshold_pct": budget.threshold_pct,
                             "action": budget.action,
                             "status": budget.status,
-                            "spend_pct": round((budget.current_spend / budget.amount * 100) if budget.amount > 0 else 0, 1),
+                            "spend_pct": derived["spend_pct"],
+                            "exceeded": derived["exceeded"],
+                            "window_end": derived["window_end"],
                         }
                     })
                 else:

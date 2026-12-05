@@ -14,6 +14,19 @@ from src.server import LCPHandler
 from src.api.models import get_engine, Base
 
 
+def _record_spend(engine, *, profile="l2", cost=0.0, provider="commandcode", key_id=None):
+    """Spend is the request ledger since alembic 044; a seeded counter proves nothing."""
+    from datetime import datetime, timezone
+    from src.api.models import Request, get_session
+    with get_session(engine) as session:
+        session.add(Request(
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            profile=profile, model="m", provider=provider, cost=cost,
+            api_key_id=key_id,
+        ))
+        session.commit()
+
+
 class _TestHandler(LCPHandler):
     """Subclass that skips auto-handle on init so we control invocation."""
 
@@ -327,10 +340,11 @@ class TestErrorResponses:
         with get_session(engine) as session:
             session.add(Budget(
                 name="Key Cap", key_id=1, profile=None,
-                amount=10.0, current_spend=12.0, period="total",
+                amount=10.0, current_spend=0.0, period="total",
                 threshold_pct="80", action="block", status="exceeded",
             ))
             session.commit()
+        _record_spend(engine, profile="l2", cost=12.0, key_id=1)
         km = MagicMock()
         km.validate_key.return_value = {
             "id": 1,
@@ -358,10 +372,11 @@ class TestProfileBudgetRouting:
         with get_session(temp_db) as session:
             session.add(Budget(
                 name="L2 Cap", key_id=None, profile="l2",
-                amount=200.0, current_spend=50.0, period="monthly",
+                amount=200.0, current_spend=0.0, period="monthly",
                 threshold_pct="50,80", action="block", status="active",
             ))
             session.commit()
+        _record_spend(temp_db, profile="l2", cost=50.0)  # 50/200 = 25%
         LCPHandler.engine = temp_db
         h = _TestHandler("/api/profiles/l2/budget", engine=temp_db)
         h.do_GET()
@@ -399,7 +414,7 @@ class TestProfileBudgetRouting:
         with get_session(temp_db) as session:
             b = Budget(
                 name="L2 Cap", key_id=None, profile="l2",
-                amount=200.0, current_spend=50.0, period="monthly",
+                amount=200.0, current_spend=0.0, period="monthly",
                 threshold_pct="50,80", action="block", status="active",
             )
             session.add(b)
@@ -667,10 +682,11 @@ class TestAuthFailures:
         with get_session(temp_db) as session:
             session.add(Budget(
                 name="Key Cap", key_id=1, profile=None,
-                amount=10.0, current_spend=12.0, period="total",
+                amount=10.0, current_spend=0.0, period="total",
                 threshold_pct="80", action="block", status="exceeded",
             ))
             session.commit()
+        _record_spend(temp_db, profile="l2", cost=12.0, key_id=1)
         h = self._auth_handler(temp_db, headers={"Authorization": "Bearer goodkey"})
         km = MagicMock()
         km.validate_key.return_value = {"id": 1, "allowed_profiles": None}
@@ -875,10 +891,11 @@ class TestNonStreamingChat:
         with get_session(temp_db) as session:
             session.add(Budget(
                 name="L2 Hard Cap", key_id=None, profile="l2",
-                amount=10.0, current_spend=12.0, period="monthly",
+                amount=10.0, current_spend=0.0, period="monthly",
                 threshold_pct="80", action="block", status="exceeded",
             ))
             session.commit()
+        _record_spend(temp_db, profile="l2", cost=12.0)
         body = {"messages": [{"role": "user", "content": "hi"}], "stream": False}
         h = self._handler(temp_db, body)
         with patch("src.server.handler.get_prompt_cache"):

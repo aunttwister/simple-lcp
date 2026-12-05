@@ -13,6 +13,7 @@ from urllib.parse import urlparse, parse_qs
 from ...api.logging_config import get_logger
 from ...api.provider_type import type_of
 from ...api.models import Request as RequestModel, Budget, ApiKey, FailoverEvent
+from ...api import budget_scope
 from ...api.wire_anthropic import (
     ANTHROPIC_API_VERSION,
     ANTHROPIC_MESSAGES_PATH,
@@ -184,6 +185,15 @@ class BudgetEndpoints:
     _send_json: Any
     _read_body: Any
 
+    def _pct_reading(self, provider: str, window: str):
+        """Vendor window percentage for this deployment's cache, or None."""
+        try:
+            return budget_scope.cache_pct_reader(self.engine)(provider, window)
+        except Exception as e:  # noqa: BLE001 — a display path must not 500 on a scrape gap
+            logger.warning("budget_pct_reading_failed", provider=provider,
+                           window=window, error=str(e))
+            return None
+
     def _serve_budgets_list(self):
         """GET /api/budgets — list all budgets."""
         try:
@@ -195,18 +205,35 @@ class BudgetEndpoints:
                     if b.key_id:
                         key = session.query(ApiKey).filter(ApiKey.id == b.key_id).first()
                         key_name = key.name if key else None
+                    # Measured value, percentage, window and "exceeded" all come from
+                    # budget_scope.snapshot — the same call the gate makes — so what this
+                    # endpoint reports and what enforcement acts on are the same number
+                    # by construction.
+                    derived = budget_scope.snapshot(b, session, pct_reader=self._pct_reading)
                     result.append({
                         "id": b.id,
                         "name": b.name,
                         "key_id": b.key_id,
                         "key_name": key_name,
                         "profile": b.profile,
+                        "provider": b.provider,
                         "amount": b.amount,
-                        "current_spend": b.current_spend,
-                        "period": b.period,
+                        # What the cap is expressed in, and — for a percentage cap — the
+                        # vendor window it measures. Without these the page cannot say
+                        # whether "100" means dollars or percent.
+                        "unit": derived["unit"],
+                        "window": derived["window"],
+                        "measured_source": derived["measured_source"],
+                        "current_spend": derived["current_spend"],
+                        "spend_pct": derived["spend_pct"],
+                        "remaining": derived["remaining"],
+                        "window_start": derived["window_start"],
+                        "window_end": derived["window_end"],
+                        "period": derived["period"],
                         "threshold_pct": b.threshold_pct,
                         "action": b.action,
                         "status": b.status,
+                        "exceeded": derived["exceeded"],
                         "created_at": b.created_at,
                         "last_alert_at": b.last_alert_at,
                     })
@@ -222,13 +249,37 @@ class BudgetEndpoints:
         except Exception:
             self._send_json({"error": "invalid JSON body"}, 400)
             return
+        unit = str(body.get("unit") or "usd").strip().lower()
+        provider = (body.get("provider") or None)
+        window = (body.get("window") or None)
+        if unit not in budget_scope.UNITS:
+            self._send_json({"error": f"unit must be one of {', '.join(budget_scope.UNITS)}"}, 400)
+            return
+        if unit == "pct":
+            # Whose allowance? A percentage cap with no provider is meaningless, and a
+            # percentage with no window is a number nobody can check.
+            if not provider:
+                self._send_json({"error": "a percentage budget must name a provider"}, 400)
+                return
+            if window not in budget_scope.PCT_WINDOWS:
+                self._send_json({"error": f"a percentage budget needs a window: "
+                                          f"{', '.join(budget_scope.PCT_WINDOWS)}"}, 400)
+                return
+            if not 0 < float(body.get("amount", 0)) <= 100:
+                self._send_json({"error": "a percentage cap must be between 0 and 100"}, 400)
+                return
         try:
             with _ep.get_session(self.engine) as session:
                 budget = Budget(
                     name=body.get("name", ""),
                     key_id=body.get("key_id") or None,
                     profile=body.get("profile") or None,
+                    # Provider-scoped budget (alembic 044): the axis that matches the
+                    # expense. Empty string from a form means "no constraint".
+                    provider=provider,
                     amount=float(body.get("amount", 0)),
+                    unit=unit,
+                    window=window if unit == "pct" else None,
                     period=body.get("period", "monthly"),
                     threshold_pct=body.get("threshold_pct", "80"),
                     action=body.get("action", "log"),
@@ -236,7 +287,9 @@ class BudgetEndpoints:
                 session.add(budget)
                 session.commit()
                 self._audit("budget.create", budget_id=budget.id,
-                            name=budget.name, profile=body.get("profile") or None)
+                            name=budget.name, profile=body.get("profile") or None,
+                            provider=budget.provider, unit=budget.unit,
+                            window=budget.window)
                 self._send_json({"ok": True, "budget": {"id": budget.id, "name": budget.name}})
         except Exception as e:
             logger.error("budget_create_failed", error=str(e))
@@ -266,8 +319,33 @@ class BudgetEndpoints:
                     budget.key_id = body["key_id"] or None
                 if "profile" in body:
                     budget.profile = body["profile"] or None
+                if "provider" in body:
+                    budget.provider = body["provider"] or None
+                if "unit" in body:
+                    new_unit = str(body["unit"] or "usd").strip().lower()
+                    if new_unit not in budget_scope.UNITS:
+                        self._send_json({"error": f"unit must be one of "
+                                                  f"{', '.join(budget_scope.UNITS)}"}, 400)
+                        return
+                    budget.unit = new_unit
+                if "window" in body:
+                    budget.window = body["window"] or None
+                # Re-validate the pair as it now stands: an edit that flips the unit to
+                # pct without a provider or a window would otherwise create a budget
+                # that can never be measured.
+                if budget_scope.unit_of(budget) == "pct":
+                    if not budget.provider:
+                        self._send_json({"error": "a percentage budget must name a provider"}, 400)
+                        return
+                    if budget.window not in budget_scope.PCT_WINDOWS:
+                        self._send_json({"error": f"a percentage budget needs a window: "
+                                                  f"{', '.join(budget_scope.PCT_WINDOWS)}"}, 400)
+                        return
                 if "amount" in body:
                     budget.amount = float(body["amount"])
+                if budget_scope.unit_of(budget) == "pct" and not 0 < float(budget.amount or 0) <= 100:
+                    self._send_json({"error": "a percentage cap must be between 0 and 100"}, 400)
+                    return
                 if "period" in body:
                     budget.period = body["period"]
                 if "threshold_pct" in body:
@@ -311,17 +389,26 @@ class BudgetEndpoints:
                 budgets = session.query(Budget).filter(Budget.status == "active").all()
                 result = []
                 for b in budgets:
-                    pct = (b.current_spend / b.amount * 100) if b.amount > 0 else 0
+                    # Ledger-derived, exactly like the list endpoint and the gate, so the
+                    # three can never disagree about how much a budget has spent.
+                    derived = budget_scope.snapshot(b, session, pct_reader=self._pct_reading)
                     result.append({
                         "id": b.id,
                         "name": b.name,
                         "profile": b.profile,
+                        "provider": b.provider,
                         "amount": b.amount,
-                        "current_spend": b.current_spend,
-                        "spend_pct": round(pct, 1),
-                        "period": b.period,
+                        "unit": derived["unit"],
+                        "window": derived["window"],
+                        "measured_source": derived["measured_source"],
+                        "current_spend": derived["current_spend"],
+                        "spend_pct": derived["spend_pct"],
+                        "remaining": derived["remaining"],
+                        "window_start": derived["window_start"],
+                        "period": derived["period"],
                         "action": b.action,
-                        "thresholds": [int(t) for t in b.threshold_pct.split(",") if t],
+                        "exceeded": derived["exceeded"],
+                        "thresholds": [int(t) for t in (b.threshold_pct or "").split(",") if t.strip()],
                     })
                 self._send_json({"budgets": result})
         except Exception as e:

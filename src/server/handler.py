@@ -36,6 +36,7 @@ from ..api import conv_store
 from ..api import conv_titler
 from ..api.runtime import resolve_service
 from ..api.models import Budget, ApiKey, get_session
+from ..api import budget_scope
 from sqlalchemy import or_
 from ..api.exceptions import (
     AllProvidersFailedError,
@@ -44,6 +45,7 @@ from ..api.exceptions import (
     ForbiddenError,
     LCPError,
     ProviderAtCapacityError,
+    ProviderBudgetExceededError,
     ProviderBadRequestError,
     ProviderError,
     ToolBlockedError,
@@ -952,6 +954,10 @@ class LCPHandler(
                 # The caller's headers: the ACP wire's interactive gate reads
                 # X-LCP-Interactive from them. No other wire consumes them.
                 headers=self.headers,
+                # Per-step provider budget gate (alembic 044): a vendor that hit its
+                # cap is skipped so the chain falls over, instead of the whole
+                # request being refused because one provider ran out of money.
+                budget_gate=self.provider_budget_gate,
             )
             if _warning_sink:
                 self._pending_headers["X-LCP-Context-Warning"] = " | ".join(_warning_sink)
@@ -1042,7 +1048,8 @@ class LCPHandler(
                     record_cost(self.engine, profile, model, provider, cost_info, True, None, blocked_tools,
                                 conversation_id=conversation_id,
                                 agent_generated=agent_generated,
-                                agent_identity=agent_identity)
+                                agent_identity=agent_identity,
+                                api_key_id=getattr(self, '_current_key_id', None))
 
                     # Increment budget spend and fire alerts
                     self._track_budget_spend(
@@ -1126,7 +1133,8 @@ class LCPHandler(
                 record_cost(self.engine, profile, model, provider, cost_info, True, None, blocked_tools,
                                 conversation_id=conversation_id,
                                 agent_generated=agent_generated,
-                                agent_identity=agent_identity)
+                                agent_identity=agent_identity,
+                                api_key_id=getattr(self, '_current_key_id', None))
 
                 # Budget spend tracking — unified: increments profile + key budgets
                 # and syncs ApiKey.total_spend with key-scoped budgets.
@@ -1187,7 +1195,8 @@ class LCPHandler(
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
             record_cost(self.engine, profile, "unknown", "unknown", cost_info, False,
                        "provider_bad_request", [], error_detail=str(e),
-                       agent_generated=agent_generated, agent_identity=agent_identity)
+                       agent_generated=agent_generated, agent_identity=agent_identity,
+ api_key_id=getattr(self, '_current_key_id', None))
             self._send_error(e)
         except AllProvidersFailedError as e:
             logger.error("all_providers_failed", profile=profile, error=str(e))
@@ -1195,7 +1204,21 @@ class LCPHandler(
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
             record_cost(self.engine, profile, "unknown", "unknown", cost_info, False,
                        "all_providers_failed", [], error_detail=str(e),
-                       agent_generated=agent_generated, agent_identity=agent_identity)
+                       agent_generated=agent_generated, agent_identity=agent_identity,
+ api_key_id=getattr(self, '_current_key_id', None))
+            self._send_error(e)
+        except ProviderBudgetExceededError as e:
+            # Not a fault either: the money ran out, or the operator capped it. Nothing
+            # to retry, so this is a 402 rather than a 502 — and it must be caught
+            # before ProviderError, which it is not a subclass of anyway, but keeping
+            # the two adjacent keeps the "why did this request stop" cases together.
+            logger.warning("provider_over_budget", profile=profile, error=str(e))
+            cost_info = {"prompt_tokens": 0, "completion_tokens": 0, "cache_hit_tokens": 0,
+                         "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
+            record_cost(self.engine, profile, "unknown", "unknown", cost_info, False,
+                       e.code, [], error_detail=str(e),
+                       agent_generated=agent_generated, agent_identity=agent_identity,
+ api_key_id=getattr(self, '_current_key_id', None))
             self._send_error(e)
         except ProviderAtCapacityError as e:
             # Not a fault: every provider this profile may use is full. Log it as a
@@ -1211,7 +1234,8 @@ class LCPHandler(
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
             record_cost(self.engine, profile, "unknown", "unknown", cost_info, False,
                        e.code, [], error_detail=str(e),
-                       agent_generated=agent_generated, agent_identity=agent_identity)
+                       agent_generated=agent_generated, agent_identity=agent_identity,
+ api_key_id=getattr(self, '_current_key_id', None))
             self._send_error(e)
         except LCPError as e:
             logger.error("lcp_error", profile=profile, error=str(e))
@@ -1281,15 +1305,21 @@ class LCPHandler(
     # ── Budget Enforcement ────────────────────────────────────────────────
 
     def _check_budget_block(self, profile: str, key_id: int | None = None) -> str | None:
-        """Check if any active budget with action=block is exceeded.
+        """Check the request-level budgets (profile/key) before routing.
 
-        Returns the budget name if blocked, or None if allowed.
+        Returns the blocking budget's name, or None.
+
+        Provider-scoped budgets are deliberately EXCLUDED here. Blocking the
+        request would silence every provider in the chain because one vendor ran
+        out, which is the opposite of what a provider cap is for; those are
+        enforced per chain step in ``provider_budget_gate`` so the chain falls
+        through to a provider that still has headroom.
         """
         try:
             with get_session(self.engine) as session:
                 query = session.query(Budget).filter(
                     Budget.action == "block",
-                    Budget.status.in_(["active", "exceeded"]),
+                    Budget.provider.is_(None),
                 )
                 # Match budgets for this profile, or global (null profile)
                 query = query.filter(
@@ -1303,57 +1333,138 @@ class LCPHandler(
                     query = query.filter(Budget.key_id.is_(None))
 
                 for budget in query.all():
-                    if budget.amount > 0 and budget.current_spend >= budget.amount:
+                    # 'paused' is the only operator-set status that means "off";
+                    # whether the cap is reached is derived from the ledger, not
+                    # from the sticky 'exceeded' flag the old counter left behind.
+                    if budget.status == "paused":
+                        continue
+                    measured, source = budget_scope.measured_value(session, budget)
+                    if budget_scope.is_exceeded(budget, measured):
                         logger.warning(
                             "budget_blocked",
                             budget_name=budget.name,
                             profile=profile,
-                            spend=budget.current_spend,
+                            spend=round(measured, 6) if measured is not None else None,
                             limit=budget.amount,
+                            unit=budget_scope.unit_of(budget),
+                            source=source,
                         )
                         return budget.name
         except Exception as e:
             logger.error("budget_check_failed", error=str(e))
         return None
 
+    def provider_budget_gate(self, provider: str) -> str | None:
+        """Name of a provider-scoped block budget that has run out, or None.
+
+        Called once per chain step. Returning a name makes the chain SKIP that
+        step (and log ``provider_skipped_budget``), so a profile with a fallback
+        keeps serving — the cap bounds one vendor's spend, not the profile's
+        availability. A failing lookup must never take traffic down, so an engine
+        error returns None (fail open) and is logged.
+        """
+        try:
+            with get_session(self.engine) as session:
+                return budget_scope.provider_blocked(
+                    session, provider, pct_reader=self.provider_pct_reader)
+        except Exception as e:  # noqa: BLE001 — a budget lookup must not drop traffic
+            logger.error("provider_budget_gate_failed", provider=provider, error=str(e))
+            return None
+
+    def provider_pct_reader(self, provider: str, window: str) -> dict | None:
+        """How much of a vendor's *window* it says the account has used.
+
+        Delegates to :func:`budget_scope.cache_pct_reader` so there is exactly ONE
+        reader. A second copy lived here and read only ``kind='balance'``, while the
+        subscription plans write ``kind='subscription'`` — on the live box that copy
+        returned nothing for commandcode and gemini-sub, the budget looked unmeasurable,
+        and the gate silently failed open for the two providers it was built for. One
+        implementation cannot disagree with itself.
+        """
+        try:
+            return budget_scope.cache_pct_reader(self.engine)(provider, window)
+        except Exception as e:  # noqa: BLE001 — a scraper read must not break routing
+            logger.warning("provider_pct_reader_failed", provider=provider,
+                           window=window, error=str(e))
+            return None
+
     def _increment_budget_spend(self, profile: str, cost: float, key_id: int | None = None) -> list[dict]:
-        """Increment spend on matching budgets and return any threshold breaches."""
+        """Re-derive spend for matching budgets from the request ledger.
+
+        Named for its old job (it used to increment ``current_spend``) but it no
+        longer adds ``cost`` to anything: the ledger already holds the row that
+        ``record_cost`` just wrote, so spend is READ. That is what makes
+        ``period='monthly'`` real — a window sum resets at the month boundary with
+        no job to run — and what stops an exceeded budget from blocking for ever.
+
+        ``cost`` is kept in the signature because callers and tests pass it; the
+        ledger is authoritative, so it is unused for arithmetic.
+        """
         breaches = []
         try:
             with get_session(self.engine) as session:
-                query = session.query(Budget).filter(
-                    Budget.status == "active",
-                )
-                query = query.filter(
-                    or_(Budget.profile == profile, Budget.profile.is_(None))
-                )
-                if key_id is not None:
-                    query = query.filter(
-                        or_(Budget.key_id == key_id, Budget.key_id.is_(None))
-                    )
-                else:
-                    query = query.filter(Budget.key_id.is_(None))
+                # Both scopes are re-derived here. Provider-scoped rows were excluded
+                # when this method only knew about the ledger; a provider budget's
+                # reading (a vendor percentage, or a ledger sum) has to roll forward
+                # too, or its status and threshold alerts would never leave zero.
+                query = session.query(Budget)
 
                 for budget in query.all():
-                    old_spend = budget.current_spend
-                    budget.current_spend = round(old_spend + cost, 6)
+                    if budget.status == "paused":
+                        continue
+                    # Profile/key budgets only describe the traffic they cover. A
+                    # provider budget describes the vendor, whoever is calling it.
+                    if budget.provider is None:
+                        if budget.profile is not None and budget.profile != profile:
+                            continue
+                        if key_id is not None:
+                            if budget.key_id is not None and budget.key_id != key_id:
+                                continue
+                        elif budget.key_id is not None:
+                            continue
 
-                    # Check thresholds
+                    measured, source = budget_scope.measured_value(
+                        session, budget, pct_reader=self.provider_pct_reader)
+                    if measured is None:
+                        # An unresolvable reading is NOT a spend of zero: leave the row
+                        # alone rather than reporting 0% and re-arming every threshold.
+                        logger.info(
+                            "budget_unmeasurable",
+                            budget=budget.name,
+                            unit=budget_scope.unit_of(budget),
+                            provider=budget.provider,
+                            reason=source,
+                        )
+                        continue
+                    budget.current_spend = round(measured, 6)
+
+                    pct = 0.0
                     if budget.amount > 0:
-                        old_pct = (old_spend / budget.amount) * 100
-                        new_pct = (budget.current_spend / budget.amount) * 100
-                        for t in [int(t) for t in budget.threshold_pct.split(",") if t]:
-                            if old_pct < t <= new_pct:
+                        pct = (measured / budget.amount) * 100
+                        old_pct = float(budget.last_spend_pct or 0.0)
+                        for t in [int(t) for t in (budget.threshold_pct or "").split(",") if t.strip()]:
+                            # Fire on the CROSSING only, as before: a budget that sits
+                            # at 85% must not re-raise its 50% and 80% alerts on every
+                            # request. The previous level comes from
+                            # ``last_spend_pct`` rather than from a counter, and it
+                            # falls back to 0 when the window rolls over — so a new
+                            # month re-arms the thresholds by itself.
+                            if old_pct < t <= pct:
                                 breaches.append({
                                     "budget_id": budget.id,
                                     "budget_name": budget.name,
                                     "threshold": t,
-                                    "spend_pct": round(new_pct, 1),
+                                    "spend_pct": round(pct, 1),
                                     "limit": budget.amount,
-                                    "current_spend": budget.current_spend,
+                                    "current_spend": round(measured, 6),
+                                    "unit": budget_scope.unit_of(budget),
+                                    "window": budget_scope.window_label(budget),
                                 })
-                    if budget.current_spend >= budget.amount and budget.amount > 0:
-                        budget.status = "exceeded"
+                    budget.last_spend_pct = round(pct, 2)
+                    # Derived status, so a new window clears it by itself.
+                    budget.status = ("exceeded" if budget_scope.is_exceeded(budget, measured)
+                                     else "active")
+                    if budget.status == "exceeded":
                         budget.last_alert_at = datetime.now(timezone.utc).isoformat()
 
                     # Sync ApiKey.total_spend with key-scoped budget
@@ -1369,16 +1480,25 @@ class LCPHandler(
         return []
 
     def _track_budget_spend(self, profile: str, cost: float, key_id: int | None = None) -> None:
-        """Increment budgets and fire alerts for any threshold breaches."""
+        """Re-derive budgets after a request and fire alerts for threshold levels."""
         breaches = self._increment_budget_spend(profile, cost, key_id)
         am = resolve_service("alert_manager", fallback=get_alert_manager)
         for breach in breaches:
             severity = "critical" if breach["spend_pct"] >= 100 else "warning" if breach["spend_pct"] >= 80 else "info"
+            # The sentence has to match the unit, or a percentage budget reports itself
+            # as dollars and the reader cannot tell what to raise.
+            if breach.get("unit") == "pct":
+                detail = (f"Budget '{breach['budget_name']}' has reached {breach['spend_pct']}% of its "
+                          f"{breach['limit']:.0f}% cap on the {breach.get('window', 'allowance')} window "
+                          f"(vendor reports {breach['current_spend']:.1f}% used).")
+            else:
+                detail = (f"Budget '{breach['budget_name']}' has reached {breach['spend_pct']}% of its "
+                          f"${breach['limit']:.2f} limit (${breach['current_spend']:.4f} spent).")
             am.fire(
                 rule="budget_breach",
                 severity=severity,
                 title=f"Budget '{breach['budget_name']}' at {breach['spend_pct']}%",
-                message=f"Budget '{breach['budget_name']}' has reached {breach['spend_pct']}% of its ${breach['limit']:.2f} limit (${breach['current_spend']:.4f} spent).",
+                message=detail,
                 dedup_key=f"budget:{breach['budget_id']}:t{breach['threshold']}",
                 metadata=breach,
             )

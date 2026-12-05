@@ -67,6 +67,15 @@ class Request(Base):
     agent_generated = Column(Integer, nullable=True)
     agent_identity = Column(String, nullable=True)
 
+    # ── API key attribution (alembic 044) ───────────────────────────────────
+    # WHICH virtual key carried this request. Added so a key-scoped budget can be
+    # measured from the ledger like every other scope; before this, key spend was a
+    # counter that could not honour its own period. NULL on rows written before 044
+    # and on unauthenticated calls — a key budget's lifetime total therefore starts
+    # at the migration, which is stated in the API docs rather than backfilled from
+    # a guess.
+    api_key_id = Column(Integer, nullable=True)
+
 
 # ── API Key Management ────────────────────────────────────────────────────
 
@@ -141,19 +150,46 @@ class ProviderType(Base):
 
 
 class Budget(Base):
-    """Spending budgets per key and/or profile."""
+    """A spending cap, scoped to a profile, an API key, a provider, or any combination.
+
+    ``provider`` (alembic 044) is the newest axis and the reason the model is
+    documented here: a chain spans providers, so a provider-scoped budget is
+    enforced per CHAIN STEP (the step is skipped and the chain falls over) rather
+    than against the whole request, which would silence the profile. ``profile``
+    and ``key_id`` budgets keep their original meaning — they block the request
+    before routing.
+
+    ``current_spend`` is NO LONGER READ. Spend is derived from ``requests`` over
+    the budget's window (see :mod:`src.api.budget_scope`), because a counter that
+    only ever increments could not honour ``period`` and left an exceeded budget
+    blocking for ever. The column is retained, and written with the derived value,
+    so an old dashboard or a DB reader cannot mistake a stale number for a live
+    one.
+    """
+
     __tablename__ = "budgets"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     name = Column(String, nullable=False)
     key_id = Column(Integer, ForeignKey("api_keys.id"), nullable=True)  # null = global/profile budget
     profile = Column(String, nullable=True)  # null = all profiles
+    provider = Column(String, nullable=True)  # null = all providers; else per-step gate
     amount = Column(Float, nullable=False)  # budget cap in USD
-    current_spend = Column(Float, default=0.0)
-    period = Column(String, default="monthly")  # monthly, total
+    current_spend = Column(Float, default=0.0)  # derived cache — never the source of truth
+    # Last observed percentage, kept ONLY to detect a threshold CROSSING (alerts fire
+    # on the transition, not on every request above the line). It is not spend and is
+    # never compared against the cap.
+    last_spend_pct = Column(Float, default=0.0)
+    # What the cap is expressed in: 'usd' (per-token billing, ledger-measured) or
+    # 'pct' (a share of the vendor's own allowance window, vendor-measured).
+    unit = Column(String, default="usd")
+    # For unit='pct': which allowance window — five_hour, daily, weekly, monthly.
+    # Same vocabulary as alert_thresholds.WINDOWS and the plugins' <window>_pct fields.
+    window = Column(String, nullable=True)
+    period = Column(String, default="monthly")  # 'usd' only: monthly (UTC month), total
     threshold_pct = Column(String, default="80")  # comma-separated alert thresholds
     action = Column(String, default="log")  # log, block (hard stop)
-    status = Column(String, default="active")  # active, paused, exceeded
+    status = Column(String, default="active")  # active, paused; 'exceeded' is derived
     created_at = Column(String, nullable=False, default=lambda: datetime.now(timezone.utc).isoformat())
     last_alert_at = Column(String, nullable=True)
 

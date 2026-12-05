@@ -91,14 +91,118 @@ def test_engine_applies_read_pragmas():
 
 # ── the index migration ───────────────────────────────────────────────────
 
+class _OpRecorder:
+    """Stands in for ``alembic.op`` so a migration can be loaded and inspected.
+
+    The test suite runs on an interpreter that does not have Alembic installed (the
+    app's own venv does, the runner's does not), and the repo's ``alembic/`` directory
+    shadows the import when it is installed. Both problems disappear if the module is
+    executed against a recorder: the test then asserts the OPERATIONS the migration
+    issues — which is the thing under test — instead of only that it imports.
+    """
+
+    def __init__(self):
+        self.calls = []
+
+    def _record(self, name, *args, **kwargs):
+        self.calls.append((name, args, kwargs))
+
+    def add_column(self, table, column, **kw):
+        # The default lives on the Column object, not in the call's kwargs — capture it,
+        # because a new NOT-NULL-ish column with no default is an upgrade that fails or
+        # leaves rows unreadable.
+        kw = dict(kw)
+        kw["_server_default"] = (None if getattr(column, "server_default", None) is None
+                                 else str(column.server_default.arg))
+        self._record("add_column", table, column.name, **kw)
+
+    def drop_column(self, *args, **kw):
+        # op.drop_column(table, column) vs batch.drop_column(column): same operation,
+        # different arity, so record both in the (table, column) shape tests assert on.
+        if len(args) == 1:
+            self._record("drop_column", getattr(self, "_batch_table", None), args[0], **kw)
+        else:
+            self._record("drop_column", args[0], args[1], **kw)
+
+    def create_index(self, name, table, columns, **kw):
+        self._record("create_index", name, table, list(columns), **kw)
+
+    def drop_index(self, name, **kw):
+        self._record("drop_index", name, **kw)
+
+    def create_table(self, name, *cols, **kw):
+        self._record("create_table", name, [getattr(c, "name", None) for c in cols], **kw)
+
+    def alter_column(self, table, name, **kw):
+        self._record("alter_column", table, name, **kw)
+
+    def execute(self, statement, **kw):
+        self._record("execute", str(statement), **kw)
+
+    def batch_alter_table(self, table, **kw):
+        recorder = self
+
+        class _Ctx:
+            def __enter__(self):
+                recorder._record("batch_alter_table", table, **kw)
+                recorder._batch_table = table
+                return recorder
+
+            def __exit__(self, *exc):
+                recorder._batch_table = None
+                return False
+
+        return _Ctx()
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+
+def _load_migration(filename, module_name):
+    """Import a migration file without the repo's own ``alembic/`` directory shadowing it.
+
+    The repo keeps its migrations in ``alembic/versions/``, so with the repo root on
+    ``sys.path`` (which is how the test suite runs) ``from alembic import op`` inside a
+    migration resolves to this directory — ``ImportError: cannot import name 'op' from
+    'alembic' (unknown location)`` — instead of the installed Alembic package. Every
+    migration is therefore unimportable under test, which is how a broken revision goes
+    unnoticed until deploy. Dropping the repo root from the path for the duration of the
+    exec is the smallest fix that tests the file as Alembic will load it.
+    """
+    import importlib.util
+    import sys
+    import types
+
+    path = os.path.join(os.path.dirname(__file__), "..", "alembic", "versions", filename)
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    saved_path = sys.path[:]
+    saved_mod = sys.modules.get("alembic")
+    saved_op = sys.modules.get("alembic.op")
+
+    recorder = _OpRecorder()
+    fake = types.ModuleType("alembic")
+    fake.op = recorder
+    sys.modules["alembic"] = fake
+    sys.modules["alembic.op"] = recorder
+    sys.path = [p for p in sys.path if os.path.abspath(p or ".") != repo_root]
+    try:
+        spec = importlib.util.spec_from_file_location(module_name, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod._recorded_ops = recorder  # the operations it issued, for assertions
+        return mod
+    finally:
+        sys.path = saved_path
+        for key, value in (("alembic", saved_mod), ("alembic.op", saved_op)):
+            if value is not None:
+                sys.modules[key] = value
+            else:
+                sys.modules.pop(key, None)
+
+
 def test_index_migration_creates_all_four_indexes():
     """The migration must create an index for each shape the UI issues."""
-    import importlib.util
-    path = os.path.join(os.path.dirname(__file__), "..", "alembic", "versions",
-                        "043_index_requests_for_windowed_reads.py")
-    spec = importlib.util.spec_from_file_location("mig043", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = _load_migration("043_index_requests_for_windowed_reads.py", "mig043")
 
     names = {n for n, _t, _c in mod._INDEXES}
     assert names == {
@@ -112,3 +216,40 @@ def test_index_migration_creates_all_four_indexes():
         assert table == "requests"
         assert cols[-1] == "timestamp"
     assert mod.down_revision == "042"
+
+
+
+def test_budget_migration_is_chained_and_reversible():
+    """044 must load, hang off 043, and describe a real downgrade.
+
+    A migration that cannot be imported is discovered at deploy time, and one whose
+    ``down_revision`` is wrong silently becomes an orphan revision Alembic never runs.
+    """
+    mod = _load_migration("044_budget_provider_scope.py", "mig044")
+
+    assert mod.revision == "044"
+    assert mod.down_revision == "043"
+    assert callable(mod.upgrade) and callable(mod.downgrade)
+
+    # Run it against the recorder: the operations, not the source text, are the contract.
+    mod.upgrade()
+    ops = mod._recorded_ops
+    # calls are (op_name, args_tuple, kwargs_dict)
+    added = {(c[1][0], c[1][1]) for c in ops.calls if c[0] == "add_column"}
+    assert ("budgets", "provider") in added
+    assert ("budgets", "last_spend_pct") in added
+    assert ("budgets", "unit") in added
+    assert ("budgets", "window") in added
+    assert ("requests", "api_key_id") in added
+
+    # Existing rows are dollar caps: unit must default, or every current budget would
+    # become unmeasurable the moment it was read.
+    unit_call = next(c for c in ops.calls if c[0] == "add_column" and c[1][1] == "unit")
+    assert unit_call[2].get("_server_default") == "usd"
+
+    # Reversible: whatever upgrade adds, downgrade takes away.
+    before = len(ops.calls)
+    mod.downgrade()
+    down = ops.calls[before:]
+    dropped = {(c[1][0], c[1][1]) for c in down if c[0] == "drop_column"}
+    assert dropped == added

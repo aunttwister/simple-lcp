@@ -7,6 +7,26 @@
     return d.innerHTML;
   }
 
+  window.bgtUnitChanged = function () {
+    var unit = document.getElementById('bgtUnit').value;
+    var isPct = unit === 'pct';
+    document.getElementById('bgtWindowField').style.display = isPct ? '' : 'none';
+    document.getElementById('bgtPeriodField').style.display = isPct ? 'none' : '';
+    document.getElementById('bgtAmountLabel').textContent = isPct ? 'Cap (% of allowance used)' : 'Cap (USD)';
+    var amount = document.getElementById('bgtAmount');
+    amount.placeholder = isPct ? '85' : '50.00';
+    amount.max = isPct ? '100' : '';
+  };
+
+  function fmtCap(b) {
+    var amount = Number(b.amount || 0);
+    if ((b.unit || 'usd') === 'pct') {
+      return (b.current_spend == null ? '—' : Number(b.current_spend).toFixed(1) + '%') +
+             ' / ' + amount.toFixed(0) + '%';
+    }
+    return '$' + Number(b.current_spend || 0).toFixed(2) + ' / $' + amount.toFixed(2);
+  }
+
   function loadBudgets() {
     var tbody = document.getElementById('budgetsTableBody');
     if (!tbody) return;
@@ -19,24 +39,41 @@
       tbody.innerHTML = list.map(function (b) {
         var amount = Number(b.amount || 0);
         var spend = Number(b.current_spend || 0);
-        var pct = amount > 0 ? Math.min(100, (spend / amount) * 100) : 0;
+        // b.spend_pct is the ledger-derived percentage from the API; clamp for the bar.
+        var pct = amount > 0 ? Math.min(100, Number(b.spend_pct || 0)) : 0;
         var fillCls = pct >= 100 ? 'over' : (pct >= 80 ? 'warn' : '');
-        var scope = b.profile
-          ? '<a class="chip mono" href="/profiles/' + encodeURIComponent(b.profile) + '">' + esc(b.profile) + '</a>'
-          : (b.key_name ? '<span class="chip">key: ' + esc(b.key_name) + '</span>' : '<span class="chip">global</span>');
+        // Scope is up to three axes now (provider, profile, key); each is shown so a
+        // provider cap can never be mistaken for a profile cap at a glance.
+        var chips = [];
+        if (b.provider) chips.push('<span class="chip mono">provider: ' + esc(b.provider) + '</span>');
+        if (b.profile) chips.push('<a class="chip mono" href="/profiles/' + encodeURIComponent(b.profile) + '">' + esc(b.profile) + '</a>');
+        if (b.key_name) chips.push('<span class="chip">key: ' + esc(b.key_name) + '</span>');
+        var scope = chips.length ? chips.join(' ') : '<span class="chip">global</span>';
+        // Where a block lands depends on the scope: a provider cap skips that vendor's
+        // chain step (the profile keeps serving on a fallback); a profile/key cap
+        // refuses the request outright.
+        // 'pct' budgets report a vendor percentage; 'usd' budgets report dollars.
+        var unitBadge = (b.unit === 'pct')
+          ? '<span class="badge badge-fallback">% allowance</span>'
+          : '<span class="badge badge-success">USD</span>';
         var actBadge = b.action === 'block'
-          ? '<span class="badge badge-error">block 429</span>'
+          ? (b.provider
+              ? '<span class="badge badge-error">block · skip step</span>'
+              : '<span class="badge badge-error">block · 429</span>')
           : '<span class="badge badge-fallback">alert</span>';
-        var stBadge = b.status === 'exceeded'
+        // Derived by the API from the ledger, not the stored status column, so a new
+        // period clears it without anyone editing the row.
+        var stBadge = b.exceeded
           ? '<span class="badge badge-error">exceeded</span>'
           : '<span class="badge badge-success">' + esc(b.status || 'active') + '</span>';
         return '<tr>' +
-          '<td><b>' + esc(b.name || 'Unnamed') + '</b><div class="muted" style="font-size:0.7rem">alerts @ ' + esc(b.threshold_pct || '80') + '%</div></td>' +
+          '<td><b>' + esc(b.name || 'Unnamed') + '</b> ' + unitBadge +
+            '<div class="muted" style="font-size:0.7rem">alerts @ ' + esc(b.threshold_pct || '80') + '%</div></td>' +
           '<td>' + scope + '</td>' +
-          '<td class="mono muted">' + esc(b.period || 'monthly') + '</td>' +
+          '<td class="mono muted">' + esc(b.unit === 'pct' ? ('% of ' + (b.window || '\u2014')) : (b.period || 'monthly')) + '</td>' +
           '<td><div class="bgt-bar"><div class="bgt-fill ' + fillCls + '" style="width:' + pct.toFixed(1) + '%"></div></div>' +
             '<div class="mono muted" style="font-size:0.68rem;margin-top:0.2rem">' + pct.toFixed(1) + '%</div></td>' +
-          '<td class="mono num">$' + spend.toFixed(2) + ' / $' + amount.toFixed(2) + '</td>' +
+          '<td class="mono num">' + fmtCap(b) + (b.unit === 'pct' && b.current_spend == null ? ' <span class="muted">(no vendor reading)</span>' : '') + '</td>' +
           '<td>' + actBadge + '</td>' +
           '<td>' + stBadge + '</td>' +
           '<td style="text-align:right"><button type="button" class="btn-sm btn-danger" onclick="deleteBudgetRow(' + Number(b.id) + ')">Delete</button></td>' +
@@ -51,15 +88,21 @@
     var msg = document.getElementById('bgtMsg');
     var name = (document.getElementById('bgtName').value || '').trim();
     var profile = document.getElementById('bgtProfile').value || null;
+    var provider = document.getElementById('bgtProvider').value || null;
+    var unit = document.getElementById('bgtUnit').value || 'usd';
+    var allowanceWindow = document.getElementById('bgtWindow').value || null;
     var amount = parseFloat(document.getElementById('bgtAmount').value);
     var period = document.getElementById('bgtPeriod').value;
     var action = document.getElementById('bgtAction').value;
     var thresholds = (document.getElementById('bgtThresholds').value || '50,80,90').trim();
     if (!name) { msg.textContent = 'Enter a budget name.'; return; }
-    if (!isFinite(amount) || amount <= 0) { msg.textContent = 'Enter a USD cap greater than 0.'; return; }
+    if (!isFinite(amount) || amount <= 0) { msg.textContent = 'Enter a cap greater than 0.'; return; }
+    if (unit === 'pct' && !provider) { msg.textContent = 'A percentage cap needs a provider whose allowance it measures.'; return; }
+    if (unit === 'pct' && amount > 100) { msg.textContent = 'A percentage cap cannot exceed 100.'; return; }
     msg.textContent = 'Saving…';
     api('POST', '/api/budgets', {
-      name: name, profile: profile, amount: amount,
+      name: name, profile: profile, provider: provider, amount: amount,
+      unit: unit, window: unit === 'pct' ? allowanceWindow : null,
       period: period, action: action, threshold_pct: thresholds
     }).then(function (d) {
       if (d && d.error) { msg.textContent = d.error; return; }

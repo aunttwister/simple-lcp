@@ -31,6 +31,7 @@ from .exceptions import (
     AllProvidersFailedError,
     ConfigError,
     ProviderAtCapacityError,
+    ProviderBudgetExceededError,
     ProviderAuthError,
     ProviderBadRequestError,
     ProviderFirstByteTimeoutError,
@@ -1526,7 +1527,8 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
               on_step=None,
               self_token: str | None = None,
               client_socket: Any = None,
-              headers: Any = None) -> tuple[dict | Any, int, str, str]:
+              headers: Any = None,
+              budget_gate=None) -> tuple[dict | Any, int, str, str]:
     """Try each provider in the chain. Returns (response, status, provider, model).
 
     ``warning_sink`` (optional): a list that receives human-readable warnings
@@ -1552,6 +1554,12 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
     ``client_socket`` (optional): the caller's connection, handed to every
     streaming attempt so a disconnect during a silent upstream is noticed
     immediately instead of after the read timeout.
+
+    ``budget_gate`` (optional): ``budget_gate(provider) -> budget_name | None``,
+    called once per chain step. A name means a provider-scoped budget with
+    action='block' has run out, and the step is skipped so the chain falls
+    through to a provider with headroom. None disables the gate entirely, which
+    is what a caller without a ledger (and every existing test) gets.
     """
     # Pass ``client_socket`` only when there IS one, so a caller (or a test stub)
     # that never supplies a socket sees exactly the pre-2026-11-27 call shape.
@@ -1583,6 +1591,11 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
     # (2026-11-26). Tracked separately from failures: a full provider has not FAILED,
     # so it must not be recorded as a failure nor latched degraded.
     capacity_skipped = 0
+    # Steps skipped because a provider-scoped budget with action='block' has run out
+    # (alembic 044). Tracked apart from failures for the same reason as capacity: a
+    # vendor that reached its cap has not FAILED, so the breaker must not latch it and
+    # the chain should fall through to the next provider.
+    budget_skipped = 0
     # Steps skipped *before the wire* because the provider cannot serve this request shape at all
     # (e.g. a json_schema response_format against a text-only provider). Like a rejection, this
     # means "no provider here can answer this", not "the gateway is broken".
@@ -1718,6 +1731,35 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
             )
             errors.append(f"{provider_name}: circuit breaker open")
             continue
+
+        # Provider budget gate (alembic 044, 2026-12-05). A provider-scoped budget bounds
+        # ONE vendor's spend. It is enforced here, per step, for the same reason the
+        # capacity ceiling is: a chain spans providers, so blocking the whole request
+        # because one vendor ran out would silence the fallbacks too — which is not what
+        # a cap is for. `budget_gate` is supplied by the caller (the handler owns the
+        # database); when absent, gating is simply off, so the pipeline stays usable by
+        # any caller that has no ledger.
+        if budget_gate is not None:
+            try:
+                _blocking = budget_gate(provider_name)
+            except Exception as e:  # noqa: BLE001 — a gate lookup must never drop traffic
+                logger.warning(
+                    "provider_budget_gate_error",
+                    provider=provider_name,
+                    profile=profile_name,
+                    error=str(e),
+                )
+                _blocking = None
+            if _blocking:
+                budget_skipped += 1
+                logger.warning(
+                    "provider_skipped_budget",
+                    provider=provider_name,
+                    profile=profile_name,
+                    budget=_blocking,
+                )
+                errors.append(f"{provider_name}: budget '{_blocking}' exhausted")
+                continue
 
         # Provider capacity gate (2026-11-26). The provider is the resource, so its
         # declared ceiling is enforced HERE, beside the breaker, on every attempt that is
@@ -2033,6 +2075,17 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
             f"{'; '.join(errors)}"
         )
 
+    if attempted == 0 and budget_skipped and budget_skipped == chain_len:
+        logger.warning(
+            "all_providers_over_budget",
+            profile=profile_name,
+            steps=chain_len,
+        )
+        raise ProviderBudgetExceededError(
+            f"All {chain_len} provider(s) in profile {profile_name} are over their spending "
+            f"budget: {'; '.join(errors)}"
+        )
+
     raise AllProvidersFailedError(f"All providers failed for {profile_name}: {'; '.join(errors)}")
 
 
@@ -2067,7 +2120,8 @@ def record_cost(engine, profile: str, model: str, provider: str, cost_info: dict
                 error_detail: str | None = None,
                 conversation_id: str | None = None,
                 agent_generated: bool | None = None,
-                agent_identity: str | None = None) -> None:
+                agent_identity: str | None = None,
+                api_key_id: int | None = None) -> None:
     """Record cost data to SQLite and track against budgets.
 
     ``conversation_id`` (optional): the client's real per-conversation id
@@ -2075,6 +2129,10 @@ def record_cost(engine, profile: str, model: str, provider: str, cost_info: dict
     decisions written during this call, so the unified Conversations view can
     group request + provider logs by conversation. NULL (no header present /
     legacy) is later covered by the deterministic burst backfill.
+
+    ``api_key_id`` (optional, alembic 044): the virtual key that authenticated this
+    call, stamped so a key-scoped budget can sum real spend instead of carrying a
+    counter. NULL for unauthenticated calls and for rows written before 044.
 
     ``agent_generated`` / ``agent_identity`` (optional): the caller's own declaration
     (``X-Agent-Generated`` / ``X-Agent-Identity``). Stored as a **tri-state** —
@@ -2115,6 +2173,7 @@ def record_cost(engine, profile: str, model: str, provider: str, cost_info: dict
             registry_version=identity["registry_version"],
             agent_generated=generated_flag,
             agent_identity=(agent_identity or None),
+            api_key_id=api_key_id,
         )
         session.add(req)
         session.commit()
