@@ -749,25 +749,31 @@ _CREDITS_PROSE_SERVER = textwrap.dedent(
 def test_streaming_first_frame_arrives_before_turn_completes(tmp_path):
     """The freeze is gone: a content frame is emitted BEFORE the turn ends.
 
-    With the old buffered wire the first frame could only appear after the
-    whole (slow) turn returned. Here the server sleeps 1.5s between chunks, so
-    if the first frame arrives while that sleep is still in progress, streaming
-    is genuinely incremental.
+    With the old buffered wire, ``forward_agy_acp`` blocked for the WHOLE turn
+    before it even returned its generator, so the first frame could only appear
+    after the full (slow) turn. Here the server sleeps 1.5s between chunks, and
+    the timer starts BEFORE ``forward_agy_acp`` is called — so this fails on the
+    old code (the 1.5s is spent inside the call) and passes only when the call
+    returns immediately and the first chunk is delivered while the turn is
+    still running downstream.
     """
     import time as _t
 
     binary = _fake_agy(tmp_path, _SLOW_TWO_CHUNK_SERVER)
     body = dict(_BODY, stream=True)
-    # Kill the probe window so the first chunk is emitted immediately.
-    frames, status = forward_agy_acp(_provider_cfg(binary), body, read_timeout=10.0)
-    assert status == 200
 
     started = _t.monotonic()
+    frames, status = forward_agy_acp(_provider_cfg(binary), body, read_timeout=10.0)
+    returned_at = _t.monotonic() - started
+    assert status == 200
+    # forward_agy_acp itself must return without waiting for the turn.
+    assert returned_at < 1.0, f"forward_agy_acp blocked {returned_at:.2f}s — still buffering"
+
     first = next(frames)
     first_at = _t.monotonic() - started
     payload = json.loads(first[len(b"data: "):-2])
     assert payload["choices"][0]["delta"]["content"] == "FIRST"
-    # The turn has ~1.5s left to run when this frame was delivered.
+    # The turn still has ~1.5s to run when this frame was delivered.
     assert first_at < 1.2, f"first frame took {first_at:.2f}s — not streaming"
 
     # Drain; the rest must include SECOND and finish normally.
