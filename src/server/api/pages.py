@@ -195,7 +195,7 @@ class DashboardEndpoints:
             return
         qs = self._qs()
         kwargs = {}
-        for key, default in (("limit", None), ("after", None)):
+        for key, default in (("limit", None), ("after", None), ("before", None)):
             raw = qs.get(key)
             if raw in (None, ""):
                 continue

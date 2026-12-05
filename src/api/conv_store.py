@@ -509,7 +509,8 @@ def conversation_audit(conversation_id: str) -> dict[str, Any]:
 
 def read_messages(conversation_id: str, limit: int = 2000,
                   include_inactive: bool = True, newest: bool = False,
-                  after: Optional[int] = None) -> list[dict[str, Any]]:
+                  after: Optional[int] = None,
+                  before: Optional[int] = None) -> list[dict[str, Any]]:
     """The stored transcript of a conversation, oldest first.
 
     ``include_inactive=False`` hides compacted context — the rows the agent no
@@ -544,6 +545,13 @@ def read_messages(conversation_id: str, limit: int = 2000,
             sql += " ORDER BY seq LIMIT ?"
             params.append(limit)
             return [dict(r) for r in con.execute(sql, tuple(params))]
+        if before is not None:
+            # The window ENDING at `before` (exclusive), for paging backwards:
+            # the panel shows the newest slice first, so "load earlier" asks for
+            # the rows just before the oldest one it already has.
+            sql += " AND seq < ? ORDER BY seq DESC LIMIT ?"
+            return [dict(r) for r in reversed(list(con.execute(
+                sql, tuple(params) + (int(before), limit))))]
         if newest:
             sql += " ORDER BY seq DESC LIMIT ?"
             return [dict(r) for r in reversed(list(con.execute(
@@ -556,7 +564,8 @@ def read_messages(conversation_id: str, limit: int = 2000,
 
 def messages_view(conversation_id: str, limit: int = 2000,
                   include_inactive: bool = True, newest: bool = True,
-                  after: Optional[int] = None) -> dict[str, Any]:
+                  after: Optional[int] = None,
+                  before: Optional[int] = None) -> dict[str, Any]:
     """A conversation's transcript plus whether the limit cut it short.
 
     ``read_messages`` applies a hard LIMIT with no way for a caller to tell a
@@ -572,6 +581,18 @@ def messages_view(conversation_id: str, limit: int = 2000,
     first, plus the highest ``seq`` seen so the caller can poll again. ``total``
     stays the whole conversation's count, because that is what the header shows.
     """
+    if before is not None:
+        # Page backwards: the window immediately BEFORE the caller's oldest row.
+        # A transcript here reaches 5.7 MB, and the panel used to fetch all of it
+        # to show the last screenful.
+        rows = read_messages(conversation_id, limit=limit + 1,
+                             include_inactive=include_inactive, before=before)
+        truncated = len(rows) > limit
+        kept = rows[1:] if truncated else rows
+        return {"id": conversation_id, "messages": kept,
+                "truncated": truncated, "total": message_count(conversation_id),
+                "newest": False, "before": int(before),
+                "first_seq": kept[0]["seq"] if kept else int(before)}
     if after is not None:
         rows = read_messages(conversation_id, limit=limit + 1,
                              include_inactive=include_inactive, after=after)

@@ -233,7 +233,14 @@ var PAGE = 200;
 // conversation is mostly tool scaffolding, so "All" opens on a wall of collapsed
 // groups and the prose — the actual exchange — is buried. Chat is the reading
 // view; the other filters are for auditing what ran.
-var CONV = { msgs: [], total: 0, filter: 'chat', shown: PAGE, cid: null, lastSeq: 0 };
+// The transcript is fetched as a WINDOW, not whole. A conversation here reaches
+// 5.7 MB / 2,563 messages and the panel only ever shows the last screenful, so
+// asking for the entire history meant shipping and parsing megabytes to render
+// twenty rows. The newest CONV_WINDOW messages load first and older pages are
+// fetched on demand by the "show older" control.
+var CONV_WINDOW = 300;
+var CONV = { msgs: [], total: 0, filter: 'chat', shown: PAGE, cid: null, lastSeq: 0,
+             hasOlder: false, firstSeq: 0 };
 // One scroll listener for the panel body, replaced on every render — see the
 // note in renderMessages for why it cannot be attached per call.
 var CONV_SCROLL_HANDLER = null;
@@ -462,7 +469,11 @@ function withBoundary(rows) {
 
 function renderMessages(box, msgs, truncated, total) {
   CONV = { msgs: msgs, total: total || msgs.length, truncated: !!truncated,
-           filter: 'chat', shown: PAGE, cid: CONV.cid, lastSeq: CONV.lastSeq };
+           filter: 'chat', shown: PAGE, cid: CONV.cid, lastSeq: CONV.lastSeq,
+           // `truncated` means the server has rows before this window; the
+           // first seq is what the next "older" page asks to precede.
+           hasOlder: !!truncated,
+           firstSeq: msgs.length ? msgs[0].seq : 0 };
   box.textContent = '';
 
   var head = el('div', 'conv-msgs-head');
@@ -560,6 +571,32 @@ function renderMessages(box, msgs, truncated, total) {
         paint({ growUp: { top: top0, height: h0 } });
       });
       scroll.insertBefore(more, scroll.firstChild);
+    } else if (CONV.hasOlder) {
+      // The loaded window is fully shown and the store holds more: ask the
+      // server for the page before it. This is the control that makes a windowed
+      // fetch honest — without it the panel would present a window as the whole
+      // conversation.
+      var olderLeft = CONV.total - CONV.msgs.length;
+      var older = el('button', 'btn-sm conv-more conv-older',
+        'Load older messages' + (olderLeft > 0 ? ' (' + olderLeft + ' more in store)' : ''));
+      older.type = 'button';
+      older.addEventListener('click', function () {
+        if (older.disabled) return;
+        older.disabled = true;
+        older.textContent = 'Loading older messages…';
+        loadOlderWindow().then(function (added) {
+          if (!added) {
+            CONV.hasOlder = false;
+            paint({});
+          }
+          // paint() restores position; growUp keeps the message under the
+          // cursor where it was.
+          var top0 = s.scrollTop, h0 = s.scrollHeight;
+          CONV.shown += PAGE;
+          paint({ growUp: { top: top0, height: h0 } });
+        });
+      });
+      scroll.insertBefore(older, scroll.firstChild);
     }
 
     if (opts.growUp) {
@@ -573,6 +610,25 @@ function renderMessages(box, msgs, truncated, total) {
     } else {
       s.scrollTop = prevTop;
     }
+  }
+
+  // Fetch the window immediately BEFORE the oldest loaded row and prepend it.
+  // Returns the number of rows added (0 when the store has nothing older).
+  function loadOlderWindow() {
+    if (!CONV.cid || !CONV.firstSeq) return Promise.resolve(0);
+    return fetch('/api/conversations/messages?cid=' + encodeURIComponent(CONV.cid) +
+                 '&before=' + encodeURIComponent(CONV.firstSeq) + '&limit=' + CONV_WINDOW,
+                 {headers: {'Accept': 'application/json'}})
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || !data.messages || !data.messages.length) return 0;
+        CONV.msgs = data.messages.concat(CONV.msgs);
+        CONV.firstSeq = data.messages[0].seq;
+        CONV.hasOlder = !!data.truncated;
+        if (data.total != null) CONV.total = data.total;
+        return data.messages.length;
+      })
+      .catch(function () { return 0; });
   }
 
   function setFilter(next) {
@@ -800,7 +856,8 @@ async function loadConversation(cid) {
     else auditBox.textContent = 'Audit unavailable.';
   } catch (e) { auditBox.textContent = 'Audit unavailable.'; }
   try {
-    var m = await fetch('/api/conversations/messages?cid=' + encodeURIComponent(cid),
+    var m = await fetch('/api/conversations/messages?cid=' + encodeURIComponent(cid) +
+                        '&limit=' + CONV_WINDOW,
                         {headers: {'Accept': 'application/json'}});
     if (m.ok) {
       var data = await m.json();
