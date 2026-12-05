@@ -257,20 +257,25 @@ function geminiPanelHtml(prov, stats, sub) {
   // Real quota percentages (agy CLI 1.5.22+): the account's own remaining
   // quota per model group for the 5-hour and weekly windows, exactly like
   // commandcode/opencode carry. Absent (old binary / signed-out) → omitted.
+  // Values are USED percent (1 - remaining_fraction); remaining is derived so
+  // the card reads the way Google's own UI does.
   var quotaCards = '';
   var fh = sub.five_hour_pct, wk = sub.weekly_pct;
   if ((fh !== undefined && fh !== null) || (wk !== undefined && wk !== null)) {
+    var qGroup = sub.quota_group ? escC(sub.quota_group) : 'Subscription quota';
     quotaCards += '<div class="stat-cards" style="margin-bottom:1rem">';
     if (fh !== undefined && fh !== null) {
-      quotaCards += '<div class="stat-card"><div class="label">Quota · Rolling (5h)</div>'
+      quotaCards += '<div class="stat-card"><div class="label">' + qGroup + ' · 5h</div>'
         + '<div class="value">' + fh + '% used</div>'
-        + (sub.five_hour_reset_at ? '<div class="sub">resets ' + escC(sub.five_hour_reset_at) + '</div>' : '<div class="sub">of this window</div>')
+        + '<div class="sub">' + (100 - fh).toFixed(1) + '% left'
+        + (sub.five_hour_reset_at ? ' · resets ' + escC(sub.five_hour_reset_at) : '') + '</div>'
         + '</div>';
     }
     if (wk !== undefined && wk !== null) {
-      quotaCards += '<div class="stat-card"><div class="label">Quota · Weekly</div>'
+      quotaCards += '<div class="stat-card"><div class="label">' + qGroup + ' · weekly</div>'
         + '<div class="value">' + wk + '% used</div>'
-        + (sub.weekly_reset_at ? '<div class="sub">resets ' + escC(sub.weekly_reset_at) + '</div>' : '<div class="sub">of this week</div>')
+        + '<div class="sub">' + (100 - wk).toFixed(1) + '% left'
+        + (sub.weekly_reset_at ? ' · resets ' + escC(sub.weekly_reset_at) : '') + '</div>'
         + '</div>';
     }
     quotaCards += '</div>';

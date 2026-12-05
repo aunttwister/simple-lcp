@@ -264,6 +264,7 @@ class GeminiSubCostPlugin(CostPlugin):
             "weekly_pct": quota.get("weekly_pct"),
             "five_hour_reset_at": quota.get("five_hour_reset_at"),
             "weekly_reset_at": quota.get("weekly_reset_at"),
+            "quota_group": quota.get("group"),
             "quota_source": quota.get("source"),
             "quota_groups": quota.get("groups"),
             "quota_fetched_at": quota.get("fetched_at"),

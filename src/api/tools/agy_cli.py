@@ -271,74 +271,140 @@ def usage_snapshot(tools_dir: Optional[Path] = None, timeout: int = 60) -> Optio
     return None
 
 
-def _parse_usage_text(text: str) -> Optional[dict]:
-    """Normalise raw ``agy usage`` output (JSON or text-ish) into the card shape.
+def _extract_groups(data: Any) -> list:
+    """Collect ``{name, buckets}`` quota groups from an ``agy usage`` payload.
 
-    Returns None when no quota buckets could be recognised (wrong version,
-    signed-out, or an unrecognised layout).
+    The real shape (CLI 1.5.24) nests buckets two levels down::
+
+        {"command": {"data": {"groups": [
+            {"name": "Gemini Models", "buckets": [
+                {"id": "gemini-weekly", "window": "weekly",
+                 "remaining_fraction": 0.13, "reset_time": "..."}, ...]},
+            {"name": "Claude and GPT models", "buckets": [...]}]}}}
+
+    Only dicts that actually carry a ``buckets`` list are treated as groups —
+    a plain ``groups`` list of group dicts must NOT be mistaken for buckets.
+    """
+    found: list = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            buckets = node.get("buckets")
+            if isinstance(buckets, list) and any(isinstance(b, dict) for b in buckets):
+                found.append({
+                    "name": str(node.get("name") or node.get("group") or ""),
+                    "buckets": [b for b in buckets if isinstance(b, dict)],
+                })
+                return
+            for val in node.values():
+                walk(val)
+        elif isinstance(node, list):
+            for val in node:
+                walk(val)
+
+    walk(data)
+    return found
+
+
+def _pick_group(groups: list) -> Optional[dict]:
+    """Choose the group that represents THIS subscription's Gemini quota.
+
+    ``agy usage`` returns several groups (Gemini, and third-party
+    Claude/GPT). A Gemini subscription's percentages are the Gemini group's;
+    fall back to the first group when nothing matches by name.
+    """
+    for g in groups:
+        if "gemini" in (g.get("name") or "").lower():
+            return g
+    return groups[0] if groups else None
+
+
+def _normalise_reset(value: Any) -> Optional[str]:
+    """Reset timestamp, or None when it is absent or the 1970 epoch sentinel.
+
+    A bucket at 100% remaining reports its reset as ``1970-01-01T00:00:00Z``
+    (no active window), which is meaningless on a card — normalise to None.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    if value.startswith("1970-01-01"):
+        return None
+    return value
+
+
+def _parse_usage_text(text: str) -> Optional[dict]:
+    """Normalise raw ``agy usage`` output into the panel's card shape.
+
+    Returns None when the payload is not a successful usage response or carries
+    no recognisable quota group (wrong version, signed-out, unknown layout).
     """
     import json
-    if text.startswith("{"):
-        try:
-            data = json.loads(text)
-        except ValueError:
+    if not text.startswith("{"):
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if str(data.get("status") or "SUCCESS").upper() != "SUCCESS":
+        return None
+
+    groups = _extract_groups(data)
+    if not groups:
+        return None
+
+    group = _pick_group(groups)
+    if not group or not group.get("buckets"):
+        return None
+
+    def bucket_by_window(window: str) -> Optional[dict]:
+        for b in group["buckets"]:
+            if (b.get("window") or "").lower() == window:
+                return b
+        return None
+
+    def used_pct(bucket: Optional[dict]) -> Optional[float]:
+        if not bucket:
             return None
-        buckets = _extract_buckets(data)
-        if not buckets:
+        frac = _coerce_float(bucket.get("remaining_fraction")
+                             if bucket.get("remaining_fraction") is not None
+                             else bucket.get("remainingFraction"))
+        if frac is None:
             return None
-        groups = []
-        for b in buckets:
-            used = _bucket_used_pct(b)
-            if used is None:
-                continue
-            w = _bucket_window(b)
-            groups.append({
-                "window": w or "unknown",
-                "used_pct": used,
-                "remaining_pct": round(100.0 - used, 1) if used is not None else None,
-                "reset_at": _bucket_reset(b),
-                "name": str(b.get("pool_display_name") or b.get("display_name")
-                            or b.get("modelId") or b.get("id") or "quota"),
-            })
-        if not groups:
-            return None
-        five = next((g for g in groups if g["window"] == "5h"), None)
-        weekly = next((g for g in groups if g["window"] == "weekly"), None)
-        return {
-            "source": "agy usage",
-            "five_hour_pct": five["used_pct"] if five else None,
-            "weekly_pct": weekly["used_pct"] if weekly else None,
-            "five_hour_reset_at": five["reset_at"] if five else None,
-            "weekly_reset_at": weekly["reset_at"] if weekly else None,
-            "groups": groups,
-            "fetched_at": datetime.now(timezone.utc).isoformat(),
+        frac = min(max(frac, 0.0), 1.0)
+        return round((1.0 - frac) * 100.0, 1)
+
+    weekly = bucket_by_window("weekly")
+    five = bucket_by_window("5h")
+
+    # Also surface every group compactly, so the UI can show third-party pools.
+    all_groups = [
+        {
+            "name": g.get("name") or "quota",
+            "buckets": [
+                {
+                    "window": (b.get("window") or "").lower() or "unknown",
+                    "used_pct": used_pct(b),
+                    "reset_at": _normalise_reset(b.get("reset_time")
+                                                 or b.get("resetTime")),
+                }
+                for b in g["buckets"]
+            ],
         }
-    # Not JSON (e.g. --json unsupported and text returned): no reliable parse.
-    return None
+        for g in groups
+    ]
 
-
-def _extract_buckets(data: Any) -> list:
-    """Walk a parsed ``agy usage`` response for a list of quota buckets.
-
-    Accommodates the shapes seen across versions: a top-level ``buckets``
-    list, a ``{quota: {buckets: [...]}}`` nesting, or a list under ``groups``/
-    ``quotas``. Returns [] when none found.
-    """
-    if isinstance(data, list):
-        return [b for b in data if isinstance(b, dict)]
-    if not isinstance(data, dict):
-        return []
-    for key in ("buckets", "groups", "quotas", "pools"):
-        val = data.get(key)
-        if isinstance(val, list):
-            got = [b for b in val if isinstance(b, dict)]
-            if got:
-                return got
-    for val in data.values():
-        got = _extract_buckets(val)
-        if got:
-            return got
-    return []
+    return {
+        "source": "agy usage",
+        "group": group.get("name") or "Gemini Models",
+        "five_hour_pct": used_pct(five),
+        "weekly_pct": used_pct(weekly),
+        "five_hour_reset_at": _normalise_reset(
+            (five or {}).get("reset_time") or (five or {}).get("resetTime")),
+        "weekly_reset_at": _normalise_reset(
+            (weekly or {}).get("reset_time") or (weekly or {}).get("resetTime")),
+        "groups": all_groups,
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 def install(tools_dir: Optional[Path] = None, timeout: int = 900) -> ToolStatus:
