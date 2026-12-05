@@ -90,10 +90,28 @@
     else el.removeAttribute('aria-busy');
   }
 
+  // ── Polling that stops when nobody is looking ──
+  // The admin UI leaves tabs open all day: the provider matrix alone polls every
+  // 10 s and its failover list every 15 s, and each of those calls runs a real
+  // aggregation on the server. A hidden tab was paying for every one of them.
+  // `everyVisible` runs the callback on the interval only while the document is
+  // visible, and fires once immediately on return so the panel is never stale
+  // at the moment it is read.
+  function everyVisible(ms, fn) {
+    var timer = null;
+    function tick() { if (!document.hidden) { try { fn(); } catch (e) { /* one bad poll must not kill the loop */ } } }
+    timer = setInterval(tick, ms);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) tick();
+    });
+    return timer;
+  }
+
   window.LCPUI = {
     announce: announce,
     copy: copy,
     copyButton: copyButton,
-    busy: busy
+    busy: busy,
+    everyVisible: everyVisible
   };
 })();

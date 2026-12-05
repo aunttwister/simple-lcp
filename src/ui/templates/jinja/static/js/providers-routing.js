@@ -461,8 +461,8 @@ async function saveRouting() {
 
 loadRuleRegistry().then(loadRouting);
 loadProvModels();
-setInterval(function () { loadRouting(); }, 15000);
+LCPUI.everyVisible(15000, loadRouting);
 // Re-read the registry on a slower cadence so an edit made on the Models page
 // (a new benchmark key, a new provider mapping) reaches the rule picker
 // without a page reload.
-setInterval(function () { loadRuleRegistry(); }, 60000);
+LCPUI.everyVisible(60000, loadRuleRegistry);

@@ -271,7 +271,7 @@ function saveThresholds() {
 }
 
 loadAlerts();
-setInterval(loadAlerts, 30000); // auto-refresh every 30s
+LCPUI.everyVisible(30000, loadAlerts); // auto-refresh every 30s, hidden tabs excluded
 loadThresholds();
 </script>
 {% endif %}

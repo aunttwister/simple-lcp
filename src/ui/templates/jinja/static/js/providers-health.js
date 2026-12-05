@@ -695,5 +695,5 @@ $t(loadProviderHealth);
 $t(loadFailovers);
 // Poll only while the panel is still in the document — a matrix that has been
 // navigated away from must not keep a timer alive behind the page.
-setInterval(function () { if (document.getElementById('providerHealthBody')) loadProviderHealth(); }, 10000);
-setInterval(function () { if (document.getElementById('failoverBody')) loadFailovers(); }, 15000);
+LCPUI.everyVisible(10000, function () { if (document.getElementById('providerHealthBody')) loadProviderHealth(); });
+LCPUI.everyVisible(15000, function () { if (document.getElementById('failoverBody')) loadFailovers(); });

@@ -586,7 +586,8 @@
     // The freshness line is a clock, so it has to tick on its own; a stamp that
     // only moved when you clicked something would be worse than none.
     window.setInterval(function () {
-      if (state.lastLoaded) renderCount();
+      // A hidden tab repainting a clock once a second is pure waste.
+      if (!document.hidden && state.lastLoaded) renderCount();
     }, 1000);
 
     renderHead();

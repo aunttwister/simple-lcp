@@ -64,7 +64,7 @@
   }
 
   refreshGatewayPill();
-  setInterval(refreshGatewayPill, 15000);
+  LCPUI.everyVisible(15000, refreshGatewayPill);
   // Returning to a tab must not wait up to 15 s for the next tick.
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) refreshGatewayPill();
