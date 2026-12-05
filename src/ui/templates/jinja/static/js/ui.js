@@ -107,11 +107,32 @@
     return timer;
   }
 
+  // ── Numbers: the ONE place a big count becomes "2.9B" ──
+  // Every bundle used to carry its own copy of this, and they disagreed: Usage
+  // had no billions tier and rendered 2917.9M where Overview rendered 2.92B for
+  // the same quantity. Tiers here mirror dashboard.py::_fmt_num EXACTLY, so a
+  // figure rendered by the client and one rendered by the server for the same
+  // value are the same string.
+  //
+  // Under 10,000 a plain comma integer, never a "1.5K": a count that small is
+  // not estimated, and rounding it to one decimal loses information the reader
+  // can use.
+  function tokens(n) {
+    if (n == null || n === '') return '\u2014';
+    var v = Number(n);
+    if (isNaN(v)) return '\u2014';
+    if (v >= 1e9) return (v / 1e9).toFixed(1) + 'B';
+    if (v >= 1e6) return (v / 1e6).toFixed(1) + 'M';
+    if (v >= 1e4) return (v / 1e3).toFixed(1) + 'K';
+    return Math.round(v).toLocaleString();
+  }
+
   window.LCPUI = {
     announce: announce,
     copy: copy,
     copyButton: copyButton,
     busy: busy,
-    everyVisible: everyVisible
+    everyVisible: everyVisible,
+    tokens: tokens
   };
 })();

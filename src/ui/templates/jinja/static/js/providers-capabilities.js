@@ -9,9 +9,9 @@ function capsEsc(s) {
 
 function capsCtx(n) {
   if (n == null) return '—';
-  if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
-  if (n >= 1000) return Math.round(n / 1000) + 'k';
-  return String(n);
+  // Context windows are counts too — same shared formatter as every other
+  // count in the app, so a 1M window and a 2.9B token total use one vocabulary.
+  return LCPUI.tokens(n);
 }
 
 async function loadCaps() {

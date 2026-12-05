@@ -597,10 +597,11 @@ function renderTrendAndGauges() {
 }
 document.getElementById('genTime').textContent = new Date().toISOString().replace('T',' ').slice(0,19) + ' UTC';
 
+// One formatter for every count in the app — see LCPUI.tokens in ui.js. The
+// local copy that used to live here had no billions tier, so this page rendered
+// "2917.9M tokens" where Overview rendered "2.9B" for the same quantity.
 function formatTokens(n) {
-    if (n >= 1e6) return (n/1e6).toFixed(1) + 'M';
-    if (n >= 1e3) return (n/1e3).toFixed(1) + 'K';
-    return String(n);
+    return LCPUI.tokens(n);
 }
 
 function monthPct() {
@@ -1171,13 +1172,10 @@ function buildPage(providers) {
                 // This account carries no plan ceiling, so there is no percentage
                 // to draw: show the vendor's real numbers instead of a bar.
                 if (sub.total_cost_usd != null || sub.total_requests != null) {
-                    var fmtTok = function (n) {
-                        if (!n) { return '0'; }
-                        if (n >= 1e9) { return (n / 1e9).toFixed(2) + 'B'; }
-                        if (n >= 1e6) { return (n / 1e6).toFixed(1) + 'M'; }
-                        if (n >= 1e3) { return (n / 1e3).toFixed(1) + 'K'; }
-                        return String(n);
-                    };
+                    // Counts go through the one shared formatter (LCPUI.tokens),
+                    // so a vendor figure and a gateway figure of the same value
+                    // read identically.
+                    var fmtTok = formatTokens;
                     panelsHtml += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:0.75rem;margin-bottom:1rem">' +
                         (sub.month_to_date_usd != null
                             ? '<div class="stat-card"><div class="label">Monthly Spend (' + esc(sub.month_label || 'month') + ')</div><div class="value">$' + (sub.month_to_date_usd || 0).toFixed(2) + '</div><div class="sub">console-reported</div></div>' +
