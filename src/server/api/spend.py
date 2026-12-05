@@ -473,229 +473,258 @@ class UsageEndpoints:
     wfile: Any
 
     def _serve_usage_stats_api(self):
-        """Return per-provider aggregates: daily spending, by-model, by-profile.
+        """Per-provider aggregates: daily spending, by-model, by-profile.
 
         Accepts ?provider=X&days=N or ?provider=X&start=YYYY-MM-DD&end=YYYY-MM-DD.
-        """
-        from sqlalchemy import func
 
+        Also accepts ?providers=a,b,c to answer every panel in ONE request. The
+        usage page used to issue this once per provider — six requests, six
+        engine checkouts and six sessions to paint six cards from one database.
+        The per-provider payload is unchanged; only the envelope differs.
+        """
         qs = parse_qs(urlparse(self.path).query)
-        provider = qs.get("provider", [None])[0]
         days = int(qs.get("days", ["30"])[0])
         start_str = qs.get("start", [None])[0]
         end_str = qs.get("end", [None])[0]
+        many = qs.get("providers", [None])[0]
 
+        if many:
+            wanted = [x.strip() for x in many.split(",") if x.strip()]
+            try:
+                with _ep.get_session(self.engine) as session:
+                    out = {}
+                    for prov in wanted:
+                        out[prov] = self._usage_stats_payload(
+                            session, prov, days, start_str, end_str)
+                self._send_json({"providers": out})
+            except Exception as e:
+                self._send_json({"error": str(e)}, 500)
+            return
+
+        provider = qs.get("provider", [None])[0]
         try:
             with _ep.get_session(self.engine) as session:
-                base_filter = [RequestModel.success == 1]
-                if provider:
-                    base_filter.append(RequestModel.provider == provider)
-
-                # Date range: use start/end if provided, else use days limit.
-                #
-                # The `days` branch used to leave the daily query with NO lower
-                # bound at all — `daily_date_filter` was `true()` — so the chart
-                # grouped the provider's ENTIRE history and then kept the last N
-                # groups. Correct output, but it scanned every row ever recorded
-                # for that provider on every render (measured 23.4 ms vs 0.3 ms
-                # on the same data) and the usage page asks for it once per
-                # provider. The window is now the same calendar window the chart
-                # labels, so it is also the same window the model/profile tables
-                # use.
-                if start_str and end_str:
-                    base_filter.append(RequestModel.timestamp >= start_str)
-                    base_filter.append(RequestModel.timestamp <= end_str + "T23:59:59")
-                    date_end = _ep.datetime.strptime(end_str, "%Y-%m-%d").date()
-                    date_start = _ep.datetime.strptime(start_str, "%Y-%m-%d").date()
-                    daily_date_filter = RequestModel.timestamp.between(
-                        start_str, end_str + "T23:59:59")
-                else:
-                    date_end = _ep.datetime.utcnow().date()
-                    date_start = date_end - timedelta(days=days - 1)
-                    daily_date_filter = (RequestModel.timestamp
-                                         >= date_start.isoformat())
-
-                # Daily spending trend
-                daily_q = (
-                    session.query(
-                        func.substr(RequestModel.timestamp, 1, 10).label("date"),
-                        func.coalesce(func.sum(RequestModel.cost), 0).label("cost"),
-                        func.count(RequestModel.id).label("requests"),
-                        func.coalesce(func.sum(RequestModel.prompt_tokens), 0).label("prompt_tokens"),
-                        func.coalesce(func.sum(RequestModel.completion_tokens), 0).label("completion_tokens"),
-                        func.coalesce(func.sum(RequestModel.cache_hit_tokens), 0).label("cache_hit_tokens"),
-                        func.coalesce(func.sum(RequestModel.cache_miss_tokens), 0).label("cache_miss_tokens"),
-                        func.coalesce(func.sum(RequestModel.latency_ms), 0).label("latency_ms"),
-                    )
-                )
-                for f in base_filter:
-                    daily_q = daily_q.filter(f)
-                if not (start_str and end_str):
-                    daily_q = daily_q.filter(daily_date_filter)
-                daily_rows = (
-                    daily_q
-                    .group_by(func.substr(RequestModel.timestamp, 1, 10))
-                    .order_by(func.substr(RequestModel.timestamp, 1, 10).desc())
-                    .limit(days)
-                    .all()
-                )
-
-                # Build lookup of existing data keyed by date
-                daily_map = {}
-                for r in daily_rows:
-                    total_tok = r.prompt_tokens + r.completion_tokens
-                    daily_map[r.date] = {
-                        "cost": float(r.cost),
-                        "requests": r.requests,
-                        "prompt_tokens": r.prompt_tokens,
-                        "completion_tokens": r.completion_tokens,
-                        "cache_hit_tokens": r.cache_hit_tokens,
-                        "cache_miss_tokens": r.cache_miss_tokens,
-                        "tokens": total_tok,
-                        "latency_ms": r.latency_ms,
-                    }
-
-                # date_start/date_end were resolved above, before the daily
-                # query, so the query and the gap-filling shape agree by
-                # construction instead of by two copies of the same rule.
-
-                # Generate every date in the range, inserting zeros for missing days
-                daily = []
-                d = date_start
-                while d <= date_end:
-                    ds = d.strftime("%Y-%m-%d")
-                    if ds in daily_map:
-                        daily.append({"date": ds, **daily_map[ds]})
-                    else:
-                        daily.append({
-                            "date": ds, "cost": 0, "requests": 0,
-                            "prompt_tokens": 0, "completion_tokens": 0,
-                            "cache_hit_tokens": 0, "cache_miss_tokens": 0,
-                            "tokens": 0, "latency_ms": 0,
-                        })
-                    d += timedelta(days=1)
-
-                # Per-model AND per-profile aggregates in ONE pass.
-                #
-                # These were two statements over the same window and the same
-                # filter: `GROUP BY model` and `GROUP BY profile`. Each is a
-                # full window scan plus a temp B-tree, and the usage page asks
-                # for this once per provider — 12 scans for six panels. Grouping
-                # by the pair and summing the model rows together in Python
-                # gives byte-identical numbers for both tables from one scan
-                # (profile totals are the sum over that profile's models, which
-                # is what `GROUP BY profile` computes).
-                #
-                # Same first day as the daily chart above. The chart fills CALENDAR
-                # days (date_start..date_end), while this filter used to be a
-                # rolling utcnow-days window — so at days=7 the totals and both
-                # breakdown tables described 11/16 06:00 onward while the chart and
-                # its min/max described 11/17 onward, and the cards read 8.8M
-                # tokens the chart could not show (30d: 94.5M / 7.3%). One range,
-                # named once.
-                window = [RequestModel.timestamp >= date_start.isoformat()] if not (start_str and end_str) else []
-                pair_q = (
-                    session.query(
-                        RequestModel.model,
-                        RequestModel.profile,
-                        func.coalesce(func.sum(RequestModel.cost), 0).label("cost"),
-                        func.count(RequestModel.id).label("requests"),
-                        func.coalesce(func.sum(RequestModel.prompt_tokens), 0).label("prompt_tokens"),
-                        func.coalesce(func.sum(RequestModel.completion_tokens), 0).label("completion_tokens"),
-                        func.coalesce(func.sum(RequestModel.cache_hit_tokens), 0).label("cache_hit_tokens"),
-                        func.coalesce(func.sum(RequestModel.cache_miss_tokens), 0).label("cache_miss_tokens"),
-                    )
-                )
-                for f in base_filter + window:
-                    pair_q = pair_q.filter(f)
-                pair_rows = pair_q.group_by(RequestModel.model, RequestModel.profile).all()
-
-                model_acc: dict = {}
-                profile_acc: dict = {}
-                for r in pair_rows:
-                    m = model_acc.setdefault(r.model, {
-                        "cost": 0.0, "requests": 0, "prompt_tokens": 0,
-                        "completion_tokens": 0, "cache_hit_tokens": 0,
-                        "cache_miss_tokens": 0,
-                    })
-                    m["cost"] += float(r.cost)
-                    m["requests"] += r.requests
-                    m["prompt_tokens"] += r.prompt_tokens
-                    m["completion_tokens"] += r.completion_tokens
-                    m["cache_hit_tokens"] += r.cache_hit_tokens
-                    m["cache_miss_tokens"] += r.cache_miss_tokens
-
-                    p = profile_acc.setdefault(r.profile, {
-                        "cost": 0.0, "requests": 0, "prompt_tokens": 0,
-                        "completion_tokens": 0,
-                    })
-                    p["cost"] += float(r.cost)
-                    p["requests"] += r.requests
-                    p["prompt_tokens"] += r.prompt_tokens
-                    p["completion_tokens"] += r.completion_tokens
-
-                # Compute cache savings from gateway config pricing
-                total_cache_savings = 0.0
-                for _model, row in model_acc.items():
-                    try:
-                        pricing = self.config.get_pricing(provider or "deepseek", _model)
-                        if pricing and row["cache_hit_tokens"] > 0:
-                            savings = (row["cache_hit_tokens"] / 1_000_000) * (
-                                pricing["cache_miss"] - pricing["cache_hit"]
-                            )
-                            total_cache_savings += savings
-                    except Exception:
-                        pass
-
-                # Preserve the previous ordering contract: heaviest first.
-                by_model = dict(sorted(model_acc.items(),
-                                       key=lambda kv: kv[1]["cost"], reverse=True))
-                by_profile = dict(sorted(profile_acc.items(),
-                                         key=lambda kv: kv[1]["cost"], reverse=True))
-
-                # Totals (respect date range) — same window as model/profile
-                total_q = (
-                    session.query(
-                        func.coalesce(func.sum(RequestModel.cost), 0).label("cost"),
-                        func.count(RequestModel.id).label("requests"),
-                        func.coalesce(func.sum(RequestModel.prompt_tokens + RequestModel.completion_tokens), 0).label("tokens"),
-                        func.coalesce(func.sum(RequestModel.latency_ms), 0).label("latency_ms"),
-                    )
-                )
-                for f in base_filter + window:
-                    total_q = total_q.filter(f)
-                total_row = total_q.first()
-                total_cost = float(total_row.cost) if total_row else 0
-                total_requests = total_row.requests if total_row else 0
-                total_tokens = int(total_row.tokens) if total_row and total_row.tokens else 0
-                total_latency_ms = int(total_row.latency_ms) if total_row else 0
-
-                # Aggregate cache stats (no second query: these are the same
-                # sums already accumulated per model).
-                cache_hit = sum(c["cache_hit_tokens"] for c in model_acc.values())
-                cache_miss = sum(c["cache_miss_tokens"] for c in model_acc.values())
-
-            self._send_json({
-                "provider": provider,
-                "daily": daily,
-                "by_model": by_model,
-                "by_profile": by_profile,
-                "totals": {
-                    "cost": total_cost,
-                    "requests": total_requests,
-                    "tokens": total_tokens,
-                    "prompt_tokens": sum(c["prompt_tokens"] for c in model_acc.values()),
-                    "completion_tokens": sum(c["completion_tokens"] for c in model_acc.values()),
-                    "latency_ms": total_latency_ms,
-                },
-                "cache": {
-                    "hit_tokens": cache_hit,
-                    "miss_tokens": cache_miss,
-                    "savings": round(total_cache_savings, 6),
-                },
-            })
+                payload = self._usage_stats_payload(
+                    session, provider, days, start_str, end_str)
+            self._send_json(payload)
         except Exception as e:
             self._send_json({"error": str(e)}, 500)
+
+    def _usage_stats_payload(self, session, provider, days, start_str, end_str):
+        """One provider's aggregates, computed on the caller's session.
+
+        Split out of _serve_usage_stats_api so several providers can share one
+        session and one engine checkout. The expressions are unchanged.
+        """
+        from sqlalchemy import func
+
+        base_filter = [RequestModel.success == 1]
+        if provider:
+            base_filter.append(RequestModel.provider == provider)
+
+        # Date range: use start/end if provided, else use days limit.
+        #
+        # The `days` branch used to leave the daily query with NO lower
+        # bound at all — `daily_date_filter` was `true()` — so the chart
+        # grouped the provider's ENTIRE history and then kept the last N
+        # groups. Correct output, but it scanned every row ever recorded
+        # for that provider on every render (measured 23.4 ms vs 0.3 ms
+        # on the same data) and the usage page asks for it once per
+        # provider. The window is now the same calendar window the chart
+        # labels, so it is also the same window the model/profile tables
+        # use.
+        if start_str and end_str:
+            base_filter.append(RequestModel.timestamp >= start_str)
+            base_filter.append(RequestModel.timestamp <= end_str + "T23:59:59")
+            date_end = _ep.datetime.strptime(end_str, "%Y-%m-%d").date()
+            date_start = _ep.datetime.strptime(start_str, "%Y-%m-%d").date()
+            daily_date_filter = RequestModel.timestamp.between(
+                start_str, end_str + "T23:59:59")
+        else:
+            date_end = _ep.datetime.utcnow().date()
+            date_start = date_end - timedelta(days=days - 1)
+            daily_date_filter = (RequestModel.timestamp
+                                 >= date_start.isoformat())
+
+        # Daily spending trend
+        daily_q = (
+            session.query(
+                func.substr(RequestModel.timestamp, 1, 10).label("date"),
+                func.coalesce(func.sum(RequestModel.cost), 0).label("cost"),
+                func.count(RequestModel.id).label("requests"),
+                func.coalesce(func.sum(RequestModel.prompt_tokens), 0).label("prompt_tokens"),
+                func.coalesce(func.sum(RequestModel.completion_tokens), 0).label("completion_tokens"),
+                func.coalesce(func.sum(RequestModel.cache_hit_tokens), 0).label("cache_hit_tokens"),
+                func.coalesce(func.sum(RequestModel.cache_miss_tokens), 0).label("cache_miss_tokens"),
+                func.coalesce(func.sum(RequestModel.latency_ms), 0).label("latency_ms"),
+            )
+        )
+        for f in base_filter:
+            daily_q = daily_q.filter(f)
+        if not (start_str and end_str):
+            daily_q = daily_q.filter(daily_date_filter)
+        daily_rows = (
+            daily_q
+            .group_by(func.substr(RequestModel.timestamp, 1, 10))
+            .order_by(func.substr(RequestModel.timestamp, 1, 10).desc())
+            .limit(days)
+            .all()
+        )
+
+        # Build lookup of existing data keyed by date
+        daily_map = {}
+        for r in daily_rows:
+            total_tok = r.prompt_tokens + r.completion_tokens
+            daily_map[r.date] = {
+                "cost": float(r.cost),
+                "requests": r.requests,
+                "prompt_tokens": r.prompt_tokens,
+                "completion_tokens": r.completion_tokens,
+                "cache_hit_tokens": r.cache_hit_tokens,
+                "cache_miss_tokens": r.cache_miss_tokens,
+                "tokens": total_tok,
+                "latency_ms": r.latency_ms,
+            }
+
+        # date_start/date_end were resolved above, before the daily
+        # query, so the query and the gap-filling shape agree by
+        # construction instead of by two copies of the same rule.
+
+        # Generate every date in the range, inserting zeros for missing days
+        daily = []
+        d = date_start
+        while d <= date_end:
+            ds = d.strftime("%Y-%m-%d")
+            if ds in daily_map:
+                daily.append({"date": ds, **daily_map[ds]})
+            else:
+                daily.append({
+                    "date": ds, "cost": 0, "requests": 0,
+                    "prompt_tokens": 0, "completion_tokens": 0,
+                    "cache_hit_tokens": 0, "cache_miss_tokens": 0,
+                    "tokens": 0, "latency_ms": 0,
+                })
+            d += timedelta(days=1)
+
+        # Per-model AND per-profile aggregates in ONE pass.
+        #
+        # These were two statements over the same window and the same
+        # filter: `GROUP BY model` and `GROUP BY profile`. Each is a
+        # full window scan plus a temp B-tree, and the usage page asks
+        # for this once per provider — 12 scans for six panels. Grouping
+        # by the pair and summing the model rows together in Python
+        # gives byte-identical numbers for both tables from one scan
+        # (profile totals are the sum over that profile's models, which
+        # is what `GROUP BY profile` computes).
+        #
+        # Same first day as the daily chart above. The chart fills CALENDAR
+        # days (date_start..date_end), while this filter used to be a
+        # rolling utcnow-days window — so at days=7 the totals and both
+        # breakdown tables described 11/16 06:00 onward while the chart and
+        # its min/max described 11/17 onward, and the cards read 8.8M
+        # tokens the chart could not show (30d: 94.5M / 7.3%). One range,
+        # named once.
+        window = [RequestModel.timestamp >= date_start.isoformat()] if not (start_str and end_str) else []
+        pair_q = (
+            session.query(
+                RequestModel.model,
+                RequestModel.profile,
+                func.coalesce(func.sum(RequestModel.cost), 0).label("cost"),
+                func.count(RequestModel.id).label("requests"),
+                func.coalesce(func.sum(RequestModel.prompt_tokens), 0).label("prompt_tokens"),
+                func.coalesce(func.sum(RequestModel.completion_tokens), 0).label("completion_tokens"),
+                func.coalesce(func.sum(RequestModel.cache_hit_tokens), 0).label("cache_hit_tokens"),
+                func.coalesce(func.sum(RequestModel.cache_miss_tokens), 0).label("cache_miss_tokens"),
+            )
+        )
+        for f in base_filter + window:
+            pair_q = pair_q.filter(f)
+        pair_rows = pair_q.group_by(RequestModel.model, RequestModel.profile).all()
+
+        model_acc: dict = {}
+        profile_acc: dict = {}
+        for r in pair_rows:
+            m = model_acc.setdefault(r.model, {
+                "cost": 0.0, "requests": 0, "prompt_tokens": 0,
+                "completion_tokens": 0, "cache_hit_tokens": 0,
+                "cache_miss_tokens": 0,
+            })
+            m["cost"] += float(r.cost)
+            m["requests"] += r.requests
+            m["prompt_tokens"] += r.prompt_tokens
+            m["completion_tokens"] += r.completion_tokens
+            m["cache_hit_tokens"] += r.cache_hit_tokens
+            m["cache_miss_tokens"] += r.cache_miss_tokens
+
+            p = profile_acc.setdefault(r.profile, {
+                "cost": 0.0, "requests": 0, "prompt_tokens": 0,
+                "completion_tokens": 0,
+            })
+            p["cost"] += float(r.cost)
+            p["requests"] += r.requests
+            p["prompt_tokens"] += r.prompt_tokens
+            p["completion_tokens"] += r.completion_tokens
+
+        # Compute cache savings from gateway config pricing
+        total_cache_savings = 0.0
+        for _model, row in model_acc.items():
+            try:
+                pricing = self.config.get_pricing(provider or "deepseek", _model)
+                if pricing and row["cache_hit_tokens"] > 0:
+                    savings = (row["cache_hit_tokens"] / 1_000_000) * (
+                        pricing["cache_miss"] - pricing["cache_hit"]
+                    )
+                    total_cache_savings += savings
+            except Exception:
+                pass
+
+        # Preserve the previous ordering contract: heaviest first.
+        by_model = dict(sorted(model_acc.items(),
+                               key=lambda kv: kv[1]["cost"], reverse=True))
+        by_profile = dict(sorted(profile_acc.items(),
+                                 key=lambda kv: kv[1]["cost"], reverse=True))
+
+        # Totals (respect date range) — same window as model/profile
+        total_q = (
+            session.query(
+                func.coalesce(func.sum(RequestModel.cost), 0).label("cost"),
+                func.count(RequestModel.id).label("requests"),
+                func.coalesce(func.sum(RequestModel.prompt_tokens + RequestModel.completion_tokens), 0).label("tokens"),
+                func.coalesce(func.sum(RequestModel.latency_ms), 0).label("latency_ms"),
+            )
+        )
+        for f in base_filter + window:
+            total_q = total_q.filter(f)
+        total_row = total_q.first()
+        total_cost = float(total_row.cost) if total_row else 0
+        total_requests = total_row.requests if total_row else 0
+        total_tokens = int(total_row.tokens) if total_row and total_row.tokens else 0
+        total_latency_ms = int(total_row.latency_ms) if total_row else 0
+
+        # Aggregate cache stats (no second query: these are the same
+        # sums already accumulated per model).
+        cache_hit = sum(c["cache_hit_tokens"] for c in model_acc.values())
+        cache_miss = sum(c["cache_miss_tokens"] for c in model_acc.values())
+
+        return {
+                        "provider": provider,
+                        "daily": daily,
+                        "by_model": by_model,
+                        "by_profile": by_profile,
+                        "totals": {
+                            "cost": total_cost,
+                            "requests": total_requests,
+                            "tokens": total_tokens,
+                            "prompt_tokens": sum(c["prompt_tokens"] for c in model_acc.values()),
+                            "completion_tokens": sum(c["completion_tokens"] for c in model_acc.values()),
+                            "latency_ms": total_latency_ms,
+                        },
+                        "cache": {
+                            "hit_tokens": cache_hit,
+                            "miss_tokens": cache_miss,
+                            "savings": round(total_cache_savings, 6),
+                        },
+        }
 
     def _serve_usage_totals_api(self):
         """Return just the totals for a date range — lightweight endpoint for date-filter pills."""

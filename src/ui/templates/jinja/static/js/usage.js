@@ -722,6 +722,35 @@ function loadStats(provider, days) {
         .then(function(r) { return r.json(); });
 }
 
+// Every panel's aggregates in ONE request.
+//
+// The page used to issue /api/usage/stats once per provider — six requests,
+// six engine checkouts and six sessions to paint six cards from the same
+// database. The server answers ?providers=a,b,c from a single session and
+// returns the same per-provider payload under a different envelope, so a
+// failure here degrades to the old per-provider path rather than a blank page.
+function loadStatsBatch(providers, days) {
+    days = days || INITIAL_DAYS;
+    if (!providers.length) return Promise.resolve([]);
+    return fetch('/api/usage/stats?providers=' +
+                 encodeURIComponent(providers.join(',')) + '&days=' + days)
+        .then(function(r) {
+            if (!r.ok) throw new Error('batch failed');
+            return r.json();
+        })
+        .then(function(d) {
+            var out = d && d.providers;
+            if (!out) throw new Error('no envelope');
+            return providers.map(function(p) {
+                return out[p] || {daily: [], by_model: {}, by_profile: {},
+                                   totals: {cost: 0, requests: 0, tokens: 0}};
+            });
+        })
+        .catch(function() {
+            return Promise.all(providers.map(function(p) { return loadStats(p, days); }));
+        });
+}
+
 function esc(s) {
     return String(s == null ? '' : s)
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -952,7 +981,7 @@ function buildPage(providers) {
         }
     }
     return Promise.all([
-        Promise.all(providers.map(function(p) { return loadStats(p, INITIAL_DAYS); })),
+        loadStatsBatch(providers, INITIAL_DAYS),
         loadSummaries(),
         loadSubscriptions(),
         loadBalances(),
