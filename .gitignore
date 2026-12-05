@@ -62,3 +62,6 @@ data/*.json
 qa/*.log
 # Per-instance OIDC credentials (secrets)
 .env.*-oidc
+
+# agent scratch dir — never publish
+work/
