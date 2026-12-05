@@ -321,12 +321,16 @@ class CostPlugin(ABC):
         """Provider-specific substrings that, when found in a 200 response
         body, mean the provider's quota is exhausted.
 
-        The base returns the shared generic markers; a provider with its own
-        wording (e.g. gemini's "Individual quota reached / upgrade your
-        subscription") overrides this. Empty tuple disables quota-in-200
-        detection entirely for that provider.
+        OPT-IN: the base returns an EMPTY tuple, so a provider is only checked
+        when its own plugin declares markers (gemini/Antigravity overrides this).
+        This is deliberate — the quota-in-200 defect is Antigravity-specific, and
+        applying generic markers to every provider produced a false positive on a
+        local engine (see the 2026-12-05 cron/local-sparks incident: a legit
+        fact-extraction completion that merely MENTIONED "Individual quota
+        reached" was mistaken for a quota error and tripped the breaker).
+        A provider that wants detection returns its own markers here.
         """
-        return _SHARED_QUOTA_MARKERS
+        return ()
 
 
 # Shared quota-exhaustion markers, used by ``is_embedded_quota_error`` and by
@@ -347,29 +351,43 @@ _SHARED_QUOTA_MARKERS: tuple[str, ...] = (
 )
 
 
-def is_embedded_quota_error(plugin: "CostPlugin | None", resp) -> bool:
-    """Return True when a *successful-status* provider response carries a quota
-    exhaustion message as CONTENT, so the chain can fail over even though the
-    HTTP status is 200.
+# A genuine "quota exhausted" banner is a SHORT, standalone message — the
+# provider replaces the answer with the warning. A long completion that merely
+# MENTIONS quota (a summary, a fact-extraction JSON that quotes the phrase, a
+# doc about quotas) must NOT be treated as an error. Cap the scanned length
+# and require the marker to be near the start of the content.
+_EMBEDDED_QUOTA_MAX_CONTENT_CHARS = 600
 
-    Consults the provider's plugin markers (via ``embedded_quota_markers``),
-    then the shared markers. Handles both shapes:
+
+def is_embedded_quota_error(plugin: "CostPlugin | None", resp) -> bool:
+    """Return True when a *successful-status* provider response is a quota
+    exhaustion banner sent as CONTENT, so the chain can fail over even though
+    the HTTP status is 200.
+
+    Detection is OPT-IN per provider: only a plugin that returns non-empty
+    ``embedded_quota_markers()`` is checked (see that hook). For providers that
+    do declare markers, the response must actually LOOK like a quota banner:
+    short, and carrying the marker near the start — otherwise a legitimate long
+    answer that merely discusses quota would be misclassified as an error.
+
+    Handles both shapes:
       - an OpenAI-style body dict ({"choices":[{"message":{"content": ...}}]})
       - raw bytes / text embedding the marker directly (streamed SSE frames)
 
-    ``plugin`` may be None — the caller then uses the shared markers only.
+    ``plugin`` may be None — no plugin means no markers, hence no detection.
     """
-    markers = _SHARED_QUOTA_MARKERS
+    markers: tuple[str, ...] = ()
     if plugin is not None:
         try:
-            markers = plugin.embedded_quota_markers()
+            markers = plugin.embedded_quota_markers() or ()
         except Exception:  # noqa: BLE001 — never let a plugin break detection
-            markers = _SHARED_QUOTA_MARKERS
+            markers = ()
     if not markers:
         return False
     if resp is None:
         return False
-    to_search: list[str] = []
+
+    blobs: list[str] = []
     if isinstance(resp, dict):
         for choice in resp.get("choices") or []:
             if isinstance(choice, dict):
@@ -377,17 +395,83 @@ def is_embedded_quota_error(plugin: "CostPlugin | None", resp) -> bool:
                     if isinstance(src, dict):
                         content = src.get("content")
                         if isinstance(content, str):
-                            to_search.append(content)
-        blob = " ".join(to_search).lower()
+                            blobs.append(content)
     else:
         try:
-            if isinstance(resp, bytes):
-                blob = resp.decode("utf-8", errors="replace").lower()
-            else:
-                blob = str(resp or "").lower()
+            raw = resp.decode("utf-8", errors="replace") if isinstance(resp, bytes) else str(resp or "")
         except Exception:  # noqa: BLE001
-            blob = ""
-    return any(marker in blob for marker in markers)
+            raw = ""
+        blobs.extend(_content_strings_from_stream(raw))
+
+    for raw in blobs:
+        if _looks_like_quota_banner(raw, markers):
+            return True
+    return False
+
+
+def _content_strings_from_stream(raw: str) -> list[str]:
+    """Pull the assistant content out of an SSE chunk string.
+
+    A streamed chunk is ``data: {"choices":[{"delta":{"content":"..."}}]}``; the
+    warning text is inside ``delta.content``, so anchoring on the raw frame would
+    see the SSE wrapper first. Extract the content; fall back to the raw text when
+    it is not an SSE frame.
+    """
+    import json as _json
+
+    out: list[str] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[len("data:"):].strip()
+        if not payload or payload == "[DONE]":
+            continue
+        try:
+            obj = _json.loads(payload)
+        except Exception:  # noqa: BLE001
+            continue
+        for choice in (obj.get("choices") or []) if isinstance(obj, dict) else []:
+            if isinstance(choice, dict):
+                for src in (choice.get("delta"), choice.get("message"), choice):
+                    if isinstance(src, dict):
+                        content = src.get("content")
+                        if isinstance(content, str):
+                            out.append(content)
+    if not out:
+        # Not an SSE frame — treat the raw text itself as the content candidate.
+        out.append(raw)
+    return out
+
+
+def _looks_like_quota_banner(text: str, markers: tuple[str, ...]) -> bool:
+    """A quota banner LEADS with the warning; a normal completion that merely
+    quotes or discusses quota does not.
+
+    A genuine Antigravity banner is ``":warning: Individual quota reached. Please
+    upgrade...`` — it *starts* with the marker. A fact-extraction JSON
+    (``{"facts":[{"what":"... 'Individual quota reached.' ..."}]}``) starts with
+    ``{"facts"`` and only mentions the phrase deep inside. Only the former is an
+    error (2026-12-05 cron/local-sparks false positive).
+    """
+    if not text:
+        return False
+    lowered = text.strip().lower()
+    if not lowered:
+        return False
+    # A banner replaces the whole answer, so it is short. A long body is a real
+    # completion that merely talks about quota.
+    if len(lowered) > _EMBEDDED_QUOTA_MAX_CONTENT_CHARS:
+        return False
+    # Anchor: strip leading decoration (emoji, ':warning:', punctuation, space)
+    # then allow an optional "warning" word, and require a marker to appear very
+    # near the start (~first 45 chars). This admits the real banner
+    # ("⚠ Individual quota reached...", "warning: Individual quota reached...")
+    # while excluding a facts JSON that quotes the phrase deep inside.
+    lead = lowered.lstrip(" \t\r\n:⚠!*-—")
+    if lead.startswith("warning"):
+        lead = lead[len("warning"):].lstrip(" \t\r\n:!*-—")
+    return any(marker in lead[:45] for marker in markers)
 
 
 def embedded_quota_reason(plugin: "CostPlugin | None", resp) -> str:

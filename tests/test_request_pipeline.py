@@ -578,3 +578,74 @@ class TestGeminiPluginWiring:
             }}]
         }
         assert is_embedded_quota_error(plugin, body) is True
+
+
+class TestEmbeddedQuotaFalsePositives:
+    """Regression: detection must NOT fire on a legitimate completion that merely
+    MENTIONS quota. 2026-12-05 incident — the cron profile's fact-extraction job
+    through local-sparks returned a long `{"facts": [...]}` summary that QUOTED
+    "Individual quota reached"; the detector misclassified it as an error, tripped
+    local-sparks' breaker, and took the cron profile down.
+    """
+
+    def test_opt_in_only_local_provider_is_never_checked(self):
+        """A provider whose plugin declares no markers (local-sparks/llamacpp)
+        must never trip, even on content full of quota wording."""
+        from src.api.cost_plugins import get_registry
+
+        plugin = get_registry().for_provider("llamacpp")
+        assert plugin is not None
+        assert plugin.embedded_quota_markers() == ()
+        body = {"choices": [{"message": {
+            "content": "warning: Individual quota reached. Please upgrade your subscription. "
+                       "The monthly quota limit was exceeded and the daily quota is out of quota."
+        }}]}
+        assert is_embedded_quota_error(plugin, body) is False
+
+    def test_none_plugin_never_checked(self):
+        body = {"choices": [{"message": {"content": "Individual quota reached"}}]}
+        assert is_embedded_quota_error(None, body) is False
+
+    def test_long_completion_mentioning_quota_does_not_trip(self):
+        """The exact cron/local-sparks failure shape: a facts JSON that
+        quotes the warning. It starts with `{"facts"`, not the warning, so the
+        anchored detector must not fire."""
+        from src.api.cost_plugins import get_registry
+
+        plugin = get_registry().for_provider("gemini")
+        facts = {"facts": [{"what": "Assistant completed and verified a refactor of "
+                                    "the LCP cost-plugin architecture: added shared "
+                                    "quota-marker helpers on the CostPlugin base, created "
+                                    "GeminiCostPlugin. The warning read: 'Individual quota "
+                                    "reached. Please upgrade your subscription to increase "
+                                    "your limits. Resets in 70h0m49s.' and the fix detects it."}]}
+        import json as _json
+        body = {"choices": [{"message": {"content": _json.dumps(facts, indent=2)}}]}
+        # The completion QUOTES the phrase but does not lead with it.
+        assert "individual quota reached" in body["choices"][0]["message"]["content"].lower()
+        assert is_embedded_quota_error(plugin, body) is False
+
+    def test_medium_completion_quoting_quota_does_not_trip(self):
+        """A short-ish answer that mentions quota mid-sentence must not trip
+        either (anchor is the discriminator, not just length)."""
+        from src.api.cost_plugins import get_registry
+
+        plugin = get_registry().for_provider("gemini")
+        body = {"choices": [{"message": {
+            "content": "The reason your agent stalled is that the provider sent a "
+                       "200 whose body said 'Individual quota reached'; failover "
+                       "now detects that and moves to the next provider."
+        }}]}
+        assert is_embedded_quota_error(plugin, body) is False
+
+    def test_short_genuine_banner_still_trips(self):
+        """The real Antigravity banner (short, leads with the warning) must still
+        be detected — the fix must not over-correct."""
+        from src.api.cost_plugins import get_registry
+
+        plugin = get_registry().for_provider("gemini")
+        body = {"choices": [{"message": {
+            "content": ":warning: Individual quota reached. Please upgrade your "
+                       "subscription to increase your limits. Resets in 34m26s."
+        }}]}
+        assert is_embedded_quota_error(plugin, body) is True
