@@ -15,6 +15,7 @@ dependency, no Postgres, no Redis.
 - [What it is](#what-it-is)
 - [The profile is the unit of configuration](#the-profile-is-the-unit-of-configuration)
 - [Pages](#pages)
+- [UI tour](#ui-tour)
 - [How a request is handled](#how-a-request-is-handled)
 - [Routing](#routing)
 - [Model capabilities](#model-capabilities)
@@ -61,33 +62,247 @@ The navigation is six entity-first pages grouped under **Observe** and **Configu
 | **Providers** (`/providers`) | upstream endpoints & credentials, live health & failovers, and model capability flags |
 | **Settings** (`/settings`) | global Smart Routing classifier, gateway runtime settings, and conversation titling |
 
-## Screenshots
-
-All screens below show a synthetic demo estate (providers `atlas` / `mercury` / `local-engine`, profiles
-`chat` / `batch` / `research`) — no real accounts, hosts or conversations.
-
-**Overview** — usage value, requests, cache hit ratio, tokens, per-profile budgets, 14-day trends:
-
-![Overview — usage, budgets and trends](docs/screenshots/overview.png)
-
-**Traffic** — live in-flight streams, captured conversations with per-turn provenance, request logs,
-routing decisions and signed evidence export:
-
-![Traffic — live and conversations](docs/screenshots/traffic.png)
-
-**Spend & Alerts** — per-provider balances and cache-savings, budget bars, alert thresholds:
-
-![Spend & Alerts — balances and budgets](docs/screenshots/spend.png)
-
-**Profiles** — each profile is one endpoint with its own chain, routing mode, tool policy and budget:
-
-![Profiles — one endpoint per agent](docs/screenshots/profiles.png)
-
-**Providers** — upstream endpoints, live circuit-breaker health, model capabilities:
-
-![Providers — endpoints and health](docs/screenshots/providers.png)
-
 Legacy URLs (`/activity`, `/conversations`, `/in-progress`, `/logs`, `/usage`, `/alerts`, `/models`, `/routing-definitions`, `/work/*`) are kept as 302 redirects so old bookmarks land somewhere true. A compact JSON summary is also available at `GET /api/status/bar` for desktop status bars (e.g. Quickshell / Waybar).
+
+## UI tour
+
+Six pages: three under **Observe** (what happened) and three under **Configure** (what will happen).
+Every page below is captured from a synthetic demo estate — providers `atlas` / `mercury` /
+`local-engine`, profiles `chat` / `batch` / `research`, ~8k requests — so no real account, host, key
+or conversation appears in any image.
+
+The pill in the top-right of every page (`2 dead · 0 active`) is the live breaker roll-up and links
+straight to **Providers → Health & Failovers**.
+
+### Overview — `/`
+
+The one page you open when you have not opened anything else. It answers "what did this cost, what
+did it serve, and is anything on fire" for a chosen **period** (7 / 14 / 30 / 90 days, all time).
+
+![Overview](docs/screenshots/01-overview.png)
+
+- **KPI cards** — *Usage value* split into metered / subscription-valued / local, so a vendor
+  invoice and a self-hosted engine never get silently added together; *Requests* with the share
+  served off the primary step (how much failover is actually happening) and the error count;
+  *Cache hit ratio* in hit/miss tokens; *Generated* vs *prompt* tokens.
+- **Providers** — healthy/dead counts for the whole estate.
+- **Budgets** — one card per budget with utilisation, spend against cap, and the breach action.
+- **Trends** — two charts (usage value, tokens) with an **Aggregate / Per profile / Per model**
+  toggle, so the same 14 days can be read three ways.
+- **Cost breakdown** (right drawer) — the billing-model table (metered, subscription at list
+  price, local at zero), then the same money split by provider and by profile. This is the drawer
+  that answers "which of my agents is burning the money".
+
+### Traffic — `/traffic`
+
+Everything that crossed the gateway, in four tabs.
+
+#### Live & Conversations
+
+![Traffic — Live & Conversations](docs/screenshots/02-traffic-conversations.png)
+
+- **In flight** — live stat cards (calls, profiles, providers, longest running) and one row per
+  call currently open: elapsed, profile, provider, model, conversation, prompt tokens, tools, mode.
+  Streams appear the moment the gateway starts them and leave when the reply finishes; the empty
+  state says so rather than showing a spinner.
+- **History** — one row per captured conversation: title, profile, model, message count, last
+  activity, with a profile filter, free-text search (name, id or model — pressing `/` focuses it) and sort.
+  Clicking a row opens the transcript drawer: the messages in order, the conversation's metadata
+  (profile, model, live vs ended, messages, tool calls, user/assistant turn split) and filter chips
+  for **Chat / All / User / Assistant / Tools**, so tool traffic can be hidden without losing the
+  thread. **Pop out** moves it to its own window; **Clear** deletes the captured record.
+
+#### Requests
+
+![Traffic — Requests](docs/screenshots/03-traffic-requests.png)
+
+The raw ledger, one row per gateway call: when, profile, model, provider, tokens, cost, latency,
+status, and the conversation it belongs to. Filter by profile; sort by newest, oldest, costliest,
+most tokens or slowest — the five questions an operator actually asks of a request log.
+Paginated (20/50/100) with the total in the header.
+
+#### Routing log
+
+![Traffic — Routing log](docs/screenshots/04-traffic-routing.png)
+
+One row per *routing decision*, not per request: profile, task, policy, action, provider, model,
+score and the note explaining it. `route` / `keep` / `skip` are distinguishable at a glance — the
+log shows the reasoning ("step skipped: circuit breaker dead", "kept the existing provider: prompt
+cache would be lost on a switch") rather than just the outcome.
+
+#### Audit & Evidence
+
+![Traffic — Audit & Evidence](docs/screenshots/05-traffic-evidence.png)
+
+- **Export** — builds a signed, hash-chained pack of every agent action, routing decision, failover
+  and refusal, signed with the estate's Ed25519 key, verifiable offline with
+  `tools/verify_evidence_pack.py`. Message content is never included. Download the pack (`.tar.gz`)
+  or the public key (`.pem`) for a third party to verify without your database.
+- **Change history** — every control-plane mutation, newest first, with credentials redacted by the
+  server.
+
+### Spend & Alerts — `/spend`
+
+Three tabs: what you spent, what you allowed, what fired.
+
+#### Usage & Balances
+
+![Spend & Alerts — Usage & Balances](docs/screenshots/06-spend-usage.png)
+
+- **Provider sub-tabs** — the cache-config panel plus one tab per provider, each labelled with the
+  vendor family its `type` maps to. Metered vendors show a prepaid balance; subscription vendors are
+  valued at list price instead.
+- **Range** — 7 / 30 days, this month, last month, or an explicit date range.
+- **KPIs** — available balance, total spent via API (topped up vs granted), cache hit rate, and
+  cache savings in dollars — the last one being the money the prompt cache actually saved.
+- **Daily spend sparkline and bar chart**, then **by model** and **by profile** tables with share
+  bars, so a spike can be attributed to a model or an agent without leaving the page.
+
+#### Budgets
+
+![Spend & Alerts — Budgets](docs/screenshots/07-spend-budgets.png)
+
+Create a budget against one profile or globally: name, cap in USD, period (monthly or lifetime),
+breach action — **Log & Alert** or **Block (HTTP 429)** — and the alert thresholds as percentages.
+Budgets are checked pre-flight, before the call is forwarded, which is why *Block* is a hard stop
+and not a warning. The table below shows each budget's utilisation, spend against cap, action and
+status. The same cap is editable from the profile's own Tools & Budget tab; it is one number in one
+place, shown twice.
+
+#### Alerts & Thresholds
+
+![Spend & Alerts — Alerts & Thresholds](docs/screenshots/08-spend-alerts.png)
+
+- **Credit and allowance thresholds** (collapsible) — the floors the provider watch applies, per
+  provider and window.
+- **Filters** — severity (info / warning / critical), status (all / active / resolved), and rule type
+  (budget / provider / breaker / spike).
+- **Table** — time, severity, rule, title, status, acknowledged, with **Ack** per row. Breaker alerts
+  are what a dead provider looks like from here.
+
+### Profiles — `/profiles`
+
+The directory, and the place the "one endpoint per agent" idea becomes visible.
+
+![Profiles](docs/screenshots/09-profiles.png)
+
+Each card is one profile: its description, routing mode, model chain in fallback order, a 30-day
+spend sparkline with peak/day, the endpoint to copy (`/chat/v1/chat/completions`), and its budget
+utilisation. **Configure** opens the profile's three tabs.
+
+#### Chain & Routing
+
+![Profile — Chain & Routing](docs/screenshots/10-profile-routing.png)
+
+- **Routing mode** — three cards, one per mode: **Static** (strict top-to-bottom order, fail on
+  error), **Smart Provider** (keep step 1's model, pick the cheapest healthy provider that serves
+  it, apply deterministic rules — zero AI calls), **Auto Tier** (a Turn-1 classifier labels the
+  effort `trivial` / `standard` / `complex` and maps it onto the pool).
+- **Ordered model pool** — the fallback chain as a table, with move up/down and remove, and an
+  add-step form listing the models each provider declares. Order is priority; everything below the
+  active step is failover.
+- **Deterministic rules** (collapsed, with a count) — explicit prefer/block overrides on top of the
+  pool.
+- **Recent routing decisions** (collapsed, with a count) — this profile's slice of the routing log,
+  so a change can be checked against what actually happened.
+
+#### Tools & Budget
+
+![Profile — Tools & Budget](docs/screenshots/11-profile-policy.png)
+
+- **Profile settings & access** — whether the profile requires a virtual key (`Open (no key)` vs
+  key-required), the endpoint path it answers on, and its short description.
+- **Monthly budget** — the cap for this profile, the breach action, and the alert thresholds. Same
+  numbers as the Spend page; this is the profile's own view of them.
+- **Tool firewall** — tools listed here are stripped from every request on the gateway path before
+  it reaches any provider, with quick-add buttons for the built-in tool names. This is the per-agent
+  permission boundary: a batch job that cannot call `write_file` or `terminal` is enforced here, not
+  asked for in a system prompt.
+
+#### API Keys
+
+![Profile — API Keys](docs/screenshots/12-profile-keys.png)
+
+Virtual keys that may call this profile. **Create Key** takes a name, the allowed profiles (none
+selected means every profile), a spend limit and an optional expiry; the secret is shown once at
+creation. The table shows prefix, allowed profiles, budget, limit, status and date, with rotate and
+revoke per row, so a leaked key is one click from dead.
+
+**Known limitation (as of 2026-12):** the per-key spend limit is stored and displayed but is not yet
+enforced on the request path — a key over its own limit still gets served. The enforced hard stop is
+a budget with **Block (HTTP 429)** (Spend & Alerts → Budgets, or the profile's Tools & Budget tab),
+which is checked before the call is forwarded. Key-scoped budgets exist in the schema but the UI
+does not create them yet.
+
+### Providers — `/providers`
+
+Where the upstreams live, whether they are alive, and what they can actually do.
+
+#### Endpoints
+
+![Providers — Endpoints](docs/screenshots/13-providers-endpoints.png)
+
+- **Add provider** with a **quick-add preset** (deepseek, opencode, llamacpp, commandcode, anthropic,
+  gemini, gemini_api) that fills the base URL and vendor family; you supply the key and pick models.
+- **Provider form** — name, type (vendor family, which decides which usage/cost panel applies),
+  base URL, API key (encrypted at rest; blank keeps the stored one), **max concurrent streams** (a
+  real ceiling is refused with a fast 503, never queued), **silence timeout** in seconds (a local
+  cold start and a cloud API need different values), and the selected models. **Test connection**
+  and **Discover models** read the endpoint's own catalogue; a new provider needs one successful
+  test before it can be saved.
+- **Table** — name, type (marked *inferred* when it was derived from the name rather than declared),
+  base URL, whether a key is stored, and the model count with the first two model ids.
+
+#### Health & Failovers
+
+![Providers — Health & Failovers](docs/screenshots/14-providers-health.png)
+
+- **Summary counters** — healthy / degraded / dead / pairs tracked / never assessed.
+- **Health matrix** — rows are profiles, columns are the providers registered right now (read live
+  from the API, not a fixed list). Each cell is a `(provider, profile)` pair: healthy, degraded, dead,
+  *no data* if it is in the chain but was never assessed, or *not registered* for that profile.
+  Clicking a cell opens its actions; this is where a breaker gets reset by hand.
+- **Assessment controls** — the probe interval, whether background probing is on, the last cycle, and
+  **Check now**. The footnote is the honest part: how many pairs were covered by real traffic (not
+  probed — no cost, no new information) and how many were skipped because they were already in a
+  breaker cooldown.
+- **Failover log** — the latest 20 chain fallbacks: when, which profile, from which provider, to
+  which one, the reason and the truncated upstream error. This is the evidence that a chain did its
+  job, and it is the first thing to read when someone says "the model was down".
+
+#### Model Capabilities
+
+![Providers — Model Capabilities](docs/screenshots/15-providers-capabilities.png)
+
+One row per model: **vision**, **thinking** and **context window**, plus which provider/profile
+pairs use it. These flags are what the gateway checks *before* it lets a chain step take a request —
+a model flagged text-only is skipped for images even when it can see, which is how a lane goes
+blind while text keeps flowing. **Probe** sends a fixture image to one model and writes the flag
+from what actually comes back; **Probe all** does it for every model a lane uses. Toggling a flag
+applies to the next request, no restart. A capability that was probed is a measurement; one that was
+declared is a guess, and the UI does not pretend otherwise.
+
+### Settings — `/settings`
+
+The gateway-wide defaults, in four sections.
+
+![Settings](docs/screenshots/16-settings.png)
+
+- **Routing classifier** — the one fast, cheap model that classifies Turn-1 effort into
+  trivial/standard/complex for profiles on Auto Tier, plus its timeout. Classification is cached per
+  conversation so prompt-cache hits stay intact, and it **fails open to `standard`** on timeout or
+  error. There is a sample-prompt test box below the selector.
+- **Gateway runtime** — the upstream silence timeout (how long the relay waits with no bytes at all
+  before abandoning a step; per-provider overrides live under Providers), the usage scrape interval,
+  and **Refresh cache now** / **Clear cache** for the provider balance/quota cache.
+- **Conversation titling** — the background titler: on/off, which model titles, how often, whether it
+  re-titles everything or only untitled conversations, and **Run now**. Never runs on the request
+  path.
+- **Vendor plugins** — one toggle per vendor integration (commandcode, opencode, deepseek, gemini via
+  the Antigravity CLI, gemini_api via an AI Studio key). Toggling a plugin off unloads it, which stops
+  it serving cost rows and request usage; toggling the `gemini` plugin on provisions the CLI inside
+  the container, off deletes the binary and the stored sign-in. **Recent changes** is the audit trail
+  of those toggles.
 
 
 ## How a request is handled
