@@ -3,11 +3,20 @@
     (activity) inside a tab guard for the tab 'logs'. -#}
 
 {% if tab in ('logs', 'requests', 'decisions') %}
+{# logtable.js is loaded with `defer` (CUR-381: a page bundle must not block
+   first paint). The mount code below is an INLINE block, and an inline block
+   executes while the parser is still walking the document — i.e. BEFORE any
+   deferred script has run. Reading LCPTable.esc at that moment threw
+   "LCPTable is not defined" and the Requests and Routing-log tabs sat on their
+   skeleton rows for ever (prod, 2026-12-05). Waiting for DOMContentLoaded
+   fixes the ordering: deferred scripts are guaranteed to have executed before
+   that event fires. Do not remove this guard without also removing `defer`. #}
 <script src="/static/js/logtable.js?v={{ cache_buster }}" defer></script>
 <script>
 /* ── The four log mounts ────────────────────────────────────────────────────
    Same module, four column specs. Ordering/pagination live on the server
    (sort= keys are an allow-list there), so every tab behaves identically. */
+document.addEventListener('DOMContentLoaded', function () {
 (function () {
   var esc = LCPTable.esc, num = LCPTable.num, ts = LCPTable.ts, latency = LCPTable.latency;
   var tab = {{ view.tab | tojson }};
@@ -121,5 +130,6 @@
   }
 
 })();
+});
 </script>
 {% endif %}
