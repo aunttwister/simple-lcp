@@ -21,6 +21,8 @@ from __future__ import annotations
 import pytest
 from unittest.mock import MagicMock
 
+from page_js import page_js
+
 
 @pytest.fixture
 def engine(temp_db):
@@ -43,8 +45,13 @@ def cfg():
 
 
 def page(cfg, engine):
+    """The page plus every script it links.
+
+    CUR-381 moved the settings behaviour into /static/js/settings.js so it can be
+    cached and revalidated; a source assertion has to read that file too.
+    """
     from src.ui.pages import render_settings_page
-    return render_settings_page(cfg, engine)
+    return page_js(render_settings_page(cfg, engine))
 
 
 def test_the_settings_page_renders_the_vendor_plugin_card(cfg, engine):

@@ -118,7 +118,9 @@ class TestSettingsApi:
         h.config = mock_config
         h.do_GET()
         assert _status(h) == 200
-        body = h.wfile.write.call_args[0][0].decode("utf-8")
+        # The page's own behaviour is a static asset since CUR-381, so the
+        # assertion reads the page plus the scripts it links.
+        body = page_js(h.wfile.write.call_args[0][0].decode("utf-8"))
         assert "/api/settings/conversations" in body
 
     def test_settings_api_default(self, engine):

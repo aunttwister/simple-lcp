@@ -19,6 +19,8 @@ import pytest
 from src.api import conv_store
 from src.api import inflight as fl
 
+from page_js import page_js, section_js
+
 
 @pytest.fixture(autouse=True)
 def _clean_registry():
@@ -82,7 +84,7 @@ class TestPage:
     def test_renders_live_section_and_history_rows(self, cfg, store):
         from src.ui.pages import render_conversations_page
         fl.begin("l2", "glm-5.3-flash", "local-sparks", prompt_tokens=42, tools=3)
-        html = render_conversations_page(cfg, None, {})
+        html = page_js(render_conversations_page(cfg, None, {}))
         assert "<h1>Traffic</h1>" in html
         assert "In flight" in html
         assert "Spark thermals" in html          # the history row's name
@@ -95,7 +97,7 @@ class TestPage:
     def test_tool_output_is_collapsed_by_default(self, cfg, store):
         """The transcript's tool bodies live inside <details>, not in the page."""
         from src.ui.pages import render_conversations_page
-        html = render_conversations_page(cfg, None, {})
+        html = page_js(render_conversations_page(cfg, None, {}))
         assert "conv-tool-body" in html          # the collapse style is shipped
         assert "they are fine" not in html       # bodies are fetched on demand
 
@@ -104,7 +106,7 @@ class TestPage:
         from src.api import conv_store as cs
         monkeypatch.setattr(cs, "list_conversations",
                             lambda *a, **k: (_ for _ in ()).throw(RuntimeError("nope")))
-        html = render_conversations_page(cfg, None, {})
+        html = page_js(render_conversations_page(cfg, None, {}))
         assert "History unavailable" in html
         assert "In flight" in html
 
@@ -121,7 +123,7 @@ class TestPage:
                 "sess-%02d" % i, {"messages": [{"role": "user", "content": "q%d" % i}]},
                 reply="a", profile="l2", model="m1")
             conv_store.upsert_conversation("sess-%02d" % i, name="n%d" % i)
-        html = render_conversations_page(cfg, None, {"per": "5", "page": "1"})
+        html = page_js(render_conversations_page(cfg, None, {"per": "5", "page": "1"}))
         pager = html.split('class="pager"')[1].split("</div>")[0]
         # The page-number window sits before the "per page" size choices, which are
         # also numeric links — count only the window.
@@ -258,9 +260,9 @@ class TestResizerIsReachable:
         css = pathlib.Path(
             "src/ui/templates/jinja/static/dashboard.css").read_text()
         assert "var(--conv-width, var(--detail-width))" in css
-        js = pathlib.Path(
-            "src/ui/templates/jinja/sections/sec_conversations_script.html"
-        ).read_text()
+        # CUR-381 moved this behaviour to a static asset; read the script the
+        # page actually loads (section_js expands the partial's <script src>).
+        js = section_js("conversations_script")
         assert "--conv-width" in js and "localStorage" in js
 
 
