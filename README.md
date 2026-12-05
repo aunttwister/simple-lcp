@@ -1,6 +1,7 @@
 # simple-lcp
 
-**A self-hosted control plane for LLM harnesses.** One container, one port, SQLite — no cloud
+**A self-hosted LLM control plane.** Every agent gets its own endpoint — its own provider chain and
+fallback order, its own spend cap, its own tool rules. One container, one port, SQLite: no cloud
 dependency, no Postgres, no Redis.
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
