@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import ipaddress
 import json
 import os
@@ -44,10 +45,39 @@ class DashboardEndpoints:
         return {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
 
     def _send_html(self, html: str):
-        body, enc_headers = self._encode_body(html.encode("utf-8"), "text/html")
+        """Send a rendered page, revalidatable.
+
+        A page is dynamic, so it must not be cached blindly — but it usually has
+        not changed since the same operator last loaded it a minute ago, and the
+        body is now small enough (the per-page scripts moved to static assets)
+        that the remaining cost is mostly the round trip. A strong ETag over the
+        rendered bytes plus ``Cache-Control: no-cache`` (cache, but revalidate)
+        turns a repeat navigation into a 304 with no body, while any real change
+        — new numbers, a new tab, a new provider — changes the hash and sends the
+        page.
+        """
+        raw = html.encode("utf-8")
+        etag = '"' + hashlib.md5(raw, usedforsecurity=False).hexdigest() + '"'
+
+        inm = (self.headers.get("If-None-Match") or "").strip()
+        if inm and inm == etag:
+            try:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Vary", "Accept-Encoding, Cookie")
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+            return
+
+        body, enc_headers = self._encode_body(raw, "text/html")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Vary", "Accept-Encoding, Cookie")
         for name, value in enc_headers.items():
             self.send_header(name, value)
         self.end_headers()

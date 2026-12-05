@@ -15,6 +15,8 @@ pin the two data flows the header depends on.
 import re
 from pathlib import Path
 
+from page_js import section_js
+
 TEMPLATE = Path("src/ui/templates/jinja/sections/sec_providers_script.html")
 MARKUP = Path("src/ui/templates/jinja/sections/sec_providers.html")
 #: CUR-358 — the page-local CSS moved out of the section markup into a head partial
@@ -28,7 +30,9 @@ KNOWN = ["opencode", "commandcode", "deepseek", "local-sparks", "llamacpp"]
 
 
 def _src() -> str:
-    return TEMPLATE.read_text(encoding="utf-8")
+    # The partial is now a set of <script src> tags (CUR-381), so read the page
+    # plus the assets it loads: the same code, in the same order.
+    return section_js("providers_script")
 
 
 def test_columns_come_from_the_providers_api():

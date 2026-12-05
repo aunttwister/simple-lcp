@@ -19,6 +19,8 @@ from src.api.cost_plugins.base import get_registry
 from src.api.cost_plugins.gemini_api import GeminiApiCostPlugin
 from src.api.cost_plugins.gemini_sub import GeminiSubCostPlugin
 
+from page_js import page_js
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -101,7 +103,7 @@ def _render():
     c.providers = {"gemini-sub": {"type": "gemini"}}
     c.profiles = {}
     c.server = {"port": 8734}
-    return pages.render_providers_page(c, None, {})
+    return page_js(pages.render_providers_page(c, None, {}))
 
 
 def test_the_subscription_form_greys_out_the_api_key():

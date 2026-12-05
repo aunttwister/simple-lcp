@@ -17,6 +17,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from page_js import page_js
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -212,14 +214,22 @@ class TestPageRenderers:
 
     def test_render_usage_page(self, mock_config):
         from src.ui.pages import render_usage_page
-        html = render_usage_page(mock_config)
-        assert "<!DOCTYPE html>" in html
+        raw = render_usage_page(mock_config)
+        # Behaviour lives in /static/js/usage.js since CUR-381 (an 82 KB inline
+        # script was re-sent on every navigation and could not be cached), so
+        # the source assertions read the page plus the assets it links.
+        html = page_js(raw)
+        assert "<!DOCTYPE html>" in raw
         assert "Spend" in html and "LCP" in html
         # Usage page loads Chart.js from the app itself, deferred — the CDN copy
         # was render-blocking and made the page depend on an internet round trip.
-        assert "/static/vendor/chart.umd.min.js" in html
-        assert "cdn.jsdelivr.net" not in html
-        assert 'defer' in html
+        assert "/static/vendor/chart.umd.min.js" in raw
+        assert 'defer' in raw
+        # Nothing in the *document* may point at a CDN. Only the markup is
+        # checked: the vendored bundle carries a jsdelivr.com link in its own
+        # SRI documentation comment, which is not a request.
+        assert "cdn.jsdelivr.net" not in raw
+        assert 'src="https://' not in raw
         # Command Code credentials card (cookie input) renders in the Usage tab
         assert "ccCookieInput" in html
         assert "saveCcCookie" in html
@@ -230,8 +240,8 @@ class TestPageRenderers:
         assert "bare token value" in html
         assert "__Secure-commandcode_prod_.session_token" in html
         # Cache management (moved from Providers → Cache tab)
-        assert 'id="cacheRows"' in html
-        assert 'id="ttlRows"' in html
+        assert 'id="cacheRows"' in raw
+        assert 'id="ttlRows"' in raw
         assert "Cost data refresh" in html
 
     def test_all_four_pages_return_different_content(self, mock_config):

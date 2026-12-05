@@ -22,12 +22,14 @@ import re
 
 import pytest
 
+from page_js import page_js
+
 
 @pytest.fixture
 def usage_html(mock_config):
     from src.ui.pages import render_usage_page
 
-    return render_usage_page(mock_config)
+    return page_js(render_usage_page(mock_config))
 
 
 class TestLocalPanelShape:

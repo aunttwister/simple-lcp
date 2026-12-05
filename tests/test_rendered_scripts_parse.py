@@ -23,6 +23,8 @@ import subprocess
 import pytest
 from unittest.mock import MagicMock
 
+from page_js import page_js, static_js
+
 REPO = os.path.join(os.path.dirname(__file__), "..")
 
 node = shutil.which("node")
@@ -77,7 +79,22 @@ PAGES = [
 
 
 def _script_blocks(html):
-    return re.findall(r"<script(?:[^>]*)>(.*?)</script>", html, re.S)
+    """Every unit of JavaScript the page executes.
+
+    Inline blocks plus the contents of each same-origin ``/static/js`` asset the
+    page links (CUR-381 moved the big per-page scripts into those files — 82 KB
+    of inline ``<script>`` could be neither cached nor revalidated). The
+    vendored third-party bundles are skipped: they are minified upstream
+    releases, not code we can fix here, and node-checking a 200 KB minified file
+    on every run buys nothing.
+    """
+    blocks = re.findall(r"<script(?:[^>]*)>(.*?)</script>", html, re.S)
+    for src in re.findall(r'<script[^>]*\bsrc="(/static/js/[^"?]+)', html):
+        try:
+            blocks.append(static_js(src))
+        except FileNotFoundError:
+            pytest.fail("page references a missing script: %s" % src)
+    return blocks
 
 
 @pytest.mark.parametrize("label,render", PAGES, ids=[p[0] for p in PAGES])
@@ -114,7 +131,7 @@ def test_discover_is_not_blocked_by_a_blank_api_base_for_a_subscription():
                                   "models": ["gemini-4-neon"]}}
     c.profiles = {}
     c.server = {"port": 8734}
-    html = _pages().render_providers_page(c, None, {})
+    html = page_js(_pages().render_providers_page(c, None, {}))
     assert "if(!base&&!_provIsSubscription())" in html, (
         "the api_base guard is unconditional again — a gemini subscription "
         "cannot discover its models from the form"

@@ -232,6 +232,9 @@ class LCPHandler(
     # a remote operator) against ~40 KB compressed. ``gzip`` is in the stdlib
     # and every browser sends it.
     _GZIP_MIN_BYTES = 1024
+    #: (path, mtime_ns, size, gzip) -> (body, headers). See _read_static_cached.
+    _STATIC_CACHE = {}
+    _STATIC_CACHE_MAX = 256
     _COMPRESSIBLE_TYPES = (
         "text/", "application/json", "application/javascript",
         "image/svg+xml", "application/xml",
@@ -273,6 +276,29 @@ class LCPHandler(
             "Content-Encoding": "gzip",
             "Vary": "Accept-Encoding",
         }
+
+    def _read_static_cached(self, file_path, content_type: str, st):
+        """Read a static asset once, gzipped once, and reuse both.
+
+        ``dashboard.css`` is 202 KB and every page load asks for it. Compressing
+        that on every request costs ~15 ms of CPU inside the request thread for
+        a body that cannot have changed — the file only changes when a new image
+        is built. The cache key is ``(path, mtime_ns, size)``, so a rebuild
+        invalidates itself, and it is bounded so an unbounded asset directory
+        cannot grow it forever.
+        """
+        key = (str(file_path), st.st_mtime_ns, st.st_size, self._accepts_gzip())
+        cache = self.__class__._STATIC_CACHE
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+
+        raw = file_path.read_bytes()
+        body, enc_headers = self._encode_body(raw, content_type)
+        if len(cache) > self._STATIC_CACHE_MAX:
+            cache.clear()          # a rebuild changes every key anyway
+        cache[key] = (body, enc_headers)
+        return body, enc_headers
 
     def _send_json(self, data: dict, status: int = 200, headers: dict | None = None):
         """Send a JSON response. Logs but does not crash on client disconnect."""
@@ -375,6 +401,12 @@ class LCPHandler(
         etag = '"' + _hashlib.md5(etag_seed, usedforsecurity=False).hexdigest() + '"'
         last_modified = self.date_time_string(int(st.st_mtime))
         versioned = "v=" in (self.path.split("?", 1)[1] if "?" in self.path else "")
+        # Fonts and vendored bundles are build-pinned: a font file's bytes never
+        # change, and a vendored library's version is in its name/query. Both
+        # were served ``no-cache``, so every page load revalidated the two
+        # woff2 faces before the browser could render text in them — a round
+        # trip on the critical path for bytes that cannot have changed.
+        build_pinned = versioned or relative.startswith("fonts/") or relative.startswith("vendor/")
 
         inm = (self.headers.get("If-None-Match") or "").strip()
         ims = (self.headers.get("If-Modified-Since") or "").strip()
@@ -384,15 +416,14 @@ class LCPHandler(
                 self.send_header("ETag", etag)
                 self.send_header("Last-Modified", last_modified)
                 self.send_header("Cache-Control",
-                                 "public, max-age=31536000, immutable" if versioned
+                                 "public, max-age=31536000, immutable" if build_pinned
                                  else "no-cache")
                 self.end_headers()
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
             return
 
-        data = file_path.read_bytes()
-        data, enc_headers = self._encode_body(data, content_type)
+        data, enc_headers = self._read_static_cached(file_path, content_type, st)
         try:
             self.send_response(200)
             self.send_header("Content-Type", content_type)
@@ -402,7 +433,7 @@ class LCPHandler(
             # A versioned URL points at exactly one build's bytes, so it may be
             # cached forever; an unversioned one must revalidate (304 above).
             self.send_header("Cache-Control",
-                             "public, max-age=31536000, immutable" if versioned
+                             "public, max-age=31536000, immutable" if build_pinned
                              else "no-cache")
             self.send_header("X-Content-Type-Options", "nosniff")
             for name, value in enc_headers.items():

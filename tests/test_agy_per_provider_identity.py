@@ -19,6 +19,8 @@ import pytest
 from src.api.tools import agy_identity, agy_cli
 from src.api.cost_plugins.gemini_sub import GeminiSubCostPlugin
 
+from page_js import page_js
+
 
 @pytest.fixture
 def tools_root(tmp_path, monkeypatch):
@@ -381,7 +383,7 @@ def test_the_form_never_persists_or_sends_a_url_for_a_subscription():
     c.providers = {"gemini-sub": {"type": "gemini", "api_base": ""}}
     c.profiles = {}
     c.server = {"port": 8734}
-    html = _pages().render_providers_page(c, None, {})
+    html = page_js(_pages().render_providers_page(c, None, {}))
     assert "api_base:_provIsSubscription()?'':" in html, (
         "the api_base is unconditional again — a leftover URL will be sent and "
         "the subscription will be probed over HTTP"
@@ -419,7 +421,7 @@ def test_a_second_subscription_gets_a_free_name_not_the_first_ones():
     c.providers = {"gemini": {"type": "gemini"}, "gemini2": {"type": "gemini"}}
     c.profiles = {}
     c.server = {"port": 8734}
-    html = _pages().render_providers_page(c, None, {})
+    html = page_js(_pages().render_providers_page(c, None, {}))
     assert "while(taken.indexOf(nm)!==-1)" in html, (
         "the preset naming no longer avoids an existing provider — a second "
         "subscription would overwrite the first"
@@ -438,7 +440,7 @@ def test_adding_a_second_subscription_closes_the_url_field_before_save():
     c.providers = {"gemini-sub": {"type": "gemini"}}
     c.profiles = {}
     c.server = {"port": 8734}
-    html = _pages().render_providers_page(c, None, {})
+    html = page_js(_pages().render_providers_page(c, None, {}))
     body = html.split("function refreshProviderIdentity")[1].split("function ")[0]
     assert body.index("_urlNew.value=''") < body.index("_editingProvider.length"), (
         "the URL field is closed only after the editing check again — adding a "
