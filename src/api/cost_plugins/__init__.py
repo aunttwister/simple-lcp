@@ -29,6 +29,7 @@ from . import llamacpp
 from . import commandcode
 from . import anthropic
 from . import gemini_api
+from . import gemini_sub
 
 __all__ = [
     "CostPlugin",

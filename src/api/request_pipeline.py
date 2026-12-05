@@ -19,7 +19,11 @@ from typing import Any, Callable, TypeVar
 from .capabilities import prepare_body
 from .circuit_breaker import get_circuit_breaker
 from .cost_plugins import get_registry
-from .cost_plugins.base import select_rates
+from .cost_plugins.base import (
+    select_rates,
+    is_embedded_quota_error,
+    embedded_quota_reason,
+)
 from .runtime import resolve_service
 from . import inflight as in_flight
 from .exceptions import (
@@ -1048,6 +1052,26 @@ class _RelayStream:
             close()
 
 
+def _prepend_chunk(reader: Any, head: Any) -> Any:
+    """Re-emit a peeked first chunk as the head of a stream reader, so a
+    quota-inspected (but clean) stream is delivered unchanged after the peek.
+
+    Preserves the ``_RelayStream`` close/upstream_reader contract so the
+    handler's cancel-on-disconnect path still reaches the raw upstream socket.
+    """
+    if head is None:
+        return reader
+    inner = iter(reader)
+    upstream = getattr(reader, "upstream_reader", None)
+
+    def _gen():
+        yield head
+        yield from inner
+
+    wrapped = _RelayStream(_gen(), upstream) if upstream is not None else _gen()
+    return wrapped
+
+
 def close_upstream_stream(reader: Any) -> None:
     """Close a streaming relay and the RAW upstream reader behind it. Never raises.
 
@@ -1774,6 +1798,32 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                 retry_cfg,
             )
             hop_ms = int((time.time() - t0) * 1000)
+            # A provider may answer an exhausted quota as HTTP 200 with the
+            # warning INSIDE the body content (Antigravity/gemini-sub: "Individual
+            # quota reached..."). forward_request only classifies NON-2xx into
+            # typed errors, so a quota-in-200 would otherwise be recorded
+            # success=1 / chain_success and the chain would never fail over.
+            # Detection consults the provider's plugin (extensible markers via
+            # embedded_quota_markers), so each plugin declares its own wording.
+            streaming_flag = bool(body.get("stream", False))
+            if not streaming_flag and is_embedded_quota_error(plugin, resp):
+                raise ProviderCreditsError(embedded_quota_reason(plugin, resp))
+            if streaming_flag:
+                # Streaming: the reader is consumed by the handler, so try_chain
+                # never sees its bytes. Peek the FIRST chunk here; if it embeds
+                # a quota warning, raise so the same except block fails over
+                # before the handler writes anything to the client. Otherwise
+                # re-emit the peeked chunk as the head of the stream.
+                if not isinstance(resp, dict):  # an actual iterable reader
+                    try:
+                        first_chunk = next(resp)
+                    except StopIteration:
+                        first_chunk = None
+                    except Exception:  # noqa: BLE001 — peek must never kill a stream
+                        first_chunk = None
+                    if first_chunk and is_embedded_quota_error(plugin, first_chunk):
+                        raise ProviderCreditsError(embedded_quota_reason(plugin, first_chunk))
+                    resp = _prepend_chunk(resp, first_chunk)
             cb.record_success(provider_name, base_url, profile_name)
             logger.info(
                 "chain_success",

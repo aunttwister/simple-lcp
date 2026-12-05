@@ -306,6 +306,104 @@ class CostPlugin(ABC):
     def on_shutdown(self) -> None:
         """Called during graceful shutdown (not guaranteed)."""
 
+    # ── Response classification (optional) ────────────────────────────────
+    #
+    # A provider may answer an exhausted quota as HTTP 200 with the warning text
+    # INSIDE the response body (Antigravity / gemini-sub: "Individual quota
+    # reached..."). LCP's error classification only runs on non-2xx, so a
+    # quota-in-200 would otherwise be recorded success=1 / chain_success and the
+    # chain would never fail over. Plugins that know their provider's "quota
+    # exhausted" wording override ``embedded_quota_markers()``; the shared base
+    # helper ``is_embedded_quota_error()`` (used by request_pipeline/handler)
+    # consults the provider's plugin first, then the shared generic markers.
+
+    def embedded_quota_markers(self) -> tuple[str, ...]:
+        """Provider-specific substrings that, when found in a 200 response
+        body, mean the provider's quota is exhausted.
+
+        The base returns the shared generic markers; a provider with its own
+        wording (e.g. gemini's "Individual quota reached / upgrade your
+        subscription") overrides this. Empty tuple disables quota-in-200
+        detection entirely for that provider.
+        """
+        return _SHARED_QUOTA_MARKERS
+
+
+# Shared quota-exhaustion markers, used by ``is_embedded_quota_error`` and by
+# the request pipeline for providers without a dedicated plugin. Kept
+# deliberately distinct from the credits markers (a drained *balance*) because
+# they name a per-workspace QUOTA, not a funding shortfall.
+_SHARED_QUOTA_MARKERS: tuple[str, ...] = (
+    "individual quota reached",
+    "quota reached",
+    "quota exceeded",
+    "out of quota",
+    "upgrade your subscription",
+    "insufficient quota",
+    "subscription quota",
+    "daily quota",
+    "monthly quota",
+    "quota limit",
+)
+
+
+def is_embedded_quota_error(plugin: "CostPlugin | None", resp) -> bool:
+    """Return True when a *successful-status* provider response carries a quota
+    exhaustion message as CONTENT, so the chain can fail over even though the
+    HTTP status is 200.
+
+    Consults the provider's plugin markers (via ``embedded_quota_markers``),
+    then the shared markers. Handles both shapes:
+      - an OpenAI-style body dict ({"choices":[{"message":{"content": ...}}]})
+      - raw bytes / text embedding the marker directly (streamed SSE frames)
+
+    ``plugin`` may be None — the caller then uses the shared markers only.
+    """
+    markers = _SHARED_QUOTA_MARKERS
+    if plugin is not None:
+        try:
+            markers = plugin.embedded_quota_markers()
+        except Exception:  # noqa: BLE001 — never let a plugin break detection
+            markers = _SHARED_QUOTA_MARKERS
+    if not markers:
+        return False
+    if resp is None:
+        return False
+    to_search: list[str] = []
+    if isinstance(resp, dict):
+        for choice in resp.get("choices") or []:
+            if isinstance(choice, dict):
+                for src in (choice.get("message"), choice.get("delta"), choice):
+                    if isinstance(src, dict):
+                        content = src.get("content")
+                        if isinstance(content, str):
+                            to_search.append(content)
+        blob = " ".join(to_search).lower()
+    else:
+        try:
+            if isinstance(resp, bytes):
+                blob = resp.decode("utf-8", errors="replace").lower()
+            else:
+                blob = str(resp or "").lower()
+        except Exception:  # noqa: BLE001
+            blob = ""
+    return any(marker in blob for marker in markers)
+
+
+def embedded_quota_reason(plugin: "CostPlugin | None", resp) -> str:
+    """Human-readable reason extracted from a quota-in-200 response."""
+    if isinstance(resp, dict):
+        for choice in resp.get("choices") or []:
+            if isinstance(choice, dict):
+                msg = choice.get("message") or {}
+                content = msg.get("content")
+                if isinstance(content, str) and content.strip():
+                    return (
+                        "Provider returned embedded quota error: "
+                        f"{content.strip()[:200]}"
+                    )
+    return "Provider returned an embedded quota error in a 200 response"
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Registry

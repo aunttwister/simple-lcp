@@ -72,6 +72,26 @@ class GeminiSubCostPlugin(CostPlugin):
     def provider_name(self) -> str:
         return "gemini"
 
+    def embedded_quota_markers(self) -> tuple[str, ...]:
+        # Antigravity exposes quota exhaustion as a 200 body whose content
+        # carries one of these ("Individual quota reached. Please upgrade your
+        # subscription..."), NOT as an HTTP 429/402. The base's shared markers
+        # already cover the common wordings; this override documents the
+        # Antigravity-specific set in the plugin that understands the provider,
+        # so a wording change only touches this file.
+        return (
+            "individual quota reached",
+            "upgrade your subscription",
+            "quota reached",
+            "quota exceeded",
+            "out of quota",
+            "insufficient quota",
+            "subscription quota",
+            "daily quota",
+            "monthly quota",
+            "quota limit",
+        )
+
     @property
     def preset(self) -> Optional[dict]:
         return {
