@@ -61,7 +61,34 @@ The navigation is six entity-first pages grouped under **Observe** and **Configu
 | **Providers** (`/providers`) | upstream endpoints & credentials, live health & failovers, and model capability flags |
 | **Settings** (`/settings`) | global Smart Routing classifier, gateway runtime settings, and conversation titling |
 
+## Screenshots
+
+All screens below show a synthetic demo estate (providers `atlas` / `mercury` / `local-engine`, profiles
+`chat` / `batch` / `research`) — no real accounts, hosts or conversations.
+
+**Overview** — usage value, requests, cache hit ratio, tokens, per-profile budgets, 14-day trends:
+
+![Overview — usage, budgets and trends](docs/screenshots/overview.png)
+
+**Traffic** — live in-flight streams, captured conversations with per-turn provenance, request logs,
+routing decisions and signed evidence export:
+
+![Traffic — live and conversations](docs/screenshots/traffic.png)
+
+**Spend & Alerts** — per-provider balances and cache-savings, budget bars, alert thresholds:
+
+![Spend & Alerts — balances and budgets](docs/screenshots/spend.png)
+
+**Profiles** — each profile is one endpoint with its own chain, routing mode, tool policy and budget:
+
+![Profiles — one endpoint per agent](docs/screenshots/profiles.png)
+
+**Providers** — upstream endpoints, live circuit-breaker health, model capabilities:
+
+![Providers — endpoints and health](docs/screenshots/providers.png)
+
 Legacy URLs (`/activity`, `/conversations`, `/in-progress`, `/logs`, `/usage`, `/alerts`, `/models`, `/routing-definitions`, `/work/*`) are kept as 302 redirects so old bookmarks land somewhere true. A compact JSON summary is also available at `GET /api/status/bar` for desktop status bars (e.g. Quickshell / Waybar).
+
 
 ## How a request is handled
 
