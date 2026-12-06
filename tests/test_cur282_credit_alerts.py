@@ -1,166 +1,202 @@
-"""CUR-282 — credit/balance alerts for every provider, raised by LCP itself.
+"""CUR-282 — credit/allowance alerts for every provider, raised by LCP itself.
 
 The defect these pin: LCP displayed credits but never alerted on them. The
 external watcher that used to cover this was deleted 2026-11-27, so commandcode
 sat at 0.067 credits / 99.9% monthly and nothing anywhere made a sound.
 
-Two halves are tested separately:
+The design these pin is bigger than "an alert fires": there must be ONE place a
+floor is set. ``alert_thresholds`` already backed the Alerts page's Thresholds
+panel, so these tests assert the evaluator reads THAT store — not a second one —
+and honours both directions (``balance`` runs out downwards, ``monthly`` fills up
+forwards). A parallel threshold store is the regression here, not an acceptable
+implementation detail.
 
-* ``credit_alerts.evaluate`` — pure decision logic over the REAL payload shapes
-  read from prod ``cost_plugin_cache`` on 2026-12-06.
-* ``CacheRefresher._scrape`` — the wiring, on the success path only, including
-  that a scraping run survives a broken alert manager.
+Two halves are tested:
+
+* ``credit_alerts.evaluate_provider`` / ``evaluate_pass`` — decision logic over
+  the REAL payload shapes read from prod ``cost_plugin_cache`` on 2026-12-06.
+* ``CacheRefresher._evaluate_credit_alerts`` — the wiring, once per pass,
+  including that scraping survives a broken alert manager.
 """
 
 import pytest
 
-from src.api.credit_alerts import dedup_key, evaluate, thresholds
+from src.api import alert_thresholds as at
+from src.api.credit_alerts import dedup_key, evaluate_pass, evaluate_provider
 from src.api.cost_cache import CacheRefresher
 
-# Real prod payloads, trimmed to the fields that matter.
-DEEPSEEK_HEALTHY = {"balance": 5.11, "currency": "USD", "total_granted": 0.0,
-                    "topped_up": 5.11}
-COMMANDCODE_EXHAUSTED = {"monthly_credits_remaining": 0.0669346186, "weekly_pct": 0.0,
-                         "five_hour_pct": 0.0}
-COMMANDCODE2_HEALTHY = {"monthly_credits_remaining": 34.942411526, "weekly_pct": 100.0,
-                        "weekly_used": 35.057}
-OPENCODE_NO_LIMIT = {"source": "console-usage", "total_cost_usd": 0.0,
-                     "limit_available": False,
-                     "note": "no plan limit on a prepaid pay-as-you-go org"}
-GEMINI_FLAT = {"billing": "flat", "metered": False,
-               "summary": {"monthly": {"tokens": 37854912, "cost": 0.0, "requests": 876}}}
+# Real prod payloads, trimmed to the fields that matter, with a fresh fetched_at
+# so staleness does not mask the logic under test.
+FRESH = "2026-12-06T20:38:00+00:00"
+
+DEEPSEEK_HEALTHY = {"balance": 5.11, "currency": "USD", "fetched_at": FRESH}
+DEEPSEEK_LOW = {"balance": 1.00, "currency": "USD", "fetched_at": FRESH}
+DEEPSEEK_EMPTY = {"balance": 0.0, "currency": "USD", "fetched_at": FRESH}
+
+# commandcode's REAL shape: the monthly window is reported as % USED, not credits left.
+COMMANDCODE_EXHAUSTED = {"monthly_pct": 99.9, "weekly_pct": 0.0, "five_hour_pct": 0.0,
+                         "monthly_credits_remaining": 0.0669, "fetched_at": FRESH}
+COMMANDCODE2_HEALTHY = {"monthly_pct": 12.0, "weekly_pct": 100.0,
+                        "monthly_credits_remaining": 34.94, "fetched_at": FRESH}
+OPENCODE_NO_LIMIT = {"limit_available": False, "total_cost_usd": 0.0, "fetched_at": FRESH}
+GEMINI_FLAT = {"billing": "flat", "metered": False, "fetched_at": FRESH}
 
 
-class TestBalanceProviders:
-    def test_healthy_balance_is_silent(self):
-        assert evaluate("deepseek", "balance", DEEPSEEK_HEALTHY) == []
-
-    def test_low_balance_warns(self):
-        out = evaluate("deepseek", "balance", {"balance": 0.5, "currency": "USD"})
-        assert len(out) == 1
-        assert out[0]["severity"] == "warning"
-        assert "low balance" in out[0]["title"]
-
-    def test_zero_balance_is_critical(self):
-        out = evaluate("deepseek", "balance", {"balance": 0.0, "currency": "USD"})
-        assert len(out) == 1
-        assert out[0]["severity"] == "critical"
-        assert "exhausted" in out[0]["title"]
-
-    def test_negative_balance_is_critical(self):
-        out = evaluate("x", "balance", {"balance": -3.2})
-        assert out[0]["severity"] == "critical"
-
-    def test_floor_is_respected_at_the_boundary(self):
-        assert evaluate("x", "balance", {"balance": 2.0}, balance_floor_usd=2.0) == []
-        assert evaluate("x", "balance", {"balance": 1.99}, balance_floor_usd=2.0)
-
-    def test_currency_is_carried_into_the_message(self):
-        out = evaluate("x", "balance", {"balance": 0.1, "currency": "EUR"})
-        assert "EUR" in out[0]["message"]
+def _merged(**overrides):
+    """``alert_thresholds.effective()`` shape with targeted overrides."""
+    base = {"deepseek": {"balance": {"direction": "below", "warn": 2.0,
+                                     "critical": 0.5, "enabled": True}},
+            "commandcode": {"monthly": {"direction": "above", "warn": 80.0,
+                                        "critical": 90.0, "enabled": True}}}
+    for prov, windows in overrides.items():
+        base.setdefault(prov, {}).update(windows)
+    return base
 
 
-class TestCreditProviders:
-    def test_the_real_exhausted_commandcode_alert_fires(self):
-        """The exact live condition that motivated the issue."""
-        out = evaluate("commandcode", "subscription", COMMANDCODE_EXHAUSTED)
-        assert len(out) == 1
-        assert out[0]["severity"] == "critical"
-        assert "credits exhausted" in out[0]["title"]
+class TestBalanceRunsOutDownwards:
+    def test_healthy_is_silent_but_healthy(self):
+        d, healthy = evaluate_provider("deepseek", _merged(), {"deepseek": DEEPSEEK_HEALTHY}, {})
+        assert d == []
+        assert healthy == ["balance"], "a readable in-floor window must be resolvable"
 
-    def test_healthy_credits_are_silent(self):
-        assert evaluate("commandcode2", "subscription", COMMANDCODE2_HEALTHY) == []
+    def test_below_warn_warns(self):
+        d, _ = evaluate_provider("deepseek", _merged(), {"deepseek": DEEPSEEK_LOW}, {})
+        assert len(d) == 1 and d[0]["severity"] == "warning"
 
-    def test_low_credits_warn(self):
-        out = evaluate("x", "subscription", {"monthly_credits_remaining": 0.5})
-        assert out[0]["severity"] == "warning"
-        assert "low credits" in out[0]["title"]
+    def test_at_or_below_critical_is_critical(self):
+        d, _ = evaluate_provider("deepseek", _merged(), {"deepseek": DEEPSEEK_EMPTY}, {})
+        assert len(d) == 1 and d[0]["severity"] == "critical"
 
-    def test_critical_boundary(self):
-        # 0.1 is the documented critical line: at or below it, out.
-        assert evaluate("x", "subscription", {"monthly_credits_remaining": 0.1})[0]["severity"] == "critical"
-        assert evaluate("x", "subscription", {"monthly_credits_remaining": 0.11})[0]["severity"] == "warning"
+    def test_boundary_is_inclusive_on_critical(self):
+        d, _ = evaluate_provider("deepseek", _merged(),
+                                 {"deepseek": {"balance": 0.5, "fetched_at": FRESH}}, {})
+        assert d[0]["severity"] == "critical"
+
+    def test_warn_boundary_is_just_below(self):
+        d, _ = evaluate_provider("deepseek", _merged(),
+                                 {"deepseek": {"balance": 2.0, "fetched_at": FRESH}}, {})
+        assert d == [], "exactly at the warn floor is not yet a warning"
 
 
-class TestProvidersWithoutAnAllowanceStaySilent:
-    """Silence must be structural, not a provider allowlist that rots."""
+class TestAllowanceFillsUpForwards:
+    """The case a below-only implementation would have missed entirely."""
 
-    @pytest.mark.parametrize("provider,payload", [
-        ("opencode", OPENCODE_NO_LIMIT),
-        ("gemini", GEMINI_FLAT),
-        ("gemini-sub", GEMINI_FLAT),
-        ("anything", {"some": "other shape"}),
-        ("anything", {}),
-    ])
-    def test_no_alert(self, provider, payload):
-        assert evaluate(provider, "subscription", payload) == []
-        assert evaluate(provider, "balance", payload) == []
+    def test_the_real_exhausted_commandcode_alerts(self):
+        d, _ = evaluate_provider("commandcode", _merged(), {},
+                                 {"commandcode": COMMANDCODE_EXHAUSTED})
+        assert len(d) == 1
+        assert d[0]["severity"] == "critical"
+        assert d[0]["window"] == "monthly"
+        assert d[0]["dedup_key"] == "credit:commandcode:monthly"
+
+    def test_healthy_allowance_is_silent(self):
+        merg = _merged(commandcode2={"monthly": {"direction": "above", "warn": 80.0,
+                                                "critical": 90.0, "enabled": True}})
+        d, healthy = evaluate_provider("commandcode2", merg, {},
+                                       {"commandcode2": COMMANDCODE2_HEALTHY})
+        assert d == []
+        assert "monthly" in healthy
+
+    def test_a_window_with_no_floor_configured_is_not_judged(self):
+        """No floor set in the panel means no opinion — not "healthy"."""
+        d, healthy = evaluate_provider("commandcode2", _merged(), {},
+                                       {"commandcode2": COMMANDCODE2_HEALTHY})
+        assert d == [] and healthy == []
+
+    def test_warn_band(self):
+        d, _ = evaluate_provider("commandcode", _merged(), {},
+                                 {"commandcode": {"monthly_pct": 85.0, "fetched_at": FRESH}})
+        assert d[0]["severity"] == "warning"
+
+    def test_above_direction_is_reported_in_the_message(self):
+        d, _ = evaluate_provider("commandcode", _merged(), {},
+                                 {"commandcode": COMMANDCODE_EXHAUSTED})
+        assert "at or above" in d[0]["message"]
+
+
+class TestNoAllowanceStaysSilent:
+    @pytest.mark.parametrize("payload", [OPENCODE_NO_LIMIT, GEMINI_FLAT, {}])
+    def test_nothing_to_read_means_no_alert_and_no_resolve(self, payload):
+        d, healthy = evaluate_provider("gemini", _merged(), {}, {"gemini": payload})
+        assert d == []
+        assert healthy == [], "an absent figure is not evidence — do not resolve on it"
+
+
+class TestStalenessIsNotEvidence:
+    def test_stale_payload_neither_alerts_nor_resolves(self):
+        stale = {"balance": 0.0, "fetched_at": "2026-11-01T00:00:00+00:00"}
+        d, healthy = evaluate_provider("deepseek", _merged(), {"deepseek": stale}, {})
+        assert d == [], "a six-day-old zero must not raise a fresh alarm"
+        assert healthy == [], "and must not clear a real one either"
+
+    def test_missing_fetched_at_counts_as_stale(self):
+        d, healthy = evaluate_provider("deepseek", _merged(),
+                                       {"deepseek": {"balance": 0.0}}, {})
+        assert d == [] and healthy == []
+
+
+class TestOneStoreOnly:
+    """The regression guard: the panel's store must drive the alert."""
+
+    def test_operator_floor_from_settings_changes_the_verdict(self):
+        class S:
+            def get(self, key, default=None):
+                if key == at.SETTINGS_KEY:
+                    return '{"deepseek": {"balance": {"warn": 10.0, "critical": 5.0}}}'
+                return default
+
+        merged = at.effective(S())
+        d, _ = evaluate_provider("deepseek", merged,
+                                 {"deepseek": {"balance": 5.11, "fetched_at": FRESH}}, {})
+        assert d and d[0]["severity"] == "warning", (
+            "a floor set in the Thresholds panel must be the floor the alert applies"
+        )
+
+    def test_no_second_threshold_store_exists(self):
+        """If a parallel store creeps back in, this fails."""
+        import inspect
+        import src.api.credit_alerts as ca
+
+        src = inspect.getsource(ca)
+        assert "credit_alert_thresholds" not in src, "second threshold key is back"
+        assert "DEFAULT_BALANCE_FLOOR" not in src, "floors belong to alert_thresholds"
+
+    def test_disabled_floor_is_skipped(self):
+        merg = _merged(deepseek={"balance": {"direction": "below", "warn": 2.0,
+                                             "critical": 0.5, "enabled": False}})
+        d, healthy = evaluate_provider("deepseek", merg, {"deepseek": DEEPSEEK_EMPTY}, {})
+        assert d == [] and healthy == []
 
 
 class TestMalformedInputNeverRaises:
-    @pytest.mark.parametrize("payload", [None, [], "text", 42, object()])
-    def test_non_dict(self, payload):
-        assert evaluate("x", "balance", payload) == []
+    @pytest.mark.parametrize("payload", [None, [], "text", 42])
+    def test_non_dict_payloads(self, payload):
+        d, _ = evaluate_provider("x", _merged(), {"x": payload}, {"x": payload})
+        assert d == []
 
-    @pytest.mark.parametrize("payload", [
-        {"balance": "5.11"},           # string, not a number
-        {"balance": None},
-        {"balance": True},             # bool must never read as 1
-        {"monthly_credits_remaining": "low"},
-        {"monthly_credits_remaining": False},
-    ])
-    def test_non_numeric_values(self, payload):
-        assert evaluate("x", "balance", payload) == []
-        assert evaluate("x", "subscription", payload) == []
+    @pytest.mark.parametrize("value", ["5.11", None, True, False])
+    def test_non_numeric_figures(self, value):
+        d, _ = evaluate_provider("deepseek", _merged(),
+                                 {"deepseek": {"balance": value, "fetched_at": FRESH}}, {})
+        assert d == [], f"{value!r} must not be read as a number"
 
 
-class TestThresholds:
-    def test_defaults(self):
-        assert thresholds() == {"balance_floor_usd": 2.0, "credits_floor": 1.0,
-                                "credits_critical": 0.1}
-
-    def test_settings_json_overrides(self):
+class TestEvaluatePassCoversEveryProvider:
+    def test_multiple_providers_in_one_pass(self):
         class S:
-            def get(self, key):
-                return '{"balance_floor_usd": 10, "credits_floor": 5, "credits_critical": 2}'
-        assert thresholds(S())["balance_floor_usd"] == 10.0
-        assert thresholds(S())["credits_critical"] == 2.0
+            def get(self, key, default=None):
+                return default
 
-    def test_broken_json_falls_back_to_defaults(self):
-        class S:
-            def get(self, key):
-                return "not json"
-        assert thresholds(S())["balance_floor_usd"] == 2.0
+        balances = {"deepseek": DEEPSEEK_EMPTY}
+        subs = {"commandcode": COMMANDCODE_EXHAUSTED, "gemini": GEMINI_FLAT}
+        d, healthy = evaluate_pass(S(), balances, subs)
+        fired = {x["dedup_key"] for x in d}
+        assert "credit:deepseek:balance" in fired
+        assert "credit:commandcode:monthly" in fired
+        assert not any(k.startswith("credit:gemini") for k in fired)
 
-    def test_raising_settings_reader_falls_back(self):
-        class S:
-            def get(self, key):
-                raise RuntimeError("db gone")
-        assert thresholds(S())["credits_floor"] == 1.0
-
-    def test_negative_override_is_rejected(self):
-        class S:
-            def get(self, key):
-                return '{"balance_floor_usd": -5}'
-        assert thresholds(S())["balance_floor_usd"] == 2.0
-
-    def test_settings_override_changes_the_verdict(self):
-        class S:
-            def get(self, key):
-                return '{"balance_floor_usd": 10}'
-        assert evaluate("x", "balance", {"balance": 5.0}) == []
-        assert evaluate("x", "balance", {"balance": 5.0},
-                        **thresholds(S()))[0]["severity"] == "warning"
-
-
-class TestDedupKey:
-    def test_stable_and_per_provider(self):
+    def test_dedup_key_shape(self):
         assert dedup_key("deepseek", "balance") == "credit:deepseek:balance"
-        assert dedup_key("deepseek", "balance") != dedup_key("commandcode", "subscription")
-
-    def test_attached_to_every_decision(self):
-        out = evaluate("deepseek", "balance", {"balance": 0.0})
-        assert out[0]["dedup_key"] == "credit:deepseek:balance"
 
 
 # ── wiring: the refresher, not just the pure function ──────────────────────
@@ -186,17 +222,6 @@ class _FakeSettings:
         return default
 
 
-class _FakePlugin:
-    def __init__(self, payload):
-        self._payload = payload
-
-    def fetch_balance(self):
-        return self._payload
-
-    def fetch_subscription(self):
-        return self._payload
-
-
 class _FakeManager:
     def __init__(self, boom=False):
         self.fired = []
@@ -214,54 +239,79 @@ class _FakeManager:
         return True
 
 
+class _FakeRegistry:
+    providers = ["deepseek", "commandcode", "gemini"]
+
+    def for_provider(self, name):
+        return object()
+
+
+class _NoPluginRegistry:
+    """A registry whose providers exist but expose no plugin."""
+    providers = ["deepseek"]
+
+    def for_provider(self, name):
+        return None
+
+
 @pytest.fixture
 def refresher():
     return CacheRefresher(_FakeCache(), _FakeSettings())
 
 
 class TestRefresherWiring:
-    def test_success_path_fires(self, refresher, monkeypatch):
+    def test_pass_evaluates_and_fires(self, refresher, monkeypatch):
+        """The pass hook raises for a provider over its floor."""
         mgr = _FakeManager()
         monkeypatch.setattr("src.api.alert_manager.get_alert_manager",
                             lambda engine=None: mgr)
-        refresher._scrape(("deepseek", "balance"), "deepseek", "balance",
-                          _FakePlugin({"balance": 0.0, "currency": "USD"}))
-        assert len(mgr.fired) == 1
-        assert mgr.fired[0]["rule"] == "credit_low"
+        monkeypatch.setattr("src.api.cost_cache.cached_plugin_payloads",
+                            lambda cache, kind, registry: (
+                                {"deepseek": {"balance": 0.0, "fetched_at": FRESH}}
+                                if kind == "balance" else {}))
+        refresher._evaluate_credit_alerts(_FakeRegistry())
+        assert [f["rule"] for f in mgr.fired] == ["credit_low"]
         assert mgr.fired[0]["dedup_key"] == "credit:deepseek:balance"
-        assert mgr.fired[0]["severity"] == "critical"
 
-    def test_healthy_payload_resolves_the_open_alert(self, refresher, monkeypatch):
+    def test_healthy_window_resolves(self, refresher, monkeypatch):
         mgr = _FakeManager()
         monkeypatch.setattr("src.api.alert_manager.get_alert_manager",
                             lambda engine=None: mgr)
-        refresher._scrape(("deepseek", "balance"), "deepseek", "balance",
-                          _FakePlugin(DEEPSEEK_HEALTHY))
+        monkeypatch.setattr("src.api.cost_cache.cached_plugin_payloads",
+                            lambda cache, kind, registry: (
+                                {"deepseek": DEEPSEEK_HEALTHY} if kind == "balance" else {}))
+        refresher._evaluate_credit_alerts(_FakeRegistry())
         assert mgr.fired == []
         assert mgr.resolved == ["credit:deepseek:balance"]
 
-    def test_the_payload_is_still_cached_when_alerting_fails(self, refresher, monkeypatch):
-        """A webhook bug must not cost us the numbers."""
+    def test_a_raising_manager_does_not_break_scraping(self, refresher, monkeypatch):
         mgr = _FakeManager(boom=True)
         monkeypatch.setattr("src.api.alert_manager.get_alert_manager",
                             lambda engine=None: mgr)
-        refresher._scrape(("deepseek", "balance"), "deepseek", "balance",
-                          _FakePlugin({"balance": 0.0}))
-        assert [(p, k) for p, k, _ in refresher._cache.set_calls] == [("deepseek", "balance")]
+        monkeypatch.setattr("src.api.cost_cache.cached_plugin_payloads",
+                            lambda cache, kind, registry: (
+                                {"deepseek": {"balance": 0.0, "fetched_at": FRESH}}
+                                if kind == "balance" else {}))
+        refresher._evaluate_credit_alerts(_FakeRegistry())  # must not raise
 
-    def test_a_scrape_error_raises_no_credit_alert(self, refresher, monkeypatch):
-        """A failed scrape is not evidence about the account."""
-        mgr = _FakeManager()
-        monkeypatch.setattr("src.api.alert_manager.get_alert_manager",
-                            lambda engine=None: mgr)
-        refresher._scrape(("deepseek", "balance"), "deepseek", "balance",
-                          _FakePlugin({"_error": "auth_failed", "detail": "401"}))
-        assert mgr.fired == []
+    def test_a_broken_evaluator_does_not_break_scraping(self, refresher, monkeypatch):
+        def boom(*a, **k):
+            raise RuntimeError("evaluator exploded")
+        monkeypatch.setattr("src.api.credit_alerts.evaluate_pass", boom)
+        refresher._evaluate_credit_alerts(_FakeRegistry())  # must not raise
 
-    def test_none_payload_raises_no_credit_alert(self, refresher, monkeypatch):
-        mgr = _FakeManager()
-        monkeypatch.setattr("src.api.alert_manager.get_alert_manager",
-                            lambda engine=None: mgr)
-        refresher._scrape(("opencode", "balance"), "opencode", "balance",
-                          _FakePlugin(None))
-        assert mgr.fired == []
+    def test_the_pass_actually_calls_the_evaluator(self, refresher, monkeypatch):
+        """Pin the CALL SITE, not just the function.
+
+        Without this, deleting the hook from ``_pass`` leaves every other test
+        green while the alert stops being raised in production — which is exactly
+        the kind of silent unwiring this issue exists to prevent.
+        """
+        called = []
+        monkeypatch.setattr(refresher, "_evaluate_credit_alerts",
+                            lambda registry: called.append(registry))
+        # No plugins: the scrape loop is effectively a no-op, so this test can only
+        # pass if the hook is reached on its own — not as a side effect of scraping.
+        monkeypatch.setattr(refresher, "_registry_getter", lambda: _NoPluginRegistry())
+        refresher._pass()
+        assert called, "the refresher pass must evaluate credit alerts after scraping"

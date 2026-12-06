@@ -719,6 +719,43 @@ class CacheRefresher:
                 except Exception:  # noqa: BLE001 — isolate per provider
                     logger.exception("cost_cache_scrape_crashed", provider=prov, kind=kind)
                     self._record_failure(key, "api_error", "internal error", transient=True)
+        self._evaluate_credit_alerts(registry)
+
+    def _evaluate_credit_alerts(self, registry) -> None:
+        """Raise or clear credit/allowance alerts for EVERY provider, once per pass.
+
+        Runs here rather than per-payload so all providers are judged against one
+        snapshot of the cache and one clock — which is also exactly what the
+        Alerts page's Thresholds panel renders, so the two cannot disagree.
+
+        Floors, directions and the staleness rule all come from
+        ``alert_thresholds``; this only acts on them. An alerting fault must
+        never break scraping, so every failure is logged and swallowed.
+        """
+        try:
+            from .credit_alerts import RULE, evaluate_pass
+            from .alert_manager import get_alert_manager
+            balances = cached_plugin_payloads(self._cache, "balance", registry)
+            subs = cached_plugin_payloads(self._cache, "subscription", registry)
+            decisions, healthy = evaluate_pass(self._settings, balances, subs)
+            manager = get_alert_manager(getattr(self._cache, "_engine", None))
+            firing = {d["dedup_key"] for d in decisions}
+            for d in decisions:
+                manager.fire(
+                    rule=RULE,
+                    severity=d["severity"],
+                    title=d["title"],
+                    message=d["message"],
+                    dedup_key=d["dedup_key"],
+                    metadata=d["metadata"],
+                )
+            for key in healthy:
+                if key not in firing:
+                    # Readable and inside its floor: retire any alert still open,
+                    # otherwise a topped-up provider stays red forever.
+                    manager.resolve(key)
+        except Exception:  # noqa: BLE001 — alerting must not break scraping
+            logger.exception("credit_alert_evaluation_failed")
 
     def _scrape(self, key, prov: str, kind: str, plugin) -> None:
         method = getattr(plugin, KIND_METHODS[kind])
@@ -757,37 +794,8 @@ class CacheRefresher:
             self._next_attempt.pop(key, None)
             self._last_error.pop(key, None)
         logger.info("cost_cache_refreshed", provider=prov, kind=kind)
-        self._evaluate_credit_alerts(prov, kind, payload)
 
-    def _evaluate_credit_alerts(self, prov: str, kind: str, payload: dict) -> None:
-        """Raise or clear a provider's credit alert from a JUST-FETCHED payload.
 
-        Only the success path calls this: stale or failed scrapes are not
-        evidence about the account. An alerting fault must never break
-        scraping, so every failure here is logged and swallowed — the scraper's
-        job is to fetch numbers, and a bug in this function must not stop it.
-        """
-        try:
-            from .credit_alerts import RULE, dedup_key, evaluate, thresholds
-            from .alert_manager import get_alert_manager
-            manager = get_alert_manager(getattr(self._cache, "_engine", None))
-            decisions = evaluate(prov, kind, payload, **thresholds(self._settings))
-            for d in decisions:
-                manager.fire(
-                    rule=RULE,
-                    severity=d["severity"],
-                    title=d["title"],
-                    message=d["message"],
-                    dedup_key=d["dedup_key"],
-                    metadata=d["metadata"],
-                )
-            if not decisions:
-                # Healthy again (or never at risk): retire any alert still open
-                # for this key, otherwise a topped-up provider stays red forever.
-                manager.resolve(dedup_key(prov, kind))
-        except Exception:  # noqa: BLE001 — alerting must not break scraping
-            logger.exception("credit_alert_evaluation_failed",
-                             provider=prov, kind=kind)
 
     def _record_failure(self, key, error_kind: str, detail: str, transient: bool) -> None:
         prov, kind = key
