@@ -33,12 +33,26 @@ import os
 import queue
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Optional
 
 logger = logging.getLogger(__name__)
+
+#: Where the ACP child gets its scratch cwd. Inside the container it lives on the
+#: data volume; a native install (no ``/app``) can point it anywhere writable.
+WORKSPACE_ENV = "LCP_AGY_WORKSPACE"
+
+
+def default_workspace() -> str:
+    """Scratch cwd for the agy child: ``$LCP_AGY_WORKSPACE`` or ``<$LCP_DATA_DIR>/agy-workspace``."""
+    explicit = os.environ.get(WORKSPACE_ENV)
+    if explicit:
+        return explicit
+    data_dir = os.environ.get("LCP_DATA_DIR") or "/app/data"
+    return os.path.join(data_dir, "agy-workspace")
 
 PROTOCOL_VERSION = 1
 
@@ -221,12 +235,12 @@ class TurnResult:
 class AgyAcpClient:
     """One child ``agy acp`` process, spoken to over newline-delimited JSON-RPC."""
 
-    def __init__(self, binary: str, cwd: str = "/app/data/agy-workspace",
+    def __init__(self, binary: str, cwd: Optional[str] = None,
                  request_timeout: float = 300.0,
                  on_text: Optional[Callable[[str], None]] = None,
                  env: Optional[dict] = None):
         self.binary = binary
-        self.cwd = cwd
+        self.cwd = cwd or default_workspace()
         self.request_timeout = request_timeout
         self.on_text = on_text
         self._env = self._clean_env(env)
@@ -253,7 +267,20 @@ class AgyAcpClient:
         return base
 
     def start(self) -> None:
-        os.makedirs(self.cwd, exist_ok=True)
+        # agy only needs a scratch cwd. Creating it can fail for reasons that
+        # have nothing to do with the turn: on a native install (or a CI
+        # runner) ``/app`` may not exist and may not be creatable by this uid,
+        # which used to abort the whole request with a raw PermissionError.
+        # Fall back to a process-private temp dir instead of failing.
+        try:
+            os.makedirs(self.cwd, exist_ok=True)
+        except OSError as exc:
+            fallback = tempfile.mkdtemp(prefix="agy-workspace-")
+            logger.warning(
+                "agy_workspace_unavailable cwd=%s error=%s fallback=%s",
+                self.cwd, exc, fallback,
+            )
+            self.cwd = fallback
         self._proc = subprocess.Popen(  # noqa: S603 — fixed argv, no shell
             [self.binary, "acp"],
             stdin=subprocess.PIPE,

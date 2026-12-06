@@ -3,6 +3,29 @@
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.3] — the ACP child's scratch cwd no longer assumes /app
+
+Second half of the same CI breakage: 20 agy tests still failed with
+`PermissionError: [Errno 13] Permission denied: '/app'` after 0.6.2.
+
+### Fixed
+- **`AgyAcpClient` no longer hardcodes `/app/data/agy-workspace`.** The cwd now
+  comes from `$LCP_AGY_WORKSPACE`, else `<$LCP_DATA_DIR>/agy-workspace`
+  (`default_workspace()`), and `start()` falls back to a process-private temp
+  dir when the directory cannot be created. A missing or uncreatable `/app` on
+  a native install or a CI runner used to abort the whole turn with a raw
+  `PermissionError`; inside the agy wire that surfaced as a generic
+  `ProviderInternalError`, so the documented credits/auth classification never
+  ran.
+- Regression tests in `tests/test_agy_path_portability.py` for both the env
+  precedence and the fallback (9 tests in that file now).
+
+Verified: full suite green as root, as a non-root user, with CI's exact
+dependency set in a fresh venv, and with `LCP_DATA_DIR` / `LCP_TOOLS_DIR`
+pointed at an uncreatable path — 3,403 passed in every configuration.
+
+---
+
 ## [0.6.2] — agy paths work for a non-root uid (CI red on 0.6.1)
 
 Fixes the failure that turned CI red on both Python versions after the `feat/provider-budgets` merge

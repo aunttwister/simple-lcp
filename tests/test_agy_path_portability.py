@@ -116,3 +116,60 @@ def test_leftover_candidates_use_the_current_users_home():
         Path("/usr/local/bin/agy"),
         Path.home() / ".local" / "bin" / "agy",
     )
+
+
+# ── 4. the ACP child's scratch cwd ───────────────────────────────────────
+
+
+def test_default_workspace_follows_the_data_dir(monkeypatch):
+    from src.api import wire_agy_acp
+
+    monkeypatch.delenv(wire_agy_acp.WORKSPACE_ENV, raising=False)
+    monkeypatch.setenv("LCP_DATA_DIR", "/srv/lcp/data")
+    assert wire_agy_acp.default_workspace() == "/srv/lcp/data/agy-workspace"
+
+    monkeypatch.setenv(wire_agy_acp.WORKSPACE_ENV, "/srv/ws")
+    assert wire_agy_acp.default_workspace() == "/srv/ws"
+
+
+def test_workspace_falls_back_when_it_cannot_be_created(monkeypatch):
+    """A cwd under an uncreatable path must not fail the turn.
+
+    This is the CI case: ``/app`` does not exist and cannot be created by the
+    runner, so ``os.makedirs`` raised PermissionError out of the request path.
+    """
+    from src.api import wire_agy_acp
+
+    client = wire_agy_acp.AgyAcpClient("/bin/true", cwd="/proc/lcp-no-such-dir/ws")
+    with pytest.raises(OSError):
+        Path(client.cwd).mkdir(parents=True, exist_ok=True)  # sanity: the path is unusable
+
+    monkeypatch.setattr(wire_agy_acp.subprocess, "Popen", lambda *a, **k: _NullProc())
+    client.start()
+
+    assert client.cwd != "/proc/lcp-no-such-dir/ws"
+    assert Path(client.cwd).is_dir()
+    client.close()
+
+
+class _NullProc:
+    """Minimal Popen stand-in so start() can be exercised without a binary."""
+
+    def __init__(self):
+        import io
+        self.stdin = io.StringIO()
+        self.stdout = io.StringIO("")
+        self.stderr = io.StringIO("")
+        self.returncode = None
+
+    def poll(self):
+        return None
+
+    def wait(self, timeout=None):
+        return 0
+
+    def terminate(self):
+        return None
+
+    def kill(self):
+        return None
