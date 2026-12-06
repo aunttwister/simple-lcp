@@ -757,6 +757,37 @@ class CacheRefresher:
             self._next_attempt.pop(key, None)
             self._last_error.pop(key, None)
         logger.info("cost_cache_refreshed", provider=prov, kind=kind)
+        self._evaluate_credit_alerts(prov, kind, payload)
+
+    def _evaluate_credit_alerts(self, prov: str, kind: str, payload: dict) -> None:
+        """Raise or clear a provider's credit alert from a JUST-FETCHED payload.
+
+        Only the success path calls this: stale or failed scrapes are not
+        evidence about the account. An alerting fault must never break
+        scraping, so every failure here is logged and swallowed — the scraper's
+        job is to fetch numbers, and a bug in this function must not stop it.
+        """
+        try:
+            from .credit_alerts import RULE, dedup_key, evaluate, thresholds
+            from .alert_manager import get_alert_manager
+            manager = get_alert_manager(getattr(self._cache, "_engine", None))
+            decisions = evaluate(prov, kind, payload, **thresholds(self._settings))
+            for d in decisions:
+                manager.fire(
+                    rule=RULE,
+                    severity=d["severity"],
+                    title=d["title"],
+                    message=d["message"],
+                    dedup_key=d["dedup_key"],
+                    metadata=d["metadata"],
+                )
+            if not decisions:
+                # Healthy again (or never at risk): retire any alert still open
+                # for this key, otherwise a topped-up provider stays red forever.
+                manager.resolve(dedup_key(prov, kind))
+        except Exception:  # noqa: BLE001 — alerting must not break scraping
+            logger.exception("credit_alert_evaluation_failed",
+                             provider=prov, kind=kind)
 
     def _record_failure(self, key, error_kind: str, detail: str, transient: bool) -> None:
         prov, kind = key

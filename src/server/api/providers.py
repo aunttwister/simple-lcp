@@ -921,6 +921,17 @@ class ProviderEndpoints:
 
         start_ts = time.monotonic()
         headers = _browser_headers(api_base)
+        # OpenCode's Go inference route rejects a request that carries no
+        # ``x-opencode-session`` (400 MissingSessionID) while the chat path has
+        # sent it since CUR-350. The Test button therefore probed a route the
+        # proxy can use and reported it broken — the header is the vendor's
+        # requirement, so the probe sends what the proxy sends. Keyed on the
+        # destination, using the same helper the request path uses, so no other
+        # provider's headers change.
+        from ...api.request_pipeline import _needs_session_header
+        if _needs_session_header(provider, api_base):
+            headers["x-opencode-session"] = "lcp-probe-" + base64.b16encode(
+                os.urandom(8)).decode()
         if api_key:
             if test_anthropic:
                 headers["x-api-key"] = api_key
