@@ -7,6 +7,7 @@
 # tracked compose files because this repo is public (ADMIN_ACTIONS #19).
 host-paths.env
 host-paths.prod.env
+host-paths.staging.env
 
 # Legacy local gateway config. Config is DB-backed (seeded in code via
 # src/api/config.py SEED_CONFIG). The YAML file itself was deleted 2026-09-18

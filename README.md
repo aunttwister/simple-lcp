@@ -346,7 +346,8 @@ The default image is lean (zero torch/ONNX/DuckDB).
 
 ## Quick start
 
-Two compose files ship here. Pick by what you have.
+Two deployment shapes ship here. Pick by what you have. (A third file, `docker-compose.staging.yml`,
+is the maintainers' own staging line — same repo, second port, not a shape you need.)
 
 **Standalone** — nothing but Docker. Uses named volumes, needs no host paths:
 
@@ -598,11 +599,13 @@ Tests: `tests/test_client_disconnect_watch.py`.
 python3 -m pytest                 # unit suite (integration marker excluded by default)
 python3 -m pytest -m integration  # tests that require a running server
 python3 scripts/config-parity.py --seed
-python3 -m alembic heads          # must print a single head (042)
+python3 -m alembic heads          # must print a single head (044)
 ```
 
-2,933 passing tests, 28 skipped, 15 integration deselected (measured 2026-12-05 on Linux/Python 3.12;
-the skip count moves with whether the optional `lancedb` extra is installed). CI runs the suite on Python 3.11 and 3.12 — see `.github/workflows/ci.yml`, which also validates seeded config with `scripts/config-parity.py --seed`.
+3,394 passing tests, 0 skipped, 15 integration deselected (measured 2026-12-06 on Linux/Python 3.12 with
+the optional `lancedb` extra installed — without it those tests skip instead of passing). CI runs the
+suite on Python 3.11 and 3.12 — see `.github/workflows/ci.yml`, which also validates seeded config with
+`scripts/config-parity.py --seed`.
 
 ## Documentation
 

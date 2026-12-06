@@ -263,7 +263,7 @@ Before declaring setup complete, verify **every** item below:
 - [ ] All 6 UI pages (`/`, `/traffic`, `/spend`, `/profiles`, `/providers`, `/settings`) return HTTP `200` when authenticated (and redirect to `/admin` when unauthenticated).
 - [ ] One real proxy request to `POST /<profile>/v1/chat/completions` succeeds with a virtual `lcp-...` key, and appears in **Traffic → Requests** with non-zero tokens.
 - [ ] `.env` (and `host-paths.env` / `.env.*-oidc` if created) are mode `600` and gitignored (`git status` shows none of them untracked).
-- [ ] If upgrading from a pre-`042` installation: an online SQLite backup (`costs.db.pre-042.bak`) was taken before upgrading, and `alembic current` reports `042 (head)`.
+- [ ] If upgrading from a pre-`042` installation: an online SQLite backup (`costs.db.pre-042.bak`) was taken before upgrading, and `alembic current` reports `044 (head)`.
 
 ---
 

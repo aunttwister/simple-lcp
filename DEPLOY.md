@@ -24,8 +24,9 @@ routing mode, a tool policy and a budget. Clients are pointed at a profile by ch
 
 ## 1. Pick the deployment shape before running anything
 
-Two compose files ship here and they are **not** interchangeable. The first `docker compose up`
-fails differently depending on which you pick.
+Two deployment shapes ship here and they are **not** interchangeable. The first `docker compose up`
+fails differently depending on which you pick. (`docker-compose.staging.yml` is a third file — the
+maintainers' staging line — and is not a shape for a new install.)
 
 | | `docker-compose.quickstart.yml` | `docker-compose.yml` |
 |---|---|---|

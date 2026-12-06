@@ -129,9 +129,9 @@ src/
 
 ---
 
-## 6. Database Schema (14 Active Tables, Alembic `042`)
+## 6. Database Schema (14 Active Tables, Alembic `044`)
 
-All migrations live under `alembic/versions/` and converge to a single head (`042`). On native non-Docker boots, `src/main.py` also ensures all active tables exist idempotently.
+All migrations live under `alembic/versions/` and converge to a single head (`044`). On native non-Docker boots, `src/main.py` also ensures all active tables exist idempotently.
 
 | Table | Purpose |
 |---|---|

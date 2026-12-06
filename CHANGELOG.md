@@ -3,6 +3,43 @@
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.1] — Provider Budgets, Vendor Plugins & Gemini (the line prod runs)
+
+Merges `feat/provider-budgets` (49 commits) into `main`, bringing the public repo level with the
+image production has been running — and with the README's own UI-tour screenshots.
+
+### Added
+- **Provider budgets (`alembic 044`)** — a budget cap can be measured in USD or in % of a vendor's
+  allowance window (`unit`, `window`, `last_spend_pct`, `provider` scope on `budgets`).
+- **Traffic → Conversations pop-out** — open a captured conversation in its own window, with a
+  resizable panel.
+- **Settings → Vendor plugins** — one toggle per vendor integration (commandcode, opencode, deepseek,
+  gemini via the Antigravity CLI, gemini_api via an AI Studio key); toggling `gemini` provisions or
+  removes the CLI inside the container.
+- **Gemini as a provider family** — `gemini` (subscription via Antigravity CLI, per-provider Google
+  sign-in) and `gemini_api` (AI Studio key) cost plugins, quick-add presets, real 5h+weekly quota
+  percentages, and fail-over on quota exhaustion embedded in a 200 body.
+- **Evidence & API keys** — `requests.api_key_id` (`alembic 044`) ties a request row to the virtual
+  key that made it.
+
+### Changed
+- **Performance sweep (CUR-381/382):** page JS as cacheable static assets, one request per page for
+  credentials/usage stats, indexed requests for windowed reads (`alembic 043`), gzip, SQLite read
+  pragmas, keep-alive, polling panels stop while the tab is hidden, transcript panel loads a window.
+- **Retry-storm hardening:** block-on-first-event streaming, embedded-quota detection opt-in and
+  anchored, deterministic failover on quota exhaustion.
+- **Alembic head is now `044`** (`043_index_requests_for_windowed_reads`,
+  `044_budget_provider_scope`). Table count unchanged (14).
+- **Proxy allowlist:** `POST /{profile}/v1/chat/completions` is admitted on the public allowlist
+  (`9e6323d`) — the OpenAI-compatible path every client uses no longer bounces to the admin login.
+
+### Fixed
+- One number formatter with a billions tier (2,917.9M tokens reads as 2.9B).
+- CI time-bombed monthly fixture in `tests/test_provider_type.py` (fixed on both branches; kept once
+  in the merge).
+
+---
+
 ## [Unreleased] — 0.6.0 (UI/UX Overhaul, Smart Routing & Backend Simplification)
 
 ### Added
@@ -109,5 +146,5 @@ dynamic-routing program plus the provider-health and cost-visibility work.
 - Provider plugins for DeepSeek, OpenCode, Command Code, llama.cpp.
 - Benchmark import (LiveBench) + model registry + capability matrix.
 
-[0.5.0]: https://github.com/aunttwister/lcp/releases/tag/v0.5.0
-[0.4.0]: https://github.com/aunttwister/lcp/releases/tag/v0.4.0
+[0.5.0]: https://github.com/aunttwister/simple-lcp/releases/tag/v0.5.0
+[0.4.0]: https://github.com/aunttwister/simple-lcp/releases/tag/v0.4.0
