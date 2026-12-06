@@ -9,6 +9,19 @@ from src.server.endpoints import BudgetEndpoints
 from src.server.handler import LCPHandler
 
 
+def _spend(engine, *, profile="l2", cost=0.0, provider="commandcode", key_id=None, when=None):
+    """Record a finished request. Under alembic 044 this IS what spend means."""
+    from datetime import datetime, timezone
+    from src.api.models import Request
+    with get_session(engine) as session:
+        session.add(Request(
+            timestamp=(when or datetime.now(timezone.utc)).isoformat(),
+            profile=profile or "unknown", model="m", provider=provider,
+            cost=cost, api_key_id=key_id,
+        ))
+        session.commit()
+
+
 @pytest.fixture
 def budget_ep(temp_db):
     """BudgetEndpoints instance with a temp DB engine."""
@@ -32,7 +45,7 @@ def seeded_budget(budget_ep):
             key_id=None,
             profile="l2",
             amount=100.0,
-            current_spend=50.0,
+            current_spend=0.0,
             period="monthly",
             threshold_pct="50,80",
             action="log",
@@ -41,6 +54,14 @@ def seeded_budget(budget_ep):
         session.add(budget)
         session.commit()
         budget_id = budget.id
+    # 50 of a 100 cap, recorded as real spend. The old fixture set a counter; that
+    # counter is now only a cache, so seeding it would prove nothing.
+    _spend(engine, profile="l2", cost=50.0)
+    # The budget has already OBSERVED 50%: threshold 50 was crossed before this test,
+    # which is what the old counter-at-50 fixture encoded.
+    with get_session(engine) as session:
+        session.get(Budget, budget_id).last_spend_pct = 50.0
+        session.commit()
     return engine, budget_id
 
 
@@ -76,7 +97,7 @@ class TestBudgetList:
             key_id = key.id
             budget = Budget(
                 name="Key Budget", key_id=key_id, profile=None,
-                amount=50.0, current_spend=10.0, period="total",
+                amount=50.0, current_spend=0.0, period="total",
                 threshold_pct="80", action="log", status="active",
             )
             session.add(budget)
@@ -110,6 +131,66 @@ class TestBudgetCreate:
             assert budgets[0].profile == "l1"
             assert budgets[0].action == "block"
             assert budgets[0].amount == 250.0
+
+    def test_pct_budget_requires_a_provider(self, budget_ep):
+        """A percentage of whose allowance? Refusing the row beats guessing."""
+        budget_ep._read_body = lambda: {
+            "name": "5h", "amount": 85, "unit": "pct", "window": "five_hour",
+            "action": "block",
+        }
+        budget_ep._serve_budget_create()
+        assert budget_ep._send_json.call_args[0][1] == 400
+        assert "provider" in budget_ep._send_json.call_args[0][0]["error"]
+        with get_session(budget_ep.engine) as session:
+            assert session.query(Budget).count() == 0
+
+    def test_pct_budget_requires_a_known_window(self, budget_ep):
+        budget_ep._read_body = lambda: {
+            "name": "5h", "amount": 85, "unit": "pct", "provider": "opencode",
+            "window": "fortnight", "action": "block",
+        }
+        budget_ep._serve_budget_create()
+        assert budget_ep._send_json.call_args[0][1] == 400
+        assert "window" in budget_ep._send_json.call_args[0][0]["error"]
+
+    def test_pct_budget_cannot_exceed_100(self, budget_ep):
+        budget_ep._read_body = lambda: {
+            "name": "5h", "amount": 150, "unit": "pct", "provider": "opencode",
+            "window": "five_hour", "action": "block",
+        }
+        budget_ep._serve_budget_create()
+        assert budget_ep._send_json.call_args[0][1] == 400
+
+    def test_unknown_unit_is_refused(self, budget_ep):
+        budget_ep._read_body = lambda: {
+            "name": "x", "amount": 10, "unit": "tokens", "action": "log",
+        }
+        budget_ep._serve_budget_create()
+        assert budget_ep._send_json.call_args[0][1] == 400
+
+    def test_creates_pct_budget(self, budget_ep):
+        budget_ep._read_body = lambda: {
+            "name": "OpenCode 5h", "amount": 85, "unit": "pct", "provider": "opencode",
+            "window": "five_hour", "threshold_pct": "80", "action": "block",
+        }
+        budget_ep._serve_budget_create()
+        result = budget_ep._send_json.call_args[0][0]
+        assert result["ok"] is True
+        with get_session(budget_ep.engine) as session:
+            b = session.query(Budget).one()
+            assert b.unit == "pct"
+            assert b.window == "five_hour"
+            assert b.provider == "opencode"
+            assert b.period == "monthly"  # unused for pct, left at the column default
+
+    def test_usd_budget_ignores_a_window(self, budget_ep):
+        budget_ep._read_body = lambda: {
+            "name": "DeepSeek", "amount": 20, "unit": "usd", "provider": "deepseek",
+            "window": "weekly", "action": "block",
+        }
+        budget_ep._serve_budget_create()
+        with get_session(budget_ep.engine) as session:
+            assert session.query(Budget).one().window is None
 
     def test_invalid_json(self, budget_ep):
         budget_ep._read_body = MagicMock(side_effect=Exception("bad json"))
@@ -162,6 +243,37 @@ class TestBudgetUpdate:
             # Untouched fields preserved
             assert b.amount == 100.0
             assert b.name == "Test Budget"
+
+
+class TestBudgetUpdate:
+    """edits keep the unit/window pair valid"""
+
+    def test_flip_to_pct_without_provider_refused(self, budget_ep, seeded_budget):
+        engine, bid = seeded_budget
+        budget_ep._read_body = lambda: {"unit": "pct", "window": "weekly"}
+        budget_ep.path = f"/api/budgets/{bid}"
+        budget_ep._serve_budget_update(bid)
+        assert budget_ep._send_json.call_args[0][1] == 400
+        with get_session(engine) as session:
+            assert session.get(Budget, bid).unit != "pct"
+
+    def test_flip_to_pct_without_window_refused(self, budget_ep, seeded_budget):
+        engine, bid = seeded_budget
+        budget_ep._read_body = lambda: {"unit": "pct", "provider": "opencode"}
+        budget_ep.path = f"/api/budgets/{bid}"
+        budget_ep._serve_budget_update(bid)
+        assert budget_ep._send_json.call_args[0][1] == 400
+
+    def test_flip_to_pct_with_both_succeeds(self, budget_ep, seeded_budget):
+        engine, bid = seeded_budget
+        budget_ep._read_body = lambda: {
+            "unit": "pct", "provider": "opencode", "window": "weekly", "amount": 70,
+        }
+        budget_ep.path = f"/api/budgets/{bid}"
+        budget_ep._serve_budget_update(bid)
+        with get_session(engine) as session:
+            b = session.get(Budget, bid)
+            assert (b.unit, b.provider, b.window) == ("pct", "opencode", "weekly")
 
 
 class TestBudgetDelete:
@@ -225,9 +337,9 @@ class TestCheckBudgetBlock:
         engine, budget_id = seeded_budget
         with get_session(engine) as session:
             b = session.get(Budget, budget_id)
-            b.current_spend = 100.0
             b.action = "block"
             session.commit()
+        _spend(engine, profile="l2", cost=50.0)  # 50 + 50 = the full 100 cap
         h = self._make_handler(engine)
         assert h._check_budget_block("l2") == "Test Budget"
 
@@ -235,9 +347,9 @@ class TestCheckBudgetBlock:
         engine, budget_id = seeded_budget
         with get_session(engine) as session:
             b = session.get(Budget, budget_id)
-            b.current_spend = 100.0
             b.action = "log"  # log-and-allow
             session.commit()
+        _spend(engine, profile="l2", cost=50.0)
         h = self._make_handler(engine)
         assert h._check_budget_block("l2") is None
 
@@ -245,9 +357,9 @@ class TestCheckBudgetBlock:
         engine, budget_id = seeded_budget  # profile=l2
         with get_session(engine) as session:
             b = session.get(Budget, budget_id)
-            b.current_spend = 100.0
             b.action = "block"
             session.commit()
+        _spend(engine, profile="l2", cost=50.0)
         h = self._make_handler(engine)
         # Different profile should not block
         assert h._check_budget_block("career") is None
@@ -257,10 +369,12 @@ class TestCheckBudgetBlock:
         with get_session(engine) as session:
             session.add(Budget(
                 name="Global", key_id=None, profile=None,
-                amount=10.0, current_spend=10.0, period="monthly",
+                amount=10.0, current_spend=0.0, period="monthly",
                 threshold_pct="80", action="block", status="active",
             ))
             session.commit()
+        _spend(engine, profile="l2", cost=6.0)
+        _spend(engine, profile="career", cost=5.0)
         h = self._make_handler(engine)
         assert h._check_budget_block("l2") == "Global"
         assert h._check_budget_block("career") == "Global"
@@ -269,10 +383,10 @@ class TestCheckBudgetBlock:
         engine, budget_id = seeded_budget
         with get_session(engine) as session:
             b = session.get(Budget, budget_id)
-            b.current_spend = 100.0
             b.action = "block"
             b.status = "exceeded"
             session.commit()
+        _spend(engine, profile="l2", cost=50.0)
         h = self._make_handler(engine)
         assert h._check_budget_block("l2") == "Test Budget"
 
@@ -286,10 +400,11 @@ class TestIncrementBudgetSpend:
     def test_increments_spend(self, budget_ep, seeded_budget):
         engine, budget_id = seeded_budget
         h = self._make_handler(engine)
+        _spend(engine, profile="l2", cost=12.5)
         h._increment_budget_spend("l2", 12.5)
         with get_session(engine) as session:
             b = session.get(Budget, budget_id)
-            assert b.current_spend == 62.5  # 50 + 12.5
+            assert b.current_spend == 62.5  # 50 (fixture) + 12.5 (ledger)
 
     def test_no_breach_below_threshold(self, budget_ep, seeded_budget):
         engine, budget_id = seeded_budget  # 50/100, threshold 50 already passed
@@ -300,7 +415,12 @@ class TestIncrementBudgetSpend:
     def test_breach_on_threshold_crossing(self, budget_ep, seeded_budget):
         engine, budget_id = seeded_budget  # 50/100, thresholds [50, 80]
         h = self._make_handler(engine)
-        # 50 -> 85 crosses 80 threshold
+        # 50 -> 85 crosses 80; 50 was crossed before, so only 80 fires.
+        _spend(engine, profile="l2", cost=35.0)
+        with get_session(engine) as session:  # the fixture's 50 was already observed
+            b = session.get(Budget, budget_id)
+            b.last_spend_pct = 50.0
+            session.commit()
         breaches = h._increment_budget_spend("l2", 35.0)
         assert len(breaches) == 1
         assert breaches[0]["threshold"] == 80
@@ -311,6 +431,11 @@ class TestIncrementBudgetSpend:
         engine, budget_id = seeded_budget  # 50/100, thresholds [50, 80]
         h = self._make_handler(engine)
         # 50 -> 95 crosses 80 only (50 was already crossed before)
+        _spend(engine, profile="l2", cost=45.0)
+        with get_session(engine) as session:
+            b = session.get(Budget, budget_id)
+            b.last_spend_pct = 50.0
+            session.commit()
         breaches = h._increment_budget_spend("l2", 45.0)
         thresholds = [b["threshold"] for b in breaches]
         assert 80 in thresholds
@@ -318,7 +443,8 @@ class TestIncrementBudgetSpend:
     def test_marks_exceeded_status(self, budget_ep, seeded_budget):
         engine, budget_id = seeded_budget  # 50/100
         h = self._make_handler(engine)
-        h._increment_budget_spend("l2", 50.0)  # now exactly 100
+        _spend(engine, profile="l2", cost=50.0)  # now exactly 100
+        h._increment_budget_spend("l2", 50.0)
         with get_session(engine) as session:
             b = session.get(Budget, budget_id)
             assert b.status == "exceeded"
@@ -340,6 +466,7 @@ class TestIncrementBudgetSpend:
                 threshold_pct="50", action="log", status="active",
             ))
             session.commit()
+        _spend(engine, profile="l2", cost=6.0, key_id=key_id)
         h = self._make_handler(engine)
         breaches = h._increment_budget_spend("l2", 6.0, key_id=key_id)
         assert len(breaches) == 1  # crosses 50%
@@ -354,7 +481,8 @@ class TestTrackBudgetSpend:
         with patch("src.server.handler.get_alert_manager") as mock_get_am:
             mock_am = MagicMock()
             mock_get_am.return_value = mock_am
-            h._track_budget_spend("l2", 35.0)  # 50 -> 85, crosses 80
+            _spend(engine, profile="l2", cost=35.0)  # 50 -> 85, crosses 80
+            h._track_budget_spend("l2", 35.0)
             mock_am.fire.assert_called_once()
             call_kwargs = mock_am.fire.call_args[1]
             assert call_kwargs["rule"] == "budget_breach"
@@ -368,7 +496,8 @@ class TestTrackBudgetSpend:
         with patch("src.server.handler.get_alert_manager") as mock_get_am:
             mock_am = MagicMock()
             mock_get_am.return_value = mock_am
-            h._track_budget_spend("l2", 50.0)  # 50 -> 100, crosses 80
+            _spend(engine, profile="l2", cost=50.0)  # 50 -> 100, crosses 80
+            h._track_budget_spend("l2", 50.0)
             mock_am.fire.assert_called_once()
             assert mock_am.fire.call_args[1]["severity"] == "critical"
 
@@ -379,7 +508,8 @@ class TestTrackBudgetSpend:
         with patch("src.server.handler.get_alert_manager") as mock_get_am:
             mock_am = MagicMock()
             mock_get_am.return_value = mock_am
-            h._track_budget_spend("l2", 5.0)  # 50 -> 55, no threshold crossed
+            _spend(engine, profile="l2", cost=5.0)  # 55%, no new threshold crossed
+            h._track_budget_spend("l2", 5.0)
             mock_am.fire.assert_not_called()
 
     def test_fires_info_severity_below_80(self, budget_ep):
@@ -387,10 +517,11 @@ class TestTrackBudgetSpend:
         with get_session(engine) as session:
             session.add(Budget(
                 name="Info Cap", key_id=None, profile="l2",
-                amount=100.0, current_spend=40.0, period="monthly",
+                amount=100.0, current_spend=0.0, period="monthly", last_spend_pct=40.0,
                 threshold_pct="50,80", action="log", status="active",
             ))
             session.commit()
+        _spend(engine, profile="l2", cost=60.0)
         h = LCPHandler.__new__(LCPHandler)
         h.engine = engine
         with patch("src.server.handler.get_alert_manager") as mock_get_am:
@@ -415,10 +546,12 @@ class TestCheckBudgetBlockKeyScoped:
         with get_session(engine) as session:
             session.add(Budget(
                 name=name, key_id=key_id, profile=None,
-                amount=amount, current_spend=spend, period="total",
+                amount=amount, current_spend=0.0, period="total",
                 threshold_pct="80", action="block", status="exceeded",
             ))
             session.commit()
+        # The capped key must actually have spent the money.
+        _spend(engine, profile="l2", cost=spend, key_id=key_id)
 
     def test_blocks_when_key_matches(self, budget_ep):
         engine = budget_ep.engine
@@ -483,15 +616,16 @@ class TestCheckBudgetBlockEdge:
         with get_session(engine) as session:
             session.add(Budget(
                 name="Block A", key_id=None, profile="l2",
-                amount=10.0, current_spend=10.0, period="monthly",
+                amount=10.0, current_spend=0.0, period="monthly",
                 threshold_pct="80", action="block", status="exceeded",
             ))
             session.add(Budget(
                 name="Block B", key_id=None, profile="l2",
-                amount=5.0, current_spend=6.0, period="monthly",
+                amount=5.0, current_spend=0.0, period="monthly",
                 threshold_pct="80", action="block", status="exceeded",
             ))
             session.commit()
+        _spend(engine, profile="l2", cost=10.0)  # over both caps
         h = self._make_handler(engine)
         blocked = h._check_budget_block("l2")
         assert blocked in ("Block A", "Block B")
@@ -501,10 +635,11 @@ class TestCheckBudgetBlockEdge:
         with get_session(engine) as session:
             session.add(Budget(
                 name="Paused Cap", key_id=None, profile="l2",
-                amount=10.0, current_spend=50.0, period="monthly",
+                amount=10.0, current_spend=0.0, period="monthly",
                 threshold_pct="80", action="block", status="paused",
             ))
             session.commit()
+        _spend(engine, profile="l2", cost=50.0)
         h = self._make_handler(engine)
         assert h._check_budget_block("l2") is None
 
@@ -535,10 +670,12 @@ class TestIncrementBudgetSpendEdge:
             key_id = key.id
             session.add(Budget(
                 name="Sync Budget", key_id=key_id, profile=None,
-                amount=100.0, current_spend=20.0, period="total",
+                amount=100.0, current_spend=0.0, period="total",
                 threshold_pct="80", action="log", status="active",
             ))
             session.commit()
+        _spend(engine, profile="l2", cost=20.0, key_id=key_id)
+        _spend(engine, profile="l2", cost=15.0, key_id=key_id)
         h = self._make_handler(engine)
         h._increment_budget_spend("l2", 15.0, key_id=key_id)
         with get_session(engine) as session:
@@ -575,12 +712,13 @@ class TestIncrementBudgetSpendEdge:
         with get_session(engine) as session:
             session.add(Budget(
                 name="Hard Cap", key_id=None, profile="l2",
-                amount=100.0, current_spend=90.0, period="monthly",
+                amount=100.0, current_spend=0.0, period="monthly", last_spend_pct=90.0,
                 threshold_pct="100", action="block", status="active",
             ))
             session.commit()
+        _spend(engine, profile="l2", cost=100.0)  # 90% -> 100%
         h = self._make_handler(engine)
-        breaches = h._increment_budget_spend("l2", 10.0)  # 90 -> 100
+        breaches = h._increment_budget_spend("l2", 10.0)
         assert len(breaches) == 1
         assert breaches[0]["threshold"] == 100
         assert breaches[0]["spend_pct"] == 100.0

@@ -161,6 +161,9 @@ class OpenCodeCostPlugin(CostPlugin):
             # x-opencode-session header.
             "api_base": "https://opencode.ai/inference/openai/v1",
             "models": self.get_supported_models(),
+            # Declare the TYPE so the saved row is typed even when its name is
+            # nothing like the vendor (a preset without one saves an untyped row).
+            "type": "opencode",
         }
 
     def get_supported_models(self) -> list[str]:

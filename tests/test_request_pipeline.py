@@ -10,9 +10,12 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from src.api.request_pipeline import call_with_retry, try_chain
+from src.api.cost_plugins.base import is_embedded_quota_error
 from src.api.exceptions import (
+    AllProvidersFailedError,
     ProviderAuthError,
     ProviderBadRequestError,
+    ProviderCreditsError,
     ProviderInternalError,
     ProviderRateLimitError,
     ProviderTimeoutError,
@@ -417,3 +420,232 @@ class TestTryChainNoApiKeyEnv:
 
         assert provider == "main"
         assert status == 200
+
+
+class TestEmbeddedQuotaDetection:
+    """A provider answering an exhausted quota as HTTP 200 with the warning as
+    CONTENT (not as an HTTP 429/402) must NOT be recorded as success and must
+    fail over to the next chain step.
+
+    Live defect 2026-12-05: gemini-sub/gemini-4-neon (Antigravity) sent
+    "Individual quota reached..." inside a 200 response; LCP only classified
+    error bodies on non-2xx, so it logged chain_success and never failed over.
+    """
+
+    QUOTA_BODY = {
+        "choices": [{"message": {
+            "role": "assistant",
+            "content": ":warning: Individual quota reached. Please upgrade your "
+                       "subscription to increase your limits. Resets in 70h0m49s."
+        }}]
+    }
+
+    def _cfg_two_providers(self):
+        from src.api.circuit_breaker import get_circuit_breaker
+        cfg = _chain_config(providers={
+            "gemini": {"api_key_env": "KEY", "base_url": "https://gemini/v1"},
+            "good": {"api_key_env": "KEY", "base_url": "https://good/v1"},
+        })
+        get_circuit_breaker(cfg)
+        profile_cfg = {
+            "chain": [
+                {"provider": "gemini", "base_url": "https://gemini/v1", "model": "gemini-4-neon"},
+                {"provider": "good", "base_url": "https://good/v1", "model": "m2"},
+            ],
+            "forbidden_tools": [],
+        }
+        body = {"messages": [{"role": "user", "content": "hi"}]}
+        return cfg, profile_cfg, body
+
+    def test_quota_in_200_body_fails_over_to_next_provider(self):
+        cfg, profile_cfg, body = self._cfg_two_providers()
+        got = {}
+
+        def fake_forward(step, body, config, session_id=None):
+            if step["provider"] == "gemini":
+                return dict(self.QUOTA_BODY), 200
+            got["good"] = True
+            return {"choices": []}, 200
+
+        with patch("src.api.request_pipeline.forward_request", side_effect=fake_forward):
+            resp, status, provider, model = try_chain("l2", profile_cfg, body, cfg)
+
+        assert provider == "good"
+        assert got.get("good") is True
+
+    def test_quota_in_200_records_failure_not_success(self):
+        from src.api.circuit_breaker import get_circuit_breaker
+        cfg, profile_cfg, body = self._cfg_two_providers()
+        cb = get_circuit_breaker(cfg)
+
+        def fake_forward(step, body, config, session_id=None):
+            if step["provider"] == "gemini":
+                return dict(self.QUOTA_BODY), 200
+            return {"choices": []}, 200
+
+        with patch("src.api.request_pipeline.forward_request", side_effect=fake_forward):
+            try_chain("l2", profile_cfg, body, cfg)
+
+        st = cb.status_of("gemini", "https://gemini/v1", "l2")
+        assert st in ("degraded", "dead"), f"gemini should be marked failed, got {st}"
+
+    def test_single_provider_quota_200_raises_all_failed(self):
+        from src.api.circuit_breaker import get_circuit_breaker
+        cfg = _chain_config(providers={
+            "gemini": {"api_key_env": "KEY", "base_url": "https://gemini/v1"},
+        })
+        get_circuit_breaker(cfg)
+        profile_cfg = {
+            "chain": [{"provider": "gemini", "base_url": "https://gemini/v1", "model": "gemini-4-neon"}],
+            "forbidden_tools": [],
+        }
+        body = {"messages": [{"role": "user", "content": "hi"}]}
+
+        def fake_forward(step, body, config, session_id=None):
+            return dict(self.QUOTA_BODY), 200
+
+        with patch("src.api.request_pipeline.forward_request", side_effect=fake_forward):
+            with pytest.raises(AllProvidersFailedError):
+                try_chain("l2", profile_cfg, body, cfg)
+
+
+class TestEmbeddedQuotaStreaming:
+    """The streaming path peeks the first chunk before recording success, so a
+    provider that streams a quota warning as HTTP 200 still fails over instead
+    of being recorded as a successful completion."""
+
+    def _stream_cfg(self, with_fallback=True):
+        from src.api.circuit_breaker import get_circuit_breaker
+        providers = {"gemini": {"api_key_env": "KEY", "base_url": "https://gemini/v1"}}
+        if with_fallback:
+            providers["good"] = {"api_key_env": "KEY", "base_url": "https://good/v1"}
+        cfg = _chain_config(providers=providers)
+        get_circuit_breaker(cfg)
+        chain = [{"provider": "gemini", "base_url": "https://gemini/v1", "model": "gemini-4-neon"}]
+        if with_fallback:
+            chain.append({"provider": "good", "base_url": "https://good/v1", "model": "m2"})
+        profile_cfg = {"chain": chain, "forbidden_tools": []}
+        body = {"messages": [{"role": "user", "content": "hi"}], "stream": True}
+        return cfg, profile_cfg, body
+
+    def test_quota_stream_peek_fails_over(self):
+        cfg, profile_cfg, body = self._stream_cfg()
+        got = {}
+
+        def fake_forward(step, body, config, session_id=None):
+            if step["provider"] == "gemini":
+                return iter([b"data: {\"choices\":[{\"delta\":{\"content\":\""
+                             b"warning: Individual quota reached. Please upgrade your "
+                             b"subscription\"}}]}\n\n"]), 200
+            got["good"] = True
+            return iter([b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"]), 200
+
+        with patch("src.api.request_pipeline.forward_request", side_effect=fake_forward):
+            resp, status, provider, model = try_chain("l2", profile_cfg, body, cfg)
+
+        assert provider == "good"
+        assert got.get("good") is True
+
+    def test_clean_stream_peek_reemits_first_chunk(self):
+        cfg, profile_cfg, body = self._stream_cfg(with_fallback=False)
+        first = b"data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n"
+        second = b"data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\n\n"
+
+        def fake_forward(step, body, config, session_id=None):
+            return iter([first, second]), 200
+
+        with patch("src.api.request_pipeline.forward_request", side_effect=fake_forward):
+            resp, status, provider, model = try_chain("l2", profile_cfg, body, cfg)
+
+        assert provider == "gemini"
+        assert list(resp) == [first, second]
+
+
+class TestGeminiPluginWiring:
+    """The gemini (Antigravity) provider's plugin must carry the quota markers
+    that drive failover."""
+
+    def test_gemini_plugin_markers_catch_quota_in_200(self):
+        from src.api.cost_plugins import get_registry
+
+        plugin = get_registry().for_provider("gemini")
+        assert plugin is not None
+        body = {
+            "choices": [{"message": {
+                "content": ":warning: Individual quota reached. Please upgrade "
+                           "your subscription to increase your limits. "
+                           "Resets in 70h0m49s."
+            }}]
+        }
+        assert is_embedded_quota_error(plugin, body) is True
+
+
+class TestEmbeddedQuotaFalsePositives:
+    """Regression: detection must NOT fire on a legitimate completion that merely
+    MENTIONS quota. 2026-12-05 incident — the cron profile's fact-extraction job
+    through local-sparks returned a long `{"facts": [...]}` summary that QUOTED
+    "Individual quota reached"; the detector misclassified it as an error, tripped
+    local-sparks' breaker, and took the cron profile down.
+    """
+
+    def test_opt_in_only_local_provider_is_never_checked(self):
+        """A provider whose plugin declares no markers (local-sparks/llamacpp)
+        must never trip, even on content full of quota wording."""
+        from src.api.cost_plugins import get_registry
+
+        plugin = get_registry().for_provider("llamacpp")
+        assert plugin is not None
+        assert plugin.embedded_quota_markers() == ()
+        body = {"choices": [{"message": {
+            "content": "warning: Individual quota reached. Please upgrade your subscription. "
+                       "The monthly quota limit was exceeded and the daily quota is out of quota."
+        }}]}
+        assert is_embedded_quota_error(plugin, body) is False
+
+    def test_none_plugin_never_checked(self):
+        body = {"choices": [{"message": {"content": "Individual quota reached"}}]}
+        assert is_embedded_quota_error(None, body) is False
+
+    def test_long_completion_mentioning_quota_does_not_trip(self):
+        """The exact cron/local-sparks failure shape: a facts JSON that
+        quotes the warning. It starts with `{"facts"`, not the warning, so the
+        anchored detector must not fire."""
+        from src.api.cost_plugins import get_registry
+
+        plugin = get_registry().for_provider("gemini")
+        facts = {"facts": [{"what": "Assistant completed and verified a refactor of "
+                                    "the LCP cost-plugin architecture: added shared "
+                                    "quota-marker helpers on the CostPlugin base, created "
+                                    "GeminiCostPlugin. The warning read: 'Individual quota "
+                                    "reached. Please upgrade your subscription to increase "
+                                    "your limits. Resets in 70h0m49s.' and the fix detects it."}]}
+        import json as _json
+        body = {"choices": [{"message": {"content": _json.dumps(facts, indent=2)}}]}
+        # The completion QUOTES the phrase but does not lead with it.
+        assert "individual quota reached" in body["choices"][0]["message"]["content"].lower()
+        assert is_embedded_quota_error(plugin, body) is False
+
+    def test_medium_completion_quoting_quota_does_not_trip(self):
+        """A short-ish answer that mentions quota mid-sentence must not trip
+        either (anchor is the discriminator, not just length)."""
+        from src.api.cost_plugins import get_registry
+
+        plugin = get_registry().for_provider("gemini")
+        body = {"choices": [{"message": {
+            "content": "The reason your agent stalled is that the provider sent a "
+                       "200 whose body said 'Individual quota reached'; failover "
+                       "now detects that and moves to the next provider."
+        }}]}
+        assert is_embedded_quota_error(plugin, body) is False
+
+    def test_short_genuine_banner_still_trips(self):
+        """The real Antigravity banner (short, leads with the warning) must still
+        be detected — the fix must not over-correct."""
+        from src.api.cost_plugins import get_registry
+
+        plugin = get_registry().for_provider("gemini")
+        body = {"choices": [{"message": {
+            "content": ":warning: Individual quota reached. Please upgrade your "
+                       "subscription to increase your limits. Resets in 34m26s."
+        }}]}
+        assert is_embedded_quota_error(plugin, body) is True

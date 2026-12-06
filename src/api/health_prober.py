@@ -151,12 +151,30 @@ def _targets_from_config(config: Any) -> list[dict]:
             prov = step.get("provider")
             if not prov:
                 continue
+            pcfg = providers.get(prov) or {}
             base = (step.get("base_url")
-                    or (providers.get(prov) or {}).get("api_base", "") or "").rstrip("/")
+                    or pcfg.get("api_base", "") or "").rstrip("/")
             if not base:
+                # A provider with no api_base has no HTTP hop to probe — but
+                # "no api_base" is not "cannot be assessed". A subscription
+                # provider (wire=agy_acp) is deliberately api_base-less because it
+                # owns its sign-in and is spawned over stdio, so skipping it here
+                # is why Provider Health showed NOTHING for gemini-sub: the
+                # prober never built a target for it, and the only row that
+                # existed was a one-off failure left by an earlier attempt.
+                # Keep such a pair visible with an empty base_url (the health
+                # key already carries "") so the panel can say "stdio wire, not
+                # HTTP-probeable" instead of silently having no row at all.
+                if str(pcfg.get("wire") or "").strip().lower() in ("agy_acp", "acp"):
+                    out[(prov, "", profile)] = {
+                        "provider": prov, "base_url": "", "profile": profile,
+                        "model": step.get("model") or "",
+                        "wire": "agy_acp",
+                    }
                 continue
             out[(prov, base, profile)] = {"provider": prov, "base_url": base, "profile": profile,
-                                          "model": step.get("model") or ""}
+                                          "model": step.get("model") or "",
+                                          "wire": pcfg.get("wire") or ""}
     return list(out.values())
 
 
@@ -336,12 +354,30 @@ class HealthProber:
 
     # ── skip rules (hazards 1 and 2) ───────────────────────────────────────
 
+    def skipped_pairs(self) -> dict[tuple[str, str, str], str]:
+        """Pairs that were deliberately NOT probed, and why.
+
+        Read-only snapshot: the panel needs this to say "stdio wire, not
+        HTTP-probeable" instead of "no data". A skip is a verdict, not an
+        absence — the pair was assessed and found unprobeable by design.
+        """
+        with self._lock:
+            return dict(self._skipped)
+
     def _skip_reason(self, t: dict) -> str:
         """Return why this pair must NOT be probed, or '' to proceed.
 
         HAZARD 7 (below) is the expensive one: a probe is a BILLED request, and
         the pairs that most need probing are exactly the ones nothing calls.
         """
+        # A stdio wire (agy_acp) has no HTTP endpoint to call. Probing it would
+        # mean spawning the vendor binary and burning a subscription turn every
+        # interval; that is neither cheap nor what this prober is for. Report it
+        # as unassessable-by-probe instead of probing, so the pair is VISIBLE with
+        # an honest reason rather than absent (the old behaviour) or faked green.
+        if str(t.get("wire") or "").lower() in ("agy_acp", "acp") or not t.get("base_url"):
+            return ("stdio wire (agy_acp) — not HTTP-probeable; health comes from real "
+                    "turns, not a synthetic probe")
         if self._breaker is None:
             return "no circuit breaker"
         # peek(), never get_health(): get_health() CREATES a health entry, and a

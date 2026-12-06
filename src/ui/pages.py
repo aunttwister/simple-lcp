@@ -911,6 +911,37 @@ def render_traffic_page(config, engine=None, params=None, headers=None) -> str:
     return render_page("pages/traffic.html", config, engine, **ctx)
 
 
+def render_conversation_standalone(config, engine=None, params=None,
+                                   headers=None) -> str:
+    """One conversation, full window — the panel's "Pop out" target.
+
+    Deliberately renders the SAME aside + script as the /traffic lane, so the
+    two views cannot drift. Only the shell differs: no table, and the aside is
+    the flow root (see the template's ``body.conv-standalone`` rules).
+    """
+    from .render import render_page
+    params = dict(params or {})
+    cid = str(params.get("cid") or "").strip()
+    name = None
+    if cid:
+        # The title is a nicety; a missing/invalid cid still renders the shell so
+        # the window is never a blank page (it shows its own empty state).
+        try:
+            from ..api import conv_store
+            for c in conv_store.list_conversations({"q": cid, "per": 5}).get("conversations", []):
+                if c.get("id") == cid:
+                    name = c.get("name")
+                    break
+        except Exception:
+            name = None
+    return render_page("pages/conversation_standalone.html", config, engine,
+                       # `tab` is what gates sections/sec_conversations_script.html.
+                       # The pop-out renders that same script (one implementation),
+                       # so the context must carry the tab the gate looks for.
+                       active_page="traffic", tab="conversations",
+                       cid=cid, conv_name=name)
+
+
 def render_spend_page(config, engine=None, params=None) -> str:
     """Unified Spend & Alerts page (?tab=usage|budgets|alerts)."""
     from .render import render_page

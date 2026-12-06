@@ -210,6 +210,15 @@
          aria-hidden="true"></div>
     <div class="conv-panel-head">
       <h3 class="conv-panel-title" id="convPanelTitle">Conversation</h3>
+      {# Pop-out: the panel is a 380px lane with a lot of transcript in it. This
+         opens the SAME transcript in its own window (a real browser window, so
+         it can be dragged to a second monitor and sized freely). It is a link
+         with a target, not a JS-only button, so middle-click / ctrl-click open
+         it just like any other link and it keeps working with the script off. #}
+      <a class="btn-sm conv-panel-popout" id="convPanelPopout"
+         href="/conversations/view" target="lcp-conversation"
+         rel="noopener" aria-label="Open this conversation in a new window"
+         title="Open in a new window">Pop out</a>
       <button type="button" class="btn-sm conv-panel-close" id="convPanelClose"
               aria-label="Clear panel" title="Clear the panel selection and transcript">Clear</button>
     </div>

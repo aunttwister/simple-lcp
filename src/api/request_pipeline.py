@@ -19,13 +19,19 @@ from typing import Any, Callable, TypeVar
 from .capabilities import prepare_body
 from .circuit_breaker import get_circuit_breaker
 from .cost_plugins import get_registry
-from .cost_plugins.base import select_rates
+from .cost_plugins.base import (
+    select_rates,
+    is_embedded_quota_error,
+    embedded_quota_reason,
+    streamed_quota_banner,
+)
 from .runtime import resolve_service
 from . import inflight as in_flight
 from .exceptions import (
     AllProvidersFailedError,
     ConfigError,
     ProviderAtCapacityError,
+    ProviderBudgetExceededError,
     ProviderAuthError,
     ProviderBadRequestError,
     ProviderFirstByteTimeoutError,
@@ -953,9 +959,31 @@ def calculate_cost(provider: str, model: str, body: dict, response_body: dict | 
 #: commandcode (which answers 403 on /chat/completions for those models).
 OPENAI_WIRE = "openai"
 ANTHROPIC_WIRE = "anthropic"
+#: LCP speaks ACP to Google's own `agy` binary over stdio; no HTTP hop exists.
+AGY_ACP_WIRE = "agy_acp"
 
 
-def _select_wire_format(provider_cfg: dict, body: dict) -> str:
+def _provider_row(provider_cfg: dict, config: Any = None) -> dict:
+    """The provider's own config entry, or ``{}``.
+
+    The ``provider_cfg`` handed to ``forward_request`` is a CHAIN STEP
+    (``{provider, model, base_url, first_byte_timeout}``): it does NOT carry the
+    provider row's settings. Anything configured per provider — ``wire``,
+    ``interactive_only``, limits — has to be read from ``config.providers[name]``
+    or it never reaches the wire. Same trap, same remedy as
+    ``_upstream_read_timeout``.
+    """
+    name = provider_cfg.get("provider") if isinstance(provider_cfg, dict) else None
+    if not name or config is None:
+        return {}
+    providers = getattr(config, "providers", None)
+    if providers is None:
+        providers = (getattr(config, "raw", None) or {}).get("providers")
+    row = (providers or {}).get(name)
+    return row if isinstance(row, dict) else {}
+
+
+def _select_wire_format(provider_cfg: dict, body: dict, config: Any = None) -> str:
     """Pick the wire format for this hop.
 
     An explicit ``wire`` key on the provider step wins (``anthropic``/``messages``
@@ -967,10 +995,25 @@ def _select_wire_format(provider_cfg: dict, body: dict) -> str:
     historical behavior.
     """
     override = provider_cfg.get("wire") if isinstance(provider_cfg, dict) else None
+    if not override:
+        # Fall back to the provider ROW: a UI preset stores "wire": "agy_acp"
+        # there, and chain steps never repeat it.
+        override = _provider_row(provider_cfg, config).get("wire")
     if isinstance(override, str):
         value = override.strip().lower()
         if value in ("anthropic", "messages", "anthropic_messages", "anthropic_messages_api"):
             return ANTHROPIC_WIRE
+        if value in ("agy", "agy_acp", "agy-acp", "acp", "antigravity"):
+            return AGY_ACP_WIRE
+        # No ``codeassist`` wire exists in this codebase: the Gemini subscription
+        # is served by the agy binary over stdio ACP (handled above), so these
+        # spellings always meant "the subscription wire". They previously returned
+        # an UNDEFINED ``CODEASSIST_WIRE`` and raised NameError on any provider
+        # that used them — proven by calling this function with wire="codeassist".
+        # ``gemini_api`` must NOT be listed here: it is an HTTP vendor and rides
+        # the OpenAI wire, selected by its own explicit "openai"/default path.
+        if value in ("codeassist", "code_assist", "code-assist", "gemini", "gemini_sub"):
+            return AGY_ACP_WIRE
         if value in ("openai", "chat", "chat_completions", "openai_chat"):
             return OPENAI_WIRE
     model = ""
@@ -1011,6 +1054,81 @@ class _RelayStream:
             close()
 
 
+def _prepend_chunk(reader: Any, head: Any) -> Any:
+    """Re-emit a peeked first chunk as the head of a stream reader, so a
+    quota-inspected (but clean) stream is delivered unchanged after the peek.
+
+    Preserves the ``_RelayStream`` close/upstream_reader contract so the
+    handler's cancel-on-disconnect path still reaches the raw upstream socket.
+    """
+    if head is None:
+        return reader
+    inner = iter(reader)
+    upstream = getattr(reader, "upstream_reader", None)
+
+    def _gen():
+        yield head
+        yield from inner
+
+    wrapped = _RelayStream(_gen(), upstream) if upstream is not None else _gen()
+    return wrapped
+
+
+def _monitored_stream(reader: Any, head: Any, plugin, provider_name: str,
+                      base_url: str, profile_name: str, cb) -> Any:
+    """Deliver a stream untouched, then audit it once it has been consumed.
+
+    The first-chunk peek in ``try_chain`` catches a quota banner that LEADS the
+    stream, but a wire is free to emit a preamble chunk first (role delta,
+    keepalive, reasoning) — and once the handler is writing SSE to the client
+    the chain can no longer fail over: the bytes are gone. What made the
+    operator's quota banner look like "no failover" was exactly this: a 200
+    whose entire content was the warning, delivered as stream chunk two.
+
+    So let the response go out and audit the CONCATENATED content when the
+    reader is exhausted (or closed on a client disconnect). If the whole answer
+    was a quota banner, record a breaker failure for the pair — the next request
+    then fails over BEFORE the provider is touched, instead of every turn until
+    the quota window resets being poisoned.
+
+    Preserves the ``_RelayStream`` close/``upstream_reader`` contract so the
+    handler's cancel-on-disconnect path still reaches the raw upstream socket.
+    """
+    inner = iter(reader)
+    upstream = getattr(reader, "upstream_reader", None)
+    buf: list[bytes] = []
+
+    def _gen():
+        try:
+            if head is not None:
+                buf.append(head if isinstance(head, bytes) else str(head).encode("utf-8", "replace"))
+                yield head
+            for chunk in inner:
+                buf.append(chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace"))
+                yield chunk
+        finally:
+            try:
+                reason = streamed_quota_banner(plugin, b"".join(buf))
+                if reason:
+                    try:
+                        cb.record_failure(provider_name, base_url, profile_name,
+                                          error_type="ProviderCreditsError",
+                                          error_reason=f"streamed quota banner: {reason}")
+                    except Exception:  # noqa: BLE001 — breaker is not the response path
+                        pass
+                    logger.warning(
+                        "chain_stream_quota_banner",
+                        profile=profile_name,
+                        provider=provider_name,
+                        reason=reason,
+                    )
+            except Exception:  # noqa: BLE001 — an audit must never break the stream
+                pass
+
+    wrapped = _RelayStream(_gen(), upstream) if upstream is not None else _gen()
+    return wrapped
+
+
 def close_upstream_stream(reader: Any) -> None:
     """Close a streaming relay and the RAW upstream reader behind it. Never raises.
 
@@ -1037,7 +1155,7 @@ def close_upstream_stream(reader: Any) -> None:
 
 
 def forward_request(provider_cfg: dict, body: dict, config, session_id: str | None = None,
-                    client_socket: Any = None):
+                    client_socket: Any = None, headers: Any = None):
     """Forward a request to a provider.
 
     If body['stream'] is True, returns (chunk_iterable, status_code) where
@@ -1093,9 +1211,20 @@ def forward_request(provider_cfg: dict, body: dict, config, session_id: str | No
     # to the pre-Anthropic implementation (same URL, same headers in the same
     # order, same payload) — production risk has to be confined to the new
     # branch. tests/test_wire_anthropic.py asserts exactly that.
-    wire = _select_wire_format(provider_cfg, body)
+    wire = _select_wire_format(provider_cfg, body, config)
     anthropic_wire = wire == ANTHROPIC_WIRE
     wire_model = body.get("model") or provider_cfg.get("model") or ""
+
+    if wire == AGY_ACP_WIRE:
+        # ACP: no HTTP hop exists. Spawn the official agy binary, speak JSON-RPC
+        # over stdio, and synthesise the OpenAI shape around its turn. The
+        # caller's headers ride along because the interactive gate reads them
+        # (X-LCP-Interactive); nothing else about them reaches agy.
+        from .wire_agy_acp import forward_agy_acp
+        # interactive_only lives on the provider row, never on the step.
+        acp_cfg = {**_provider_row(provider_cfg, config), **provider_cfg}
+        return forward_agy_acp(acp_cfg, body, headers=headers,
+                               read_timeout=_upstream_read_timeout(provider_cfg, config))
 
     if anthropic_wire:
         # Anthropic Messages API: POST {base}/messages with x-api-key +
@@ -1397,7 +1526,9 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
               session_id: str | None = None,
               on_step=None,
               self_token: str | None = None,
-              client_socket: Any = None) -> tuple[dict | Any, int, str, str]:
+              client_socket: Any = None,
+              headers: Any = None,
+              budget_gate=None) -> tuple[dict | Any, int, str, str]:
     """Try each provider in the chain. Returns (response, status, provider, model).
 
     ``warning_sink`` (optional): a list that receives human-readable warnings
@@ -1423,12 +1554,20 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
     ``client_socket`` (optional): the caller's connection, handed to every
     streaming attempt so a disconnect during a silent upstream is noticed
     immediately instead of after the read timeout.
+
+    ``budget_gate`` (optional): ``budget_gate(provider) -> budget_name | None``,
+    called once per chain step. A name means a provider-scoped budget with
+    action='block' has run out, and the step is skipped so the chain falls
+    through to a provider with headroom. None disables the gate entirely, which
+    is what a caller without a ledger (and every existing test) gets.
     """
     # Pass ``client_socket`` only when there IS one, so a caller (or a test stub)
     # that never supplies a socket sees exactly the pre-2026-11-27 call shape.
     _forward_kwargs: dict = {"session_id": session_id}
     if client_socket is not None:
         _forward_kwargs["client_socket"] = client_socket
+    if headers is not None:
+        _forward_kwargs["headers"] = headers
 
     cb = resolve_service("circuit_breaker", fallback=get_circuit_breaker)
     # Work on a COPY of the chain — a dynamic-router override must never mutate
@@ -1452,6 +1591,11 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
     # (2026-11-26). Tracked separately from failures: a full provider has not FAILED,
     # so it must not be recorded as a failure nor latched degraded.
     capacity_skipped = 0
+    # Steps skipped because a provider-scoped budget with action='block' has run out
+    # (alembic 044). Tracked apart from failures for the same reason as capacity: a
+    # vendor that reached its cap has not FAILED, so the breaker must not latch it and
+    # the chain should fall through to the next provider.
+    budget_skipped = 0
     # Steps skipped *before the wire* because the provider cannot serve this request shape at all
     # (e.g. a json_schema response_format against a text-only provider). Like a rejection, this
     # means "no provider here can answer this", not "the gateway is broken".
@@ -1588,6 +1732,35 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
             errors.append(f"{provider_name}: circuit breaker open")
             continue
 
+        # Provider budget gate (alembic 044, 2026-12-05). A provider-scoped budget bounds
+        # ONE vendor's spend. It is enforced here, per step, for the same reason the
+        # capacity ceiling is: a chain spans providers, so blocking the whole request
+        # because one vendor ran out would silence the fallbacks too — which is not what
+        # a cap is for. `budget_gate` is supplied by the caller (the handler owns the
+        # database); when absent, gating is simply off, so the pipeline stays usable by
+        # any caller that has no ledger.
+        if budget_gate is not None:
+            try:
+                _blocking = budget_gate(provider_name)
+            except Exception as e:  # noqa: BLE001 — a gate lookup must never drop traffic
+                logger.warning(
+                    "provider_budget_gate_error",
+                    provider=provider_name,
+                    profile=profile_name,
+                    error=str(e),
+                )
+                _blocking = None
+            if _blocking:
+                budget_skipped += 1
+                logger.warning(
+                    "provider_skipped_budget",
+                    provider=provider_name,
+                    profile=profile_name,
+                    budget=_blocking,
+                )
+                errors.append(f"{provider_name}: budget '{_blocking}' exhausted")
+                continue
+
         # Provider capacity gate (2026-11-26). The provider is the resource, so its
         # declared ceiling is enforced HERE, beside the breaker, on every attempt that is
         # about to consume a slot. Congestion is handled exactly like every other reason a
@@ -1723,6 +1896,41 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                 retry_cfg,
             )
             hop_ms = int((time.time() - t0) * 1000)
+            # A provider may answer an exhausted quota as HTTP 200 with the
+            # warning INSIDE the body content (Antigravity/gemini-sub: "Individual
+            # quota reached..."). forward_request only classifies NON-2xx into
+            # typed errors, so a quota-in-200 would otherwise be recorded
+            # success=1 / chain_success and the chain would never fail over.
+            # Detection consults the provider's plugin (extensible markers via
+            # embedded_quota_markers), so each plugin declares its own wording.
+            streaming_flag = bool(body.get("stream", False))
+            if not streaming_flag and is_embedded_quota_error(plugin, resp):
+                raise ProviderCreditsError(embedded_quota_reason(plugin, resp))
+            if streaming_flag:
+                # Streaming: the reader is consumed by the handler, so try_chain
+                # never sees its bytes. Peek the FIRST chunk here; if it embeds
+                # a quota warning, raise so the same except block fails over
+                # before the handler writes anything to the client. Otherwise
+                # re-emit the peeked chunk as the head of the stream.
+                if not isinstance(resp, dict):  # an actual iterable reader
+                    try:
+                        first_chunk = next(resp)
+                    except StopIteration:
+                        first_chunk = None
+                    except Exception:  # noqa: BLE001 — peek must never kill a stream
+                        first_chunk = None
+                    if first_chunk and is_embedded_quota_error(plugin, first_chunk):
+                        raise ProviderCreditsError(embedded_quota_reason(plugin, first_chunk))
+                    # Not a banner in the head chunk — but a wire may emit a
+                    # preamble (role delta / keepalive) before the warning, and
+                    # once the handler is streaming to the client failover is
+                    # impossible. _monitored_stream delivers this response
+                    # untouched and audits the CONCATENATED content at
+                    # end-of-stream, tripping the breaker for the pair so the
+                    # NEXT request fails over instead of being poisoned too.
+                    resp = _monitored_stream(resp, first_chunk, plugin,
+                                             provider_name, base_url,
+                                             profile_name, cb)
             cb.record_success(provider_name, base_url, profile_name)
             logger.info(
                 "chain_success",
@@ -1867,6 +2075,17 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
             f"{'; '.join(errors)}"
         )
 
+    if attempted == 0 and budget_skipped and budget_skipped == chain_len:
+        logger.warning(
+            "all_providers_over_budget",
+            profile=profile_name,
+            steps=chain_len,
+        )
+        raise ProviderBudgetExceededError(
+            f"All {chain_len} provider(s) in profile {profile_name} are over their spending "
+            f"budget: {'; '.join(errors)}"
+        )
+
     raise AllProvidersFailedError(f"All providers failed for {profile_name}: {'; '.join(errors)}")
 
 
@@ -1901,7 +2120,8 @@ def record_cost(engine, profile: str, model: str, provider: str, cost_info: dict
                 error_detail: str | None = None,
                 conversation_id: str | None = None,
                 agent_generated: bool | None = None,
-                agent_identity: str | None = None) -> None:
+                agent_identity: str | None = None,
+                api_key_id: int | None = None) -> None:
     """Record cost data to SQLite and track against budgets.
 
     ``conversation_id`` (optional): the client's real per-conversation id
@@ -1909,6 +2129,10 @@ def record_cost(engine, profile: str, model: str, provider: str, cost_info: dict
     decisions written during this call, so the unified Conversations view can
     group request + provider logs by conversation. NULL (no header present /
     legacy) is later covered by the deterministic burst backfill.
+
+    ``api_key_id`` (optional, alembic 044): the virtual key that authenticated this
+    call, stamped so a key-scoped budget can sum real spend instead of carrying a
+    counter. NULL for unauthenticated calls and for rows written before 044.
 
     ``agent_generated`` / ``agent_identity`` (optional): the caller's own declaration
     (``X-Agent-Generated`` / ``X-Agent-Identity``). Stored as a **tri-state** —
@@ -1949,6 +2173,7 @@ def record_cost(engine, profile: str, model: str, provider: str, cost_info: dict
             registry_version=identity["registry_version"],
             agent_generated=generated_flag,
             agent_identity=(agent_identity or None),
+            api_key_id=api_key_id,
         )
         session.add(req)
         session.commit()

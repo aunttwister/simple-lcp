@@ -65,6 +65,7 @@ from .api.common import (  # noqa: E402, F401
     _cost_plugins_component,
     _wire_provider_plugin,
     _unwire_provider_plugin,
+    _provision_identity_for,
     validate_routing_rules,
 )
 from .api import (  # noqa: E402, F401

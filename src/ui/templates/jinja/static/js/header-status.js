@@ -10,7 +10,14 @@
   var liveEl = document.getElementById('gwStatusLive');
   if (!pill || !dot || !healthEl) return;
 
+  // A hidden tab does not need to know the gateway is healthy. This poll ran
+  // unconditionally every 15 s in every open tab, so ten tabs left behind in
+  // the morning were 40 requests a minute forever, each of which runs the
+  // provider-health aggregation. Skipping while hidden and refreshing the
+  // moment the tab is shown keeps the pill equally current the only time it is
+  // read.
   function refreshGatewayPill() {
+    if (document.hidden) return;
     Promise.all([
       fetch('/health').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
       fetch('/api/in-progress').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
@@ -57,5 +64,9 @@
   }
 
   refreshGatewayPill();
-  setInterval(refreshGatewayPill, 15000);
+  LCPUI.everyVisible(15000, refreshGatewayPill);
+  // Returning to a tab must not wait up to 15 s for the next tick.
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) refreshGatewayPill();
+  });
 })();

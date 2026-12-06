@@ -6,6 +6,7 @@ import base64
 import ipaddress
 import json
 import os
+import time
 from datetime import timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import urlparse, parse_qs
@@ -282,11 +283,91 @@ class HealthEndpoints:
 
     # ── Provider health / failover / failure endpoints ────────────────────
 
+    def _uptime_windows(self) -> dict:
+        """Return uptime %, totals and failure breakdown for ALL pairs at once.
+
+        One pass over the three windows instead of seven SQL round trips per
+        provider/profile pair. The old shape called ``_uptime_for`` three times
+        (each opening its own session and running two COUNTs) plus
+        ``_failure_breakdown`` for every pair: ~7 queries × ~20 pairs = ~140
+        statements, each a full scan of the ``requests`` table, which measured
+        2.64 s on the live box with 189k rows and no index on
+        ``(provider, profile, timestamp)``.
+
+        Returns ``{(provider, profile): {"uptime_24h":%, "uptime_7d":%,
+        "uptime_30d":%, "failures_24h": {error_type: count}}}``. A pair with no
+        rows in a window is absent from the dict; the caller keeps its existing
+        100.0 default so an idle provider still reads as healthy.
+        """
+        from sqlalchemy import and_, case, func
+
+        now = _ep.datetime.now(timezone.utc)
+        cut_24 = (now - timedelta(hours=24)).isoformat()
+        cut_7d = (now - timedelta(hours=24 * 7)).isoformat()
+        cut_30d = (now - timedelta(hours=24 * 30)).isoformat()
+        out: dict = {}
+        try:
+            with _ep.get_session(self.engine) as session:
+                # One grouped scan: three windowed totals + their success
+                # counts, grouped by the pair. SUM(CASE…) is cheaper than three
+                # separate queries because the table is read once.
+                rows = session.query(
+                    RequestModel.provider,
+                    RequestModel.profile,
+                    func.sum(case((RequestModel.timestamp >= cut_30d, 1), else_=0)),
+                    func.sum(case((and_(RequestModel.timestamp >= cut_30d,
+                                        RequestModel.success == 1), 1), else_=0)),
+                    func.sum(case((RequestModel.timestamp >= cut_7d, 1), else_=0)),
+                    func.sum(case((and_(RequestModel.timestamp >= cut_7d,
+                                        RequestModel.success == 1), 1), else_=0)),
+                    func.sum(case((RequestModel.timestamp >= cut_24, 1), else_=0)),
+                    func.sum(case((and_(RequestModel.timestamp >= cut_24,
+                                        RequestModel.success == 1), 1), else_=0)),
+                ).filter(
+                    RequestModel.timestamp >= cut_30d
+                ).group_by(RequestModel.provider, RequestModel.profile).all()
+
+                def _pct(total, ok):
+                    total = int(total or 0)
+                    if total == 0:
+                        return None
+                    return round(int(ok or 0) / total * 100, 2)
+
+                for prov, prof, t30, o30, t7, o7, t24, o24 in rows:
+                    out[(prov, prof)] = {
+                        "uptime_24h": _pct(t24, o24),
+                        "uptime_7d": _pct(t7, o7),
+                        "uptime_30d": _pct(t30, o30),
+                        "failures_24h": {},
+                    }
+
+                # Failure breakdown for the last 24 h, same session.
+                frows = session.query(
+                    RequestModel.provider,
+                    RequestModel.profile,
+                    RequestModel.error_type,
+                    func.count(RequestModel.id),
+                ).filter(
+                    RequestModel.timestamp >= cut_24,
+                    RequestModel.success == 0,
+                ).group_by(
+                    RequestModel.provider, RequestModel.profile, RequestModel.error_type
+                ).all()
+                for prov, prof, etype, cnt in frows:
+                    cell = out.setdefault((prov, prof), {
+                        "uptime_24h": None, "uptime_7d": None,
+                        "uptime_30d": None, "failures_24h": {},
+                    })
+                    cell["failures_24h"][etype or "unknown"] = int(cnt)
+        except Exception:  # noqa: BLE001 — a broken query must not 500 the page
+            logger.warning("uptime_windows_failed", error=True)
+        return out
+
     def _uptime_for(self, provider: str, profile: str, window_hours: int) -> float:
         """Return uptime % for a provider+profile over a rolling window.
 
-        Computed from the persisted ``requests`` table: successes / total.
-        Returns 100.0 when there are no requests in the window.
+        Kept for callers/tests that need a single figure; the provider-health
+        endpoint uses :meth:`_uptime_windows` so it reads the table once.
         """
         from sqlalchemy import func
         cutoff = (_ep.datetime.now(timezone.utc) - timedelta(hours=window_hours)).isoformat()
@@ -329,15 +410,39 @@ class HealthEndpoints:
             return {}
         return {r[0] or "unknown": int(r[1]) for r in rows}
 
-    def _serve_providers_health_api(self):
-        """GET /api/providers/health — all provider health with uptime + failures."""
+    # The payload is two grouped queries over an indexed table plus a breaker
+    # walk — 40-60 ms — but the admin health page polls it every 10-15 s, so a
+    # short TTL serves most polls from memory. Long enough to collapse a page's
+    # burst of parallel fetches, short enough that a breaker transition shows
+    # within one poll interval. ?refresh=1 bypasses it (the UI's reload button).
+    _HEALTH_CACHE_TTL = 5.0
+    _health_cache: tuple[float, dict] | None = None
+
+    def _build_providers_health_payload(self) -> dict:
         cb = _ep.resolve_service("circuit_breaker", fallback=_ep.get_circuit_breaker)
-        summary = {"total": 0, "healthy": 0, "degraded": 0, "dead": 0}
+        summary = {"total": 0, "healthy": 0, "degraded": 0, "dead": 0, "unprobeable": 0}
         providers_out: dict[str, dict] = {}
+        # Every uptime % and 24 h failure breakdown for every pair, in two
+        # grouped queries. This used to be ~7 full-table scans per pair.
+        windows = self._uptime_windows()
 
         for key, h in cb.get_all_health().items():
             provider, url, profile = key
             status = h["status"]
+
+            def _w(field, default):
+                """Windowed figure for THIS pair, falling back to the old default.
+
+                ``None`` from ``_uptime_windows`` means "no rows in the window",
+                which is the same meaning the pre-batch code gave 100.0 (nothing
+                was called, so nothing failed).
+                """
+                cell = windows.get((provider, profile))
+                if not cell:
+                    return default
+                val = cell.get(field)
+                return default if val is None else val
+
             summary["total"] += 1
             if status == "healthy":
                 summary["healthy"] += 1
@@ -378,13 +483,63 @@ class HealthEndpoints:
                 "last_failure": h["last_failure"],
                 "last_failure_reason": h.get("last_failure_reason"),
                 "tripped_until": tripped_until,
-                "uptime_24h": self._uptime_for(provider, profile, 24),
-                "uptime_7d": self._uptime_for(provider, profile, 24 * 7),
-                "uptime_30d": self._uptime_for(provider, profile, 24 * 30),
-                "failures_24h": self._failure_breakdown(provider, profile, 24),
+                "uptime_24h": _w("uptime_24h", 100.0),
+                "uptime_7d": _w("uptime_7d", 100.0),
+                "uptime_30d": _w("uptime_30d", 100.0),
+                "failures_24h": _w("failures_24h", {}),
             }
 
-        self._send_json({"summary": summary, "providers": providers_out})
+        # A pair the prober deliberately does NOT probe (a stdio wire has no HTTP
+        # endpoint to call) must still appear. It is not healthy — nothing
+        # answered — and it is not absent: it was assessed and found
+        # unprobeable by design. Without this, Provider Health showed "no data"
+        # for gemini-sub forever, which reads as "the monitor is broken" rather
+        # than "this provider cannot be probed".
+        try:
+            prober = self._prober()
+            for (prov, url, prof), why in prober.skipped_pairs().items():
+                key = f"{prov}/{prof}"
+                if key in providers_out:
+                    continue
+                summary["total"] += 1
+                summary["unprobeable"] += 1
+                providers_out[key] = {
+                    "provider": prov,
+                    "profile": prof,
+                    "base_url": url,
+                    "status": "unprobeable",
+                    "manual_override": None,
+                    "failures": 0,
+                    "last_success": None,
+                    "last_failure": None,
+                    "last_failure_reason": why,
+                    "tripped_until": None,
+                    "uptime_24h": None,
+                    "uptime_7d": None,
+                    "uptime_30d": None,
+                    "failures_24h": {},
+                }
+        except Exception:  # noqa: BLE001 — never 500 the health page
+            pass
+
+        return {"summary": summary, "providers": providers_out}
+
+    def _serve_providers_health_api(self):
+        """GET /api/providers/health — all provider health with uptime + failures.
+
+        Served from a 5 s TTL cache (see _HEALTH_CACHE_TTL); ?refresh=1 rebuilds.
+        """
+        qs = parse_qs(urlparse(self.path).query)
+        now = time.monotonic()
+        cached = HealthEndpoints._health_cache
+        if qs.get("refresh", ["0"])[0] not in ("1", "true") and cached is not None:
+            built_at, payload = cached
+            if (now - built_at) < HealthEndpoints._HEALTH_CACHE_TTL:
+                self._send_json(payload)
+                return
+        payload = self._build_providers_health_payload()
+        HealthEndpoints._health_cache = (now, payload)
+        self._send_json(payload)
 
     def _serve_provider_failures_api(self, name: str):
         """GET /api/providers/{name}/failures?window=24h|7d|30d — breakdown by error_type."""

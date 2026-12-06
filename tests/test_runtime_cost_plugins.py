@@ -33,11 +33,31 @@ class _ShutdownRecorderPlugin(CostPlugin):
 
 @pytest.fixture
 def rt(monkeypatch):
-    """A Runtime with the cost_plugins component started, runtime bound."""
+    """A Runtime with the cost_plugins component started, runtime bound.
+
+    The optional vendors (deepseek/opencode/commandcode/gemini) are opt-in, so
+    this fixture also publishes a settings store that has them all switched on —
+    these tests exercise component behaviour, not the toggles themselves
+    (tests/test_plugin_toggles.py owns those).
+    """
     from src.api import cost_plugins as cp
     import src.api.cost_plugins.base as base_mod
+
+    class _AllOn:
+        def get(self, key, default=None):
+            if key.endswith("enabled"):
+                return ["local", "llamacpp", "anthropic", "deepseek",
+                        "opencode", "commandcode", "gemini"]
+            return default
+
+        def set(self, key, value):
+            return None
+
+    monkeypatch.setattr(base_mod, "_settings_store_for_tests", _AllOn(), raising=False)
     rt = Runtime(engine=object())
-    rt.register(CostPluginsComponent())
+    comp = CostPluginsComponent()
+    comp._settings = _AllOn()
+    rt.register(comp)
     rt.start()
     cp.bind_runtime(rt)
     yield rt
@@ -97,13 +117,44 @@ def test_shutdown_runs_plugin_on_shutdown_disposers(monkeypatch):
 def test_component_active_with_engine_none(monkeypatch):
     """'engine' is a ROOT key — always satisfiable. With no engine supplied,
     the component still starts and plugins operate engine-less (matching the
-    legacy behavior of engine=None construction)."""
+    legacy behavior of engine=None construction).
+
+    With NO settings store published the toggle set is unknowable, and the
+    component fails OPEN: unwiring a vendor the account actually uses silently
+    drops its cost rows while the provider keeps serving traffic. "Off" must be
+    an explicit operator decision, so a missing store cannot mean it.
+    """
     rt = Runtime()
     rt.register(CostPluginsComponent())
     rt.start()
     assert rt.is_active("cost_plugins") is True
     reg = rt.resolve("cost_plugins").registry
-    assert reg.for_provider("opencode")._engine is None
+    assert reg.for_provider("opencode") is not None
+    assert reg.for_provider("llamacpp") is not None
+
+
+def test_an_explicit_toggle_list_still_gates_a_vendor(monkeypatch):
+    """The fail-open above must not become "always on" once storage answers."""
+    import src.api.cost_plugins.base as base_mod
+
+    class _OnlyLocal:
+        def get(self, key, default=None):
+            if key.endswith("enabled"):
+                return ["local", "llamacpp", "anthropic"]
+            return default
+
+        def set(self, key, value):
+            return None
+
+    monkeypatch.setattr(base_mod, "_settings_store_for_tests", _OnlyLocal(), raising=False)
+    rt = Runtime(engine=object())
+    comp = CostPluginsComponent()
+    comp._settings = _OnlyLocal()
+    rt.register(comp)
+    rt.start()
+    reg = rt.resolve("cost_plugins").registry
+    assert reg.for_provider("opencode") is None
+    assert reg.for_provider("llamacpp") is not None
 
 
 def test_bind_runtime_cleared_returns_legacy(monkeypatch):

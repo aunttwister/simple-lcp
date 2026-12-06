@@ -5,7 +5,11 @@
     <span class="sc-pill accent">Pre-flight enforced</span>
   </div>
   <p class="sc-help">
-    Cap spend for a specific profile or across the entire gateway. Choose <b>Log &amp; Alert</b> to notify on threshold crossings, or <b>Block (429)</b> for a hard stop.
+    Cap spend for a specific profile, a specific provider, or across the entire gateway. Choose <b>Log &amp; Alert</b> to notify on threshold crossings, or <b>Block</b> for a hard stop.
+    <br>
+    <b>Provider scope</b> caps one vendor without silencing the rest: when it runs out, that provider's step is skipped and the chain falls through to the next provider. A <b>profile</b> or <b>key</b> block refuses the whole request.
+    <br>
+    <b>Measure it the way the vendor bills you.</b> A per-token API (deepseek, gemini-api) is capped in <b>USD</b>, summed from the request ledger over the period — a Monthly cap resets by itself at the start of each UTC month. A subscription allowance (opencode, commandcode, gemini-sub) is capped as a <b>% of the vendor's own window</b>, because its tokens have no per-token price: at 85% on the 5-hour window, LCP stops routing to it and fails over. A percentage cap needs a provider and a window, and is treated as not reached whenever the vendor's reading is missing, stale, or for a window that has already reset.
   </p>
   <div class="sc-form-grid">
     <div class="sc-field">
@@ -22,21 +26,46 @@
       </select>
     </div>
     <div class="sc-field">
-      <label for="bgtAmount">Cap (USD)</label>
-      <input id="bgtAmount" type="number" min="0.01" step="0.50" placeholder="50.00">
+      <label for="bgtProvider">Scope (provider)</label>
+      <select id="bgtProvider">
+        <option value="">All providers</option>
+        {% for name in providers %}
+        <option value="{{ name }}">{{ name }}</option>
+        {% endfor %}
+      </select>
     </div>
     <div class="sc-field">
+      <label for="bgtUnit">Cap measured in</label>
+      <select id="bgtUnit" onchange="bgtUnitChanged()">
+        <option value="usd">USD — money spent (API keys: deepseek, gemini-api)</option>
+        <option value="pct">% of vendor allowance (plans: opencode, commandcode, gemini-sub)</option>
+      </select>
+    </div>
+    <div class="sc-field">
+      <label for="bgtAmount" id="bgtAmountLabel">Cap (USD)</label>
+      <input id="bgtAmount" type="number" min="0.01" step="0.50" placeholder="50.00">
+    </div>
+    <div class="sc-field" id="bgtPeriodField">
       <label for="bgtPeriod">Period</label>
       <select id="bgtPeriod">
         <option value="monthly">Monthly</option>
         <option value="total">Total (lifetime)</option>
       </select>
     </div>
+    <div class="sc-field" id="bgtWindowField" style="display:none">
+      <label for="bgtWindow">Allowance window</label>
+      <select id="bgtWindow">
+        <option value="five_hour">5-hour rolling</option>
+        <option value="daily">Daily</option>
+        <option value="weekly">Weekly</option>
+        <option value="monthly">Monthly</option>
+      </select>
+    </div>
     <div class="sc-field">
       <label for="bgtAction">On breach</label>
       <select id="bgtAction">
         <option value="log">Log &amp; Alert</option>
-        <option value="block">Block (HTTP 429)</option>
+        <option value="block">Block (hard stop)</option>
       </select>
     </div>
     <div class="sc-field">
@@ -52,12 +81,12 @@
 
 <div class="table-wrap">
   <table>
-    <caption class="sr-only">Configured spend budgets across profiles and keys.</caption>
+    <caption class="sr-only">Configured spend budgets across providers, profiles and keys.</caption>
     <thead>
       <tr>
         <th scope="col">Budget</th>
         <th scope="col">Scope</th>
-        <th scope="col">Period</th>
+        <th scope="col">Window</th>
         <th scope="col">Utilization</th>
         <th scope="col" class="num">Spend / Cap</th>
         <th scope="col">Action</th>

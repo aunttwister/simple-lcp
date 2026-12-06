@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import ipaddress
 import json
 import os
@@ -44,10 +45,43 @@ class DashboardEndpoints:
         return {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
 
     def _send_html(self, html: str):
+        """Send a rendered page, revalidatable.
+
+        A page is dynamic, so it must not be cached blindly — but it usually has
+        not changed since the same operator last loaded it a minute ago, and the
+        body is now small enough (the per-page scripts moved to static assets)
+        that the remaining cost is mostly the round trip. A strong ETag over the
+        rendered bytes plus ``Cache-Control: no-cache`` (cache, but revalidate)
+        turns a repeat navigation into a 304 with no body, while any real change
+        — new numbers, a new tab, a new provider — changes the hash and sends the
+        page.
+        """
+        raw = html.encode("utf-8")
+        etag = '"' + hashlib.md5(raw, usedforsecurity=False).hexdigest() + '"'
+
+        inm = (self.headers.get("If-None-Match") or "").strip()
+        if inm and inm == etag:
+            try:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Vary", "Accept-Encoding, Cookie")
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+            return
+
+        body, enc_headers = self._encode_body(raw, "text/html")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Vary", "Accept-Encoding, Cookie")
+        for name, value in enc_headers.items():
+            self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(html.encode("utf-8"))
+        self.wfile.write(body)
 
     def _redirect(self, location: str, code: int = 302):
         """Send the visitor to the page that now owns this content (M2).
@@ -73,6 +107,17 @@ class DashboardEndpoints:
         """Server-rendered unified Traffic page (?tab=conversations|requests|decisions|evidence)."""
         from ...ui.pages import render_traffic_page
         self._send_html(render_traffic_page(self.config, self.engine, self._qs(), self._host_headers()))
+
+    def _serve_conversation_view_page(self):
+        """One conversation, full window — the panel's "Pop out" target.
+
+        ``?cid=`` picks the conversation. Deliberately NOT auth-gated separately
+        or rendered differently from the /traffic lane: it is the same aside and
+        the same script, so the pop-out cannot show something the lane would not.
+        """
+        from ...ui.pages import render_conversation_standalone
+        self._send_html(render_conversation_standalone(
+            self.config, self.engine, self._qs(), self._host_headers()))
 
     def _serve_spend_page(self):
         """Server-rendered unified Spend & Alerts page (?tab=usage|budgets|alerts)."""
@@ -135,13 +180,39 @@ class DashboardEndpoints:
         self._send_json(conversations_payload(self.config, self.engine, self._qs()))
 
     def _serve_conversation_messages_json(self):
-        """``/api/conversations/messages?cid=…`` — one conversation's transcript."""
+        """``/api/conversations/messages?cid=…`` — one conversation's transcript.
+
+        ``after=<seq>&limit=<n>`` is the live tail: rows newer than ``seq``,
+        oldest first, for the panel's poll while a conversation is open. Without
+        ``after`` the call is unchanged (the newest ``limit`` of the transcript).
+        A bad number is a 400, not a silent full fetch — a poll loop falling back
+        to the whole transcript on every tick is the failure this prevents.
+        """
         from ...api import conv_store
         cid = self._qs().get("cid")
         if not cid:
             self._send_json({"error": "cid required"}, 400)
             return
-        self._send_json(conv_store.messages_view(str(cid)))
+        qs = self._qs()
+        kwargs = {}
+        for key, default in (("limit", None), ("after", None), ("before", None)):
+            raw = qs.get(key)
+            if raw in (None, ""):
+                continue
+            try:
+                val = int(raw)
+            except (TypeError, ValueError):
+                self._send_json({"error": f"{key} must be an integer"}, 400)
+                return
+            if val < 0:
+                self._send_json({"error": f"{key} must not be negative"}, 400)
+                return
+            if default is not None and val == 0:
+                val = default
+            kwargs[key] = val
+        if "limit" in kwargs and not kwargs["limit"]:
+            kwargs.pop("limit")
+        self._send_json(conv_store.messages_view(str(cid), **kwargs))
 
     def _serve_conversation_audit_json(self):
         """``/api/conversations/audit?cid=…`` — what was done in a conversation."""

@@ -64,6 +64,9 @@ class LlamaCppCostPlugin(CostPlugin):
         return {
             "api_base": "http://localhost:8080/v1",
             "models": [],  # llama.cpp can serve any model
+            # Declare the TYPE so the saved row is typed even when its name is
+            # nothing like the vendor (a preset without one saves an untyped row).
+            "type": "local",
         }
 
     def get_supported_models(self) -> list[str]:

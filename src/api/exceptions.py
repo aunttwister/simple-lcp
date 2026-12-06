@@ -161,6 +161,24 @@ class AllProvidersFailedError(LCPError):
     client_message = "All configured providers failed to fulfill the request. Please try again shortly."
 
 
+class ProviderBudgetExceededError(LCPError):
+    """Every step in the chain is over a provider-scoped spending budget.
+
+    A budget with ``action='block'`` that ran out skips its provider per chain step
+    (so a chain with headroom elsewhere keeps serving). This is raised only when NO
+    step was left to try, i.e. the money really did run out, and it is deliberately
+    not an ``AllProvidersFailedError``: nothing is broken. 402 says "pay, or raise the
+    cap" instead of inviting a retry that will fail identically.
+    """
+
+    code = "LCP-4020"
+    status_code = 402
+    client_message = (
+        "All providers available to this profile are over their spending budget. "
+        "Raise or remove the budget, or route to another provider."
+    )
+
+
 class ProviderAtCapacityError(LCPError):
     """Every step in the chain is at its provider's declared concurrency ceiling.
 

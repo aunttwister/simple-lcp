@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.api.models import Budget, get_session
+from src.api.models import Budget, Request, get_session
 from src.server.endpoints import ProfileEndpoints
 
 
@@ -24,6 +24,25 @@ def profile_ep(temp_db):
     return ep
 
 
+def _spend(engine, *, profile=None, cost=0.0, provider="commandcode", key_id=None):
+    """Record real spend in the request ledger."""
+    from datetime import datetime, timezone
+    with get_session(engine) as session:
+        session.add(Request(
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            profile=profile, model="m", provider=provider, cost=cost,
+            api_key_id=key_id,
+        ))
+        session.commit()
+
+
+def _spent(engine, profile):
+    """Ledger total for a profile, over the budget's monthly window."""
+    from src.api import budget_scope
+    with get_session(engine) as session:
+        return budget_scope.spend_for(session, profile=profile, period="monthly")
+
+
 @pytest.fixture
 def seeded_profile_budget(profile_ep):
     """Create a profile budget in the same temp DB and return (engine, budget_id)."""
@@ -34,7 +53,7 @@ def seeded_profile_budget(profile_ep):
             key_id=None,
             profile="l2",
             amount=200.0,
-            current_spend=50.0,
+            current_spend=0.0,
             period="monthly",
             threshold_pct="50,80,90",
             action="block",
@@ -43,6 +62,9 @@ def seeded_profile_budget(profile_ep):
         session.add(budget)
         session.commit()
         budget_id = budget.id
+    # $50 of real spend, not a number on the budget row: since alembic 044 the row's
+    # current_spend is a cache and the ledger is the source of truth.
+    _spend(engine, profile="l2", cost=50.0)
     return engine, budget_id
 
 
@@ -150,7 +172,8 @@ class TestPutProfileBudget:
             b = session.get(Budget, budget_id)
             assert b.name == "Renamed Cap"
             assert b.amount == 200.0
-            assert b.current_spend == 50.0
+            # The row's counter is a cache now; the ledger is what the API reports.
+            assert _spent(engine, "l2") == 50.0
             assert b.action == "block"
             assert b.period == "monthly"
 

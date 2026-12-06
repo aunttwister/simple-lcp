@@ -34,10 +34,18 @@ def test_estimate_from_request():
     assert result["currency"] == "USD"
 
 def test_estimate_from_request_unknown_model():
-    """Unknown model falls back to deepseek pricing."""
+    """Unknown model is reported unpriced, never silently priced at deepseek rates."""
     result = estimate_from_request("nonexistent-model", [{"role": "user", "content": "hello"}], max_tokens=100)
     assert "estimated_total_cost" in result
-    assert result["estimated_total_cost"] > 0
+    assert result["estimated_total_cost"] == 0.0
+    assert result["priced"] is False
+
+
+def test_estimate_from_request_gemini_subscription_unpriced():
+    """A flat-rate subscription model (gemini) must not inherit deepseek pricing."""
+    result = estimate_from_request("gemini-4-neon", [{"role": "user", "content": "hello"}], max_tokens=100)
+    assert result["estimated_total_cost"] == 0.0
+    assert result["priced"] is False
 
 def test_count_tokens_vision_content():
     """Vision content blocks (content as list of dicts)."""
@@ -91,11 +99,13 @@ class TestEstimateCost:
         assert result["estimated_output_cost"] == 1.98
         assert result["estimated_total_cost"] == 2.64
 
-    def test_unknown_model_falls_back_to_default(self):
-        """Unknown models fall back to 0.66/1.98 pricing."""
+    def test_unknown_model_reported_unpriced(self):
+        """Unknown models are reported unpriced ($0), never priced at deepseek rates."""
         result = estimate_cost("nonexistent-model", 1_000_000, max_tokens=1_000_000)
-        assert result["estimated_input_cost"] == 0.66
-        assert result["estimated_output_cost"] == 1.98
+        assert result["estimated_input_cost"] == 0.0
+        assert result["estimated_output_cost"] == 0.0
+        assert result["estimated_total_cost"] == 0.0
+        assert result["priced"] is False
 
     def test_custom_pricing(self):
         """Custom pricing dict overrides defaults."""

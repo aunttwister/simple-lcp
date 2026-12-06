@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Optional, Any
+from typing import TYPE_CHECKING, Optional, Any, Callable
 
 from ..provider_type import type_of
 
@@ -306,6 +306,219 @@ class CostPlugin(ABC):
     def on_shutdown(self) -> None:
         """Called during graceful shutdown (not guaranteed)."""
 
+    # ── Response classification (optional) ────────────────────────────────
+    #
+    # A provider may answer an exhausted quota as HTTP 200 with the warning text
+    # INSIDE the response body (Antigravity / gemini-sub: "Individual quota
+    # reached..."). LCP's error classification only runs on non-2xx, so a
+    # quota-in-200 would otherwise be recorded success=1 / chain_success and the
+    # chain would never fail over. Plugins that know their provider's "quota
+    # exhausted" wording override ``embedded_quota_markers()``; the shared base
+    # helper ``is_embedded_quota_error()`` (used by request_pipeline/handler)
+    # consults the provider's plugin first, then the shared generic markers.
+
+    def embedded_quota_markers(self) -> tuple[str, ...]:
+        """Provider-specific substrings that, when found in a 200 response
+        body, mean the provider's quota is exhausted.
+
+        OPT-IN: the base returns an EMPTY tuple, so a provider is only checked
+        when its own plugin declares markers (gemini/Antigravity overrides this).
+        This is deliberate — the quota-in-200 defect is Antigravity-specific, and
+        applying generic markers to every provider produced a false positive on a
+        local engine (see the 2026-12-05 cron/local-sparks incident: a legit
+        fact-extraction completion that merely MENTIONED "Individual quota
+        reached" was mistaken for a quota error and tripped the breaker).
+        A provider that wants detection returns its own markers here.
+        """
+        return ()
+
+
+# Shared quota-exhaustion markers, used by ``is_embedded_quota_error`` and by
+# the request pipeline for providers without a dedicated plugin. Kept
+# deliberately distinct from the credits markers (a drained *balance*) because
+# they name a per-workspace QUOTA, not a funding shortfall.
+_SHARED_QUOTA_MARKERS: tuple[str, ...] = (
+    "individual quota reached",
+    "quota reached",
+    "quota exceeded",
+    "out of quota",
+    "upgrade your subscription",
+    "insufficient quota",
+    "subscription quota",
+    "daily quota",
+    "monthly quota",
+    "quota limit",
+)
+
+
+# A genuine "quota exhausted" banner is a SHORT, standalone message — the
+# provider replaces the answer with the warning. A long completion that merely
+# MENTIONS quota (a summary, a fact-extraction JSON that quotes the phrase, a
+# doc about quotas) must NOT be treated as an error. Cap the scanned length
+# and require the marker to be near the start of the content.
+_EMBEDDED_QUOTA_MAX_CONTENT_CHARS = 600
+
+
+def streamed_quota_banner(plugin: "CostPlugin | None", data: bytes) -> Optional[str]:
+    """Audit a CONSUMED stream for a quota banner, whole-answer view.
+
+    The chain's first-chunk peek catches a warning that leads the stream, but a
+    wire may emit a preamble chunk (role delta, keepalive, reasoning) first —
+    and once the handler is writing SSE to the client the chain can no longer
+    fail over. This is the end-of-stream audit: concatenate every content piece
+    in order and apply the banner shape to the RESULT, not to each frame. A
+    per-frame check would false-positive on a short delta of a legitimate answer
+    that happens to open with the word "quota"; a banner instead REPLACES the
+    whole answer, so the concatenation is short (< 600 chars) and leads with the
+    marker.
+
+    Returns the banner text (truncated) when the stream was a quota banner,
+    ``None`` otherwise — including when the plugin declares no markers.
+    """
+    markers: tuple[str, ...] = ()
+    if plugin is not None:
+        try:
+            markers = plugin.embedded_quota_markers() or ()
+        except Exception:  # noqa: BLE001 — never let a plugin break detection
+            markers = ()
+    if not markers or not data:
+        return None
+    raw = data.decode("utf-8", errors="replace")
+    combined = "".join(_content_strings_from_stream(raw)).strip()
+    if combined and _looks_like_quota_banner(combined, markers):
+        return combined[:200]
+    return None
+
+
+def is_embedded_quota_error(plugin: "CostPlugin | None", resp) -> bool:
+    """Return True when a *successful-status* provider response is a quota
+    exhaustion banner sent as CONTENT, so the chain can fail over even though
+    the HTTP status is 200.
+
+    Detection is OPT-IN per provider: only a plugin that returns non-empty
+    ``embedded_quota_markers()`` is checked (see that hook). For providers that
+    do declare markers, the response must actually LOOK like a quota banner:
+    short, and carrying the marker near the start — otherwise a legitimate long
+    answer that merely discusses quota would be misclassified as an error.
+
+    Handles both shapes:
+      - an OpenAI-style body dict ({"choices":[{"message":{"content": ...}}]})
+      - raw bytes / text embedding the marker directly (streamed SSE frames)
+
+    ``plugin`` may be None — no plugin means no markers, hence no detection.
+    """
+    markers: tuple[str, ...] = ()
+    if plugin is not None:
+        try:
+            markers = plugin.embedded_quota_markers() or ()
+        except Exception:  # noqa: BLE001 — never let a plugin break detection
+            markers = ()
+    if not markers:
+        return False
+    if resp is None:
+        return False
+
+    blobs: list[str] = []
+    if isinstance(resp, dict):
+        for choice in resp.get("choices") or []:
+            if isinstance(choice, dict):
+                for src in (choice.get("message"), choice.get("delta"), choice):
+                    if isinstance(src, dict):
+                        content = src.get("content")
+                        if isinstance(content, str):
+                            blobs.append(content)
+    else:
+        try:
+            raw = resp.decode("utf-8", errors="replace") if isinstance(resp, bytes) else str(resp or "")
+        except Exception:  # noqa: BLE001
+            raw = ""
+        blobs.extend(_content_strings_from_stream(raw))
+
+    for raw in blobs:
+        if _looks_like_quota_banner(raw, markers):
+            return True
+    return False
+
+
+def _content_strings_from_stream(raw: str) -> list[str]:
+    """Pull the assistant content out of an SSE chunk string.
+
+    A streamed chunk is ``data: {"choices":[{"delta":{"content":"..."}}]}``; the
+    warning text is inside ``delta.content``, so anchoring on the raw frame would
+    see the SSE wrapper first. Extract the content; fall back to the raw text when
+    it is not an SSE frame.
+    """
+    import json as _json
+
+    out: list[str] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[len("data:"):].strip()
+        if not payload or payload == "[DONE]":
+            continue
+        try:
+            obj = _json.loads(payload)
+        except Exception:  # noqa: BLE001
+            continue
+        for choice in (obj.get("choices") or []) if isinstance(obj, dict) else []:
+            if isinstance(choice, dict):
+                for src in (choice.get("delta"), choice.get("message"), choice):
+                    if isinstance(src, dict):
+                        content = src.get("content")
+                        if isinstance(content, str):
+                            out.append(content)
+    if not out:
+        # Not an SSE frame — treat the raw text itself as the content candidate.
+        out.append(raw)
+    return out
+
+
+def _looks_like_quota_banner(text: str, markers: tuple[str, ...]) -> bool:
+    """A quota banner LEADS with the warning; a normal completion that merely
+    quotes or discusses quota does not.
+
+    A genuine Antigravity banner is ``":warning: Individual quota reached. Please
+    upgrade...`` — it *starts* with the marker. A fact-extraction JSON
+    (``{"facts":[{"what":"... 'Individual quota reached.' ..."}]}``) starts with
+    ``{"facts"`` and only mentions the phrase deep inside. Only the former is an
+    error (2026-12-05 cron/local-sparks false positive).
+    """
+    if not text:
+        return False
+    lowered = text.strip().lower()
+    if not lowered:
+        return False
+    # A banner replaces the whole answer, so it is short. A long body is a real
+    # completion that merely talks about quota.
+    if len(lowered) > _EMBEDDED_QUOTA_MAX_CONTENT_CHARS:
+        return False
+    # Anchor: strip leading decoration (emoji, ':warning:', punctuation, space)
+    # then allow an optional "warning" word, and require a marker to appear very
+    # near the start (~first 45 chars). This admits the real banner
+    # ("⚠ Individual quota reached...", "warning: Individual quota reached...")
+    # while excluding a facts JSON that quotes the phrase deep inside.
+    lead = lowered.lstrip(" \t\r\n:⚠!*-—")
+    if lead.startswith("warning"):
+        lead = lead[len("warning"):].lstrip(" \t\r\n:!*-—")
+    return any(marker in lead[:45] for marker in markers)
+
+
+def embedded_quota_reason(plugin: "CostPlugin | None", resp) -> str:
+    """Human-readable reason extracted from a quota-in-200 response."""
+    if isinstance(resp, dict):
+        for choice in resp.get("choices") or []:
+            if isinstance(choice, dict):
+                msg = choice.get("message") or {}
+                content = msg.get("content")
+                if isinstance(content, str) and content.strip():
+                    return (
+                        "Provider returned embedded quota error: "
+                        f"{content.strip()[:200]}"
+                    )
+    return "Provider returned an embedded quota error in a 200 response"
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Registry
@@ -392,13 +605,29 @@ class PluginRegistry:
     def presets(self) -> dict[str, dict]:
         """Collect quick-add presets from all plugins that define one.
 
-        Returns {provider_name: {api_base, models}}.
+        One entry per VENDOR TYPE, keyed by the type.
+
+        The registry holds an entry for every configured provider as well as for
+        each vendor (``_wire_typed_providers`` binds one instance per configured
+        provider name), and every instance of a vendor returns the same preset.
+        Returning ``{plugin_key: preset}`` therefore published the SAME preset
+        several times: with a provider named ``gemini-sub`` of type ``gemini`` the
+        quick-add list showed both ``gemini`` and ``gemini-sub``, and the operator
+        reasonably asked what the difference was. There is none — so only one
+        entry survives, and it is keyed by the vendor type rather than by whichever
+        provider row happened to be bound first.
         """
         result: dict[str, dict] = {}
-        for name, plugin in self._plugins.items():
+        for _key, plugin in self._plugins.items():
+            try:
+                vendor = plugin.provider_name
+            except Exception:  # noqa: BLE001 — a broken plugin must not empty the list
+                continue
+            if vendor in result:
+                continue
             p = plugin.preset
             if p is not None:
-                result[name] = p
+                result[vendor] = p
         return result
 
     # ── Delegation helpers ────────────────────────────────────────────────
@@ -428,35 +657,61 @@ class PluginRegistry:
                 result[name] = data
         return result
 
+    def _fetch_all(self, method: str) -> dict[str, Optional[dict]]:
+        """Call ``method`` on every plugin CONCURRENTLY and collect results.
+
+        Each of these reads is a network round trip to a different vendor, so
+        running them one after another made the page wait for the SUM of every
+        vendor's latency: ``/api/cost-plugins/summary`` measured 0.50 s because
+        three plugins were awaited in series. Concurrent fetches make it the
+        slowest single vendor instead.
+
+        A plugin that raises yields ``None`` for its slot — one broken vendor
+        must not blank the whole payload, which is exactly what the serial loop
+        did when it propagated the exception.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+
+        plugins = list(self._plugins.items())
+        if not plugins:
+            return {}
+        if len(plugins) == 1:
+            name, plugin = plugins[0]
+            try:
+                return {name: getattr(plugin, method)()}
+            except Exception:  # noqa: BLE001 — same contract as the loop below
+                return {name: None}
+
+        def _one(item):
+            name, plugin = item
+            try:
+                return name, getattr(plugin, method)()
+            except Exception:  # noqa: BLE001 — isolate per-vendor failures
+                return name, None
+
+        with ThreadPoolExecutor(max_workers=min(8, len(plugins))) as pool:
+            return dict(pool.map(_one, plugins))
+
     def fetch_all_balances(self) -> dict[str, Optional[dict]]:
         """Fetch balances from every plugin that supports it.
 
         Returns {provider_name: balance_dict_or_None}.
         """
-        result: dict[str, Optional[dict]] = {}
-        for name, plugin in self._plugins.items():
-            result[name] = plugin.fetch_balance()
-        return result
+        return self._fetch_all("fetch_balance")
 
     def fetch_all_summaries(self) -> dict[str, Optional[dict]]:
         """Fetch rich provider summaries from every plugin.
 
         Returns {provider_name: summary_dict_or_None}.
         """
-        result: dict[str, Optional[dict]] = {}
-        for name, plugin in self._plugins.items():
-            result[name] = plugin.fetch_summary()
-        return result
+        return self._fetch_all("fetch_summary")
 
     def fetch_all_subscriptions(self) -> dict[str, Optional[dict]]:
         """Fetch subscription snapshots from every plugin.
 
         Returns {provider_name: subscription_dict_or_None}.
         """
-        result: dict[str, Optional[dict]] = {}
-        for name, plugin in self._plugins.items():
-            result[name] = plugin.fetch_subscription()
-        return result
+        return self._fetch_all("fetch_subscription")
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Module-level singleton
@@ -505,6 +760,55 @@ def bind_runtime(rt: "Runtime") -> None:
     bind_active_runtime(rt)
 
 
+def apply_toggles(registry: PluginRegistry, config: Any, engine: Any,
+                  enabled: set, build: Optional[Callable[..., dict]] = None) -> dict:
+    """Load/unload optional vendors on a LIVE registry.
+
+    Standalone so it works on whichever registry the process actually serves
+    from — the runtime's when one is bound, the module singleton otherwise —
+    instead of assuming a component instance can be resolved from the request
+    path.
+
+    *enabled* holds the vendor keys that should exist (``local``/``llamacpp``/
+    ``anthropic`` always do). Anything else registered is dropped together with
+    its bound per-provider instances; anything enabled but absent is built.
+    """
+    if build is None:
+        component = CostPluginsComponent()
+        build = component._build_factories  # noqa: SLF001 — factory table is the seam
+
+    wanted = build(engine, enabled)
+    added: list[str] = []
+    removed: list[str] = []
+
+    for name in list(registry.providers):
+        vendor = registry.types.get(name, name)
+        key = "llamacpp" if vendor == "local" else vendor
+        if key not in wanted and registry.forget(name):
+            removed.append(name)
+
+    for key, builder in wanted.items():
+        if key in registry.providers:
+            continue
+        if registry.add_bound(key, builder()):
+            added.append(key)
+
+    # Providers configured for a vendor that was just switched on get their own
+    # bound instance (own credential slot, own request rows).
+    providers = getattr(config, "providers", None) or {}
+    if isinstance(providers, dict):
+        for pname in sorted(providers):
+            ptype = type_of(config, pname)
+            key = "llamacpp" if ptype == "local" else ptype
+            builder = wanted.get(key)
+            if builder is None or pname in registry.providers:
+                continue
+            if registry.add_bound(pname, builder()):
+                added.append(pname)
+
+    return {"added": sorted(set(added)), "removed": sorted(set(removed))}
+
+
 class CostPluginsComponent(Component):
     """The cost-plugin registry as a runtime component.
 
@@ -524,6 +828,9 @@ class CostPluginsComponent(Component):
         self._registry: Optional[PluginRegistry] = None
         self._config: Any = None
         self._factories: dict = {}
+        self._engine: Any = None
+        self._settings: Any = None
+        self._enabled: set = set()
 
     @property
     def registry(self) -> PluginRegistry:
@@ -535,13 +842,18 @@ class CostPluginsComponent(Component):
     def service(self) -> PluginRegistry:
         return self.registry
 
-    def _build_factories(self, engine: Any) -> dict:
+    def _build_factories(self, engine: Any, enabled: Optional[set] = None) -> dict:
         """One builder per vendor, for the plugins whose data source is an account.
 
         A provider entry's ``type`` selects one of these by name, which is what lets a
         second account of the same vendor ('commandcode2', type 'commandcode') get its
         own bound instance — its own credential slot, its own rows — instead of being
         treated as a vendor the cost layer has never heard of.
+
+        *enabled* is the set of vendor keys the operator has switched on; None means
+        every vendor (used by callers that just want the catalogue). A vendor that is
+        off is never instantiated, so its module's side effects — and, for Gemini, the
+        280 MB ``agy`` binary — are not paid for by a deployment that does not use it.
         """
         # Imported here, not at module level: every one of these imports ``.base``.
         from .deepseek import DeepSeekCostPlugin
@@ -549,14 +861,26 @@ class CostPluginsComponent(Component):
         from .llamacpp import LlamaCppCostPlugin
         from .commandcode import CommandCodeCostPlugin
         from .anthropic import AnthropicCostPlugin
+        from .gemini_sub import GeminiSubCostPlugin
+        from .gemini_api import GeminiApiCostPlugin
 
-        return {
+        factories = {
             "deepseek": lambda: DeepSeekCostPlugin(),
             "opencode": lambda: OpenCodeCostPlugin(engine=engine),
             "llamacpp": lambda: LlamaCppCostPlugin(),
             "commandcode": lambda: CommandCodeCostPlugin(engine=engine),
             "anthropic": lambda: AnthropicCostPlugin(),
+            "gemini": lambda: GeminiSubCostPlugin(engine=engine),
+            # A DIFFERENT vendor surface, not a rename: the subscription signs in
+            # a Google account through the agy binary, while gemini_api is an AI
+            # Studio key over HTTP. Separate keys so a provider's type selects
+            # exactly one behaviour.
+            "gemini_api": lambda: GeminiApiCostPlugin(),
         }
+        if enabled is None:
+            return factories
+        return {key: build for key, build in factories.items() if key in enabled}
+
 
     def _wire_typed_providers(self, registry: PluginRegistry) -> list[str]:
         """Bind an instance for every configured provider of a known vendor type.
@@ -583,13 +907,16 @@ class CostPluginsComponent(Component):
         The registry is built once at boot, so without this a provider added later —
         or one whose ``type`` was just set — has no plugin at all: it reads no
         credits and "Refresh now" for it does nothing until the process restarts.
+        A vendor whose plugin is switched off stays unwired.
         Returns True when an instance was registered.
         """
         if self._registry is None:
             return False
-        builder = self._factories.get(type_of(self._config, provider))
+        from ..plugin_toggles import is_enabled
         _t = type_of(self._config, provider)
         key = "llamacpp" if _t == "local" else _t
+        if not is_enabled(key, self._settings):
+            return False
         builder = self._factories.get(key)
         if builder is None:
             return False
@@ -601,6 +928,27 @@ class CostPluginsComponent(Component):
             return False
         return self._registry.forget(provider)
 
+    def refresh_toggles(self) -> dict:
+        """Reconcile the live registry with ``plugins.enabled`` after a toggle.
+
+        Turning a vendor off must actually unload it — its module, its credit
+        reads and its request rows — not merely grey out a button, so the
+        registry drops the vendor entry together with every bound instance of
+        that vendor. Turning one on registers it without a process restart.
+
+        Returns the provider names added and removed, so the caller can report
+        what happened instead of assuming it.
+        """
+        from ..plugin_toggles import enabled_plugins
+
+        if self._registry is None or self._engine is None:
+            return {"added": [], "removed": []}
+
+        self._enabled = enabled_plugins(self._settings)
+        result = apply_toggles(self._registry, self._config, self._engine, self._enabled)
+        self._factories = self._build_factories(self._engine, self._enabled)
+        return result
+
     def setup(self, rt: "Runtime") -> Optional[Any]:
         # NOTE: this list — not the plugins' own module-level
         # `get_registry().register(...)` calls — is what the running server
@@ -610,7 +958,26 @@ class CostPluginsComponent(Component):
         # works in ad-hoc scripts and is invisible in the UI. Keep both in sync.
 
         engine = rt.resolve("engine")
-        self._factories = self._build_factories(engine)
+        self._engine = engine
+        # Which vendors are switched on lives in settings, so a deployment that
+        # does not use DeepSeek/OpenCode/CommandCode/Gemini never imports them.
+        try:
+            resolved_settings = rt.resolve("settings")
+        except Exception:  # noqa: BLE001 — no store published → default set
+            resolved_settings = None
+        if resolved_settings is not None:
+            # The runtime publishes the COMPONENT, not the store: ``resolve()``
+            # returns the component instance whose ``.service`` is the store.
+            # Reading ``plugins.enabled`` off the component raised
+            # AttributeError, ``enabled_plugins`` swallowed it and fell back to
+            # DEFAULT_ENABLED — so every optional vendor was never registered
+            # and the Spend page showed no DeepSeek/CommandCode/OpenCode data
+            # while ``/api/settings/plugins`` still reported them enabled.
+            # Verified against the deployed image 2026-12-01.
+            self._settings = getattr(resolved_settings, "service", resolved_settings)
+        from ..plugin_toggles import enabled_plugins  # local import: cycle
+        self._enabled = enabled_plugins(self._settings)
+        self._factories = self._build_factories(engine, self._enabled)
         registry = PluginRegistry()
         for builder in self._factories.values():
             registry.register(builder())

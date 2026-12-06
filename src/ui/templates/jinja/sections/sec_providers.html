@@ -96,6 +96,10 @@
 </div>
 
 <div class="card" id="provForm" style="display:none;margin-bottom:1rem">
+  <!-- One line that says what KIND of provider is being configured. The form
+       greys out fields per type, and greyed fields with no explanation read as
+       "broken"; this states the credential model in words instead. -->
+  <div class="form-help" id="provTypeSummary" style="margin:0 0 0.75rem 0;font-size:0.75rem"></div>
   <div class="form-row">
     <div class="form-field">
       <label class="form-label" for="provName">Provider name</label>
@@ -110,6 +114,9 @@
         <option value="opencode">opencode</option>
         <option value="deepseek">deepseek</option>
         <option value="local">local</option>
+        <option value="anthropic">anthropic</option>
+        <option value="gemini">gemini (subscription — Google sign-in)</option>
+        <option value="gemini_api">gemini-api (API key)</option>
       </select>
     </div>
   </div>
@@ -117,6 +124,7 @@
     <div class="form-field">
       <label class="form-label" for="provUrl">API base URL</label>
       <input class="form-input" id="provUrl" placeholder="https://api.openai.com/v1" autocomplete="off">
+      <div class="form-help" id="provUrlHelp">Leave blank for a subscription provider (type <b>gemini</b>): it has no HTTP endpoint — LCP drives the <code>agy</code> binary over stdio, and the account is a Google sign-in rather than a key. A <b>gemini-api</b> provider is the opposite: a Google AI Studio key against <code>generativelanguage.googleapis.com</code>, so it needs this URL and a key.</div>
     </div>
     <div class="form-field">
       <label class="form-label" for="provKeyVal">API key <span style="font-weight:400;color:hsl(var(--muted-foreground))">(encrypted at rest; blank keeps the stored one)</span></label>
@@ -145,6 +153,41 @@
     <button class="btn btn-outline btn-sm" id="provTestBtn" onclick="testProvider()">Test connection</button>
     <button class="btn btn-outline btn-sm" onclick="discoverModels()" id="discoverBtn">Discover models</button>
     <button class="btn btn-outline btn-sm" onclick="hideAddProvForm()">Cancel</button>
+  </div>
+  {# ── Google sign-in for THIS provider (gemini subscriptions only) ────────
+     One sign-in per provider: each subscription is its own Google account, so
+     "add another gemini sub" is a new provider row with its own credential
+     HOME, and signing one in never touches the other. Hidden for every other
+     type — an API vendor has no sign-in to offer. #}
+  <div id="provIdentity" style="display:none;margin-top:0.9rem;border-top:1px solid hsl(var(--card-border));padding-top:0.9rem">
+    <div class="pd-head-row" style="justify-content:space-between;align-items:flex-start">
+      <div>
+        <b style="font-size:0.83rem">Google sign-in</b>
+        <div class="form-help" style="margin-top:0.15rem">
+          This subscription's own account. Sign-in is stored in this provider's private credential
+          directory, so several Gemini subscriptions can coexist — each with its own Google account
+          and its own <code>agy</code> copy.
+        </div>
+      </div>
+      <span class="sc-pill" id="provIdentityState">unknown</span>
+    </div>
+    <div class="pd-head-row" style="margin-top:0.5rem">
+      <button class="btn btn-outline btn-sm" id="provIdentityStart" onclick="providerIdentityStart()">Sign in with Google</button>
+      <button class="btn btn-outline btn-sm" id="provIdentityCancel" onclick="providerIdentityCancel()">Cancel sign-in</button>
+    </div>
+    <div id="provIdentityUrlRow" style="display:none;margin-top:0.6rem">
+      <label class="form-label">Authorize URL</label>
+      <a id="provIdentityUrl" href="#" target="_blank" rel="noopener noreferrer">Open Google sign-in</a>
+    </div>
+    <div id="provIdentityCodeRow" style="display:none;margin-top:0.6rem">
+      <label class="form-label" for="provIdentityCode">Authorization code</label>
+      <input class="form-input" id="provIdentityCode" type="text" autocomplete="off"
+             placeholder="paste the code or the full redirect URL">
+      <div class="pd-head-row" style="margin-top:0.4rem">
+        <button class="btn btn-primary btn-sm" id="provIdentitySubmit" onclick="providerIdentitySubmit()">Finish sign-in</button>
+      </div>
+    </div>
+    <div class="form-help" id="provIdentityStatus" role="status" aria-live="polite" style="margin-top:0.35rem"></div>
   </div>
   <div class="pd-head-row" style="margin-top:0.5rem">
     <label class="form-label" for="provTestModel" style="margin:0;white-space:nowrap">Test with model</label>

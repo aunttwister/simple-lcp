@@ -99,12 +99,22 @@ def _json(handler):
 
 
 class TestProvidersHealth:
+    def setup_method(self):
+        # /api/providers/health serves from a class-level 5 s TTL cache; tests
+        # build a fresh engine per test, so the cached payload must not leak.
+        from src.server.api.health import HealthEndpoints
+        HealthEndpoints._health_cache = None
+
     def test_empty_health(self, temp_db):
         h = _TestHandler("/api/providers/health", engine=temp_db)
         h.do_GET()
         assert h.send_response.called
         data = _json(h)
-        assert data["summary"] == {"total": 0, "healthy": 0, "degraded": 0, "dead": 0}
+        # "unprobeable" counts pairs that were assessed and found to have no
+        # HTTP endpoint to call (a stdio wire). They are neither healthy nor
+        # dead, and counting them in total is what keeps the heading honest.
+        assert data["summary"] == {"total": 0, "healthy": 0, "degraded": 0,
+                                   "dead": 0, "unprobeable": 0}
         assert data["providers"] == {}
 
     def test_health_with_populated_circuit_breaker(self, temp_db):
@@ -333,3 +343,69 @@ class TestProviderToggle:
         h = self._post("/api/providers/unknown/toggle",
                        {"profile": "l2", "action": "kill"}, temp_db)
         assert h.send_response.call_args[0][0] == 404
+
+
+class TestProvidersHealthCache:
+    """The 5 s TTL: a poll inside the window is served from memory; ?refresh=1
+    and an expired entry both rebuild."""
+
+    def setup_method(self):
+        from src.server.api.health import HealthEndpoints
+        HealthEndpoints._health_cache = None
+
+    def _hit(self, temp_db, path="/api/providers/health"):
+        h = _TestHandler(path, engine=temp_db)
+        h.do_GET()
+        return _json(h)
+
+    def test_second_poll_within_ttl_is_served_from_cache(self, temp_db, monkeypatch):
+        import src.server.api.health as health_mod
+
+        calls = {"n": 0}
+        real_build = health_mod.HealthEndpoints._build_providers_health_payload
+
+        def counting_build(self):
+            calls["n"] += 1
+            return real_build(self)
+
+        monkeypatch.setattr(health_mod.HealthEndpoints,
+                            "_build_providers_health_payload", counting_build)
+        first = self._hit(temp_db)
+        second = self._hit(temp_db)
+        assert calls["n"] == 1, "the second poll rebuilt the payload"
+        assert first == second
+
+    def test_refresh_param_rebuilds(self, temp_db, monkeypatch):
+        import src.server.api.health as health_mod
+
+        calls = {"n": 0}
+        real_build = health_mod.HealthEndpoints._build_providers_health_payload
+
+        def counting_build(self):
+            calls["n"] += 1
+            return real_build(self)
+
+        monkeypatch.setattr(health_mod.HealthEndpoints,
+                            "_build_providers_health_payload", counting_build)
+        self._hit(temp_db)
+        self._hit(temp_db, "/api/providers/health?refresh=1")
+        assert calls["n"] == 2
+
+    def test_expired_entry_rebuilds(self, temp_db, monkeypatch):
+        import src.server.api.health as health_mod
+
+        calls = {"n": 0}
+        real_build = health_mod.HealthEndpoints._build_providers_health_payload
+
+        def counting_build(self):
+            calls["n"] += 1
+            return real_build(self)
+
+        monkeypatch.setattr(health_mod.HealthEndpoints,
+                            "_build_providers_health_payload", counting_build)
+        self._hit(temp_db)
+        built_at, payload = health_mod.HealthEndpoints._health_cache
+        health_mod.HealthEndpoints._health_cache = (
+            built_at - health_mod.HealthEndpoints._HEALTH_CACHE_TTL - 1, payload)
+        self._hit(temp_db)
+        assert calls["n"] == 2

@@ -65,3 +65,7 @@ qa/*.log
 
 # agent scratch dir — never publish
 work/
+.cut-receipt-*.json
+cut-receipt.json
+cut.log
+.env.prod-oidc

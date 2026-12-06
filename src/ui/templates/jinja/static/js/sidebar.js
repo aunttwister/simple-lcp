@@ -69,7 +69,7 @@ function closeSidebar() {
     } catch(e) {}
   }
   pollAlertBadge();
-  setInterval(pollAlertBadge, 15000);
+  LCPUI.everyVisible(15000, pollAlertBadge);
 })();
 
 // Escape closes the drawer. On a phone the sidebar is a modal surface — it covers

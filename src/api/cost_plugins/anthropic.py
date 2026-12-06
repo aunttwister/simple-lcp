@@ -81,6 +81,11 @@ class AnthropicCostPlugin(CostPlugin):
         return {
             "api_base": _API_BASE,
             "models": self.get_supported_models(),
+            # Declare the TYPE. A preset without one saves an UNTYPED provider row,
+            # and an untyped row is served by whatever its NAME happens to suggest
+            # — so a name like "claude-work" gets no plugin, no pricing and no
+            # credits card while looking perfectly configured.
+            "type": "anthropic",
         }
 
     def get_supported_models(self) -> list[str]:

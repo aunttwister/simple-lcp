@@ -665,8 +665,16 @@ def validate_gateway_config(raw: dict) -> list[str]:
                 problems.append(f"{where} has no model")
             base_url = step.get("base_url")
             if not base_url and provider in providers:
-                api_base = (providers.get(provider) or {}).get("api_base")
-                if not api_base:
+                row = providers.get(provider) or {}
+                api_base = row.get("api_base")
+                # An ACP provider has NO HTTP endpoint by design: LCP spawns the
+                # vendor's own binary and speaks JSON-RPC over stdio, so an empty
+                # api_base is the correct configuration and not a missing one.
+                # Without this exemption every boot logged a cross-section warning
+                # claiming the Gemini provider was misconfigured.
+                if not api_base and str(row.get("wire") or "").strip().lower() not in (
+                    "agy", "agy_acp", "agy-acp", "acp", "antigravity",
+                ):
                     problems.append(
                         f"{where} has no base_url and provider '{provider}' declares no api_base"
                     )

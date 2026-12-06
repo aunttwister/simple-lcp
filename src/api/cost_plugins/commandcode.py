@@ -296,6 +296,9 @@ class CommandCodeCostPlugin(CostPlugin):
         return {
             "api_base": _COMMANDCODE_BASE,
             "models": self.get_supported_models(),
+            # Declare the TYPE so the saved row is typed even when its name is
+            # nothing like the vendor (a preset without one saves an untyped row).
+            "type": "commandcode",
         }
 
     def get_supported_models(self) -> list[str]:

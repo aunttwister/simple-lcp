@@ -23,6 +23,8 @@ import pytest
 
 from src.api import inflight as fl
 
+from page_js import page_js
+
 
 @pytest.fixture(autouse=True)
 def _clean_registry():
@@ -199,7 +201,7 @@ def test_page_renders_the_table_and_the_poll_url(conv_db):
     from src.ui.pages import render_in_progress_page
     fl.begin("l1", "glm-5.3-flash-exl3", "local-sparks", conversation_id="abc123",
              prompt_tokens=3877, tools=2)
-    html = render_in_progress_page(None, None, None)
+    html = page_js(render_in_progress_page(None, None, None))
     assert "/api/in-progress" in html, "the refresh loop has no endpoint"
     assert "glm-5.3-flash-exl3" in html
     assert "local-sparks" in html

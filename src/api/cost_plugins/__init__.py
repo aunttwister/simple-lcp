@@ -10,6 +10,8 @@ Included plugins:
   - llamacpp     : Local tracking for self-hosted llama.cpp instances
   - commandcode  : Command Code billing API + gateway DB cost tracking
   - anthropic    : Anthropic (Claude) API — Messages wire, quick-add preset
+  - gemini       : Gemini SUBSCRIPTION — a Google account via the agy binary (stdio ACP)
+  - gemini_api   : Gemini API — a Google AI Studio API key over HTTP (OpenAI wire)
 """
 
 from .base import (
@@ -26,6 +28,8 @@ from . import opencode
 from . import llamacpp
 from . import commandcode
 from . import anthropic
+from . import gemini_api
+from . import gemini_sub
 
 __all__ = [
     "CostPlugin",

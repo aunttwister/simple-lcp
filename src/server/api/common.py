@@ -698,6 +698,37 @@ def _wire_provider_plugin(provider: str) -> bool:
         return False
 
 
+def _provision_identity_for(handler: Any, provider: str) -> Optional[dict]:
+    """Give a just-saved subscription provider its own agy binary + credential HOME.
+
+    Only providers typed ``gemini`` get one: every other vendor is an API key,
+    and inventing a credential directory for it would be a lie about what the
+    provider needs. Never raises — a provisioning failure must not roll back the
+    provider row the operator just saved; it is REPORTED and the sign-in button
+    retries it.
+    """
+    try:
+        from ...api.provider_type import type_of
+        from ...api.tools import agy_identity, agy_cli
+        cfg = getattr(handler, "config", None)
+        if cfg is None or provider not in cfg.providers:
+            return None
+        if type_of(cfg, provider) != "gemini":
+            return None
+        tool = agy_identity.ensure_binary(provider)
+        # A provider that was signed in BEFORE identities were per-provider keeps
+        # its session: the first one adopts the shared token, every later one gets
+        # an empty HOME and must sign in to its own Google account.
+        adoption = agy_identity.adopt_shared_identity(provider)
+        return {"provider": provider, "tools": tool,
+                "home": str(agy_identity.home_for(provider)),
+                "identity": adoption}
+    except Exception as exc:  # noqa: BLE001 — see docstring
+        logger.warning("provider_identity_provision_failed", provider=provider,
+                       error=str(exc))
+        return {"provider": provider, "error": str(exc)}
+
+
 def _unwire_provider_plugin(provider: str) -> bool:
     """Drop a deleted provider's plugin from the live registry. Never raises."""
     try:
@@ -789,5 +820,6 @@ __all__ = [
     '_cost_plugins_component',
     '_wire_provider_plugin',
     '_unwire_provider_plugin',
+    '_provision_identity_for',
     'validate_routing_rules',
 ]

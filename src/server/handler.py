@@ -5,6 +5,7 @@ import os
 import re
 import time
 import traceback
+from pathlib import Path
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 from typing import Any
@@ -35,6 +36,7 @@ from ..api import conv_store
 from ..api import conv_titler
 from ..api.runtime import resolve_service
 from ..api.models import Budget, ApiKey, get_session
+from ..api import budget_scope
 from sqlalchemy import or_
 from ..api.exceptions import (
     AllProvidersFailedError,
@@ -43,6 +45,7 @@ from ..api.exceptions import (
     ForbiddenError,
     LCPError,
     ProviderAtCapacityError,
+    ProviderBudgetExceededError,
     ProviderBadRequestError,
     ProviderError,
     ToolBlockedError,
@@ -102,7 +105,8 @@ def _resolve_pricing(config, provider: str, model: str) -> dict | None:
 
     Order: config (the gateway config's ``pricing:`` section) → cost-plugin
     registry (e.g. Command Code's built-in pricing) → None
-    (``estimate_from_request`` then uses default rates).
+    (``estimate_from_request`` then reports the request unpriced — a $0
+    estimate with ``priced: False`` — instead of fabricating a rate).
 
     Returns ``None`` instead of raising so a missing pricing entry (e.g.
     commandcode absent from the config's ``pricing:`` section) does NOT turn a
@@ -200,6 +204,14 @@ class LCPHandler(
     config: Any = None
     engine: Any = None
 
+    # HTTP/1.1 enables persistent connections. ``BaseHTTPRequestHandler``
+    # defaults to HTTP/1.0, which closes the socket after every response: a page
+    # load issued ~15 fetches, so the browser paid 15 TCP handshakes plus 15
+    # TLS-less-but-still-slow connect/teardown cycles, and there was no way to
+    # keep the connection warm for the /health poll either. With 1.1 the
+    # connection is reused for every asset and every API call on the page.
+    protocol_version = "HTTP/1.1"
+
     # Route tables are built once per process and reused across requests.
     _routes: "RouteTable | None" = None
 
@@ -215,13 +227,114 @@ class LCPHandler(
         """Suppress default http.server logging — we use structlog."""
         pass
 
+    # ── Response body plumbing (compression) ──────────────────────────────
+    #
+    # Every page, JSON payload and static asset used to go out uncompressed on
+    # the wire. The usage page is 101 KB of HTML and dashboard.css is 202 KB,
+    # so a single navigation moved ~340 KB over the LAN (and over WireGuard for
+    # a remote operator) against ~40 KB compressed. ``gzip`` is in the stdlib
+    # and every browser sends it.
+    _GZIP_MIN_BYTES = 1024
+    #: (path, mtime_ns, size, gzip) -> (body, headers). See _read_static_cached.
+    _STATIC_CACHE = {}
+    _STATIC_CACHE_MAX = 256
+    _COMPRESSIBLE_TYPES = (
+        "text/", "application/json", "application/javascript",
+        "image/svg+xml", "application/xml",
+    )
+
+    def _accepts_gzip(self) -> bool:
+        """True when the client advertised gzip and did not forbid it."""
+        try:
+            ae = (self.headers.get("Accept-Encoding") or "").lower()
+        except Exception:  # noqa: BLE001 — headers are optional in unit tests
+            return False
+        if "gzip" not in ae:
+            return False
+        # "gzip;q=0" is an explicit refusal.
+        import re as _re
+        m = _re.search(r"gzip\s*;\s*q=0(?:\.0+)?\b", ae)
+        return m is None
+
+    def _encode_body(self, body: bytes, content_type: str):
+        """Return ``(body, extra_headers)``, gzipping compressible payloads.
+
+        Compression is skipped for bodies under 1 KB (the framing costs more
+        than it saves) and for already-compressed formats (woff2, png, gzip),
+        which would otherwise grow.
+        """
+        ctype = (content_type or "").split(";")[0].strip().lower()
+        if len(body) < self._GZIP_MIN_BYTES:
+            return body, {}
+        if not any(ctype.startswith(t) for t in self._COMPRESSIBLE_TYPES):
+            return body, {}
+        if not self._accepts_gzip():
+            return body, {"Vary": "Accept-Encoding"}
+        import gzip as _gzip
+        packed = _gzip.compress(body, compresslevel=6)
+        # Never send a "compressed" body that is bigger than the original.
+        if len(packed) >= len(body):
+            return body, {"Vary": "Accept-Encoding"}
+        return packed, {
+            "Content-Encoding": "gzip",
+            "Vary": "Accept-Encoding",
+        }
+
+    def _read_static_cached(self, file_path, content_type: str, st):
+        """Read a static asset once, gzipped once, and reuse both.
+
+        ``dashboard.css`` is 202 KB and every page load asks for it. Compressing
+        that on every request costs ~15 ms of CPU inside the request thread for
+        a body that cannot have changed — the file only changes when a new image
+        is built. The cache key is ``(path, mtime_ns, size)``, so a rebuild
+        invalidates itself, and it is bounded so an unbounded asset directory
+        cannot grow it forever.
+        """
+        key = (str(file_path), st.st_mtime_ns, st.st_size, self._accepts_gzip())
+        cache = self.__class__._STATIC_CACHE
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+
+        # A build-baked ``.gz`` sibling is preferred over compressing here: the
+        # Dockerfile pre-compresses css/js/vendor with ``gzip -9n``, so a cold
+        # process serves the same bytes without paying gzip CPU on first hit,
+        # and the bytes are identical across processes and restarts. The
+        # sidecar is only trusted when it is at least as new as the source —
+        # a stale sidecar (source edited after the build) falls through to
+        # compressing the real file.
+        if self._accepts_gzip():
+            gz_path = Path(str(file_path) + ".gz")
+            if gz_path.exists():
+                try:
+                    if gz_path.stat().st_mtime_ns >= st.st_mtime_ns:
+                        body = gz_path.read_bytes()
+                        headers = {"Content-Encoding": "gzip",
+                                   "Vary": "Accept-Encoding"}
+                        if len(cache) > self._STATIC_CACHE_MAX:
+                            cache.clear()
+                        cache[key] = (body, headers)
+                        return body, headers
+                except OSError:  # noqa: BLE001 — unreadable sidecar, compress instead
+                    pass
+
+        raw = file_path.read_bytes()
+        body, enc_headers = self._encode_body(raw, content_type)
+        if len(cache) > self._STATIC_CACHE_MAX:
+            cache.clear()          # a rebuild changes every key anyway
+        cache[key] = (body, enc_headers)
+        return body, enc_headers
+
     def _send_json(self, data: dict, status: int = 200, headers: dict | None = None):
         """Send a JSON response. Logs but does not crash on client disconnect."""
         body = json.dumps(data).encode("utf-8")
+        body, enc_headers = self._encode_body(body, "application/json")
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            for name, value in enc_headers.items():
+                self.send_header(name, value)
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()
@@ -301,12 +414,55 @@ class LCPHandler(
             self._send_json({"error": "not found"}, 404)
             return
 
-        data = file_path.read_bytes()
+        # ── Conditional GET + caching ────────────────────────────────────
+        # Without an ETag or Last-Modified every navigation re-sent 234 KB of
+        # CSS and every JS file in full, because the Cache-Control below was
+        # "no-cache". The validators make that a 304 with no body; the
+        # ``?v=<build>`` query string the templates already append lets a
+        # versioned asset be cached for a year, since a new build changes it.
+        import hashlib as _hashlib
+        st = file_path.stat()
+        etag_seed = f"{st.st_mtime_ns}:{st.st_size}".encode()
+        etag = '"' + _hashlib.md5(etag_seed, usedforsecurity=False).hexdigest() + '"'
+        last_modified = self.date_time_string(int(st.st_mtime))
+        versioned = "v=" in (self.path.split("?", 1)[1] if "?" in self.path else "")
+        # Fonts and vendored bundles are build-pinned: a font file's bytes never
+        # change, and a vendored library's version is in its name/query. Both
+        # were served ``no-cache``, so every page load revalidated the two
+        # woff2 faces before the browser could render text in them — a round
+        # trip on the critical path for bytes that cannot have changed.
+        build_pinned = versioned or relative.startswith("fonts/") or relative.startswith("vendor/")
+
+        inm = (self.headers.get("If-None-Match") or "").strip()
+        ims = (self.headers.get("If-Modified-Since") or "").strip()
+        if (inm and inm == etag) or (not inm and ims and ims == last_modified):
+            try:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Last-Modified", last_modified)
+                self.send_header("Cache-Control",
+                                 "public, max-age=31536000, immutable" if build_pinned
+                                 else "no-cache")
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+            return
+
+        data, enc_headers = self._read_static_cached(file_path, content_type, st)
         try:
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-cache, max-age=0")
+            self.send_header("ETag", etag)
+            self.send_header("Last-Modified", last_modified)
+            # A versioned URL points at exactly one build's bytes, so it may be
+            # cached forever; an unversioned one must revalidate (304 above).
+            self.send_header("Cache-Control",
+                             "public, max-age=31536000, immutable" if build_pinned
+                             else "no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for name, value in enc_headers.items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -679,12 +835,17 @@ class LCPHandler(
             if cached is not None:
                 latency_ms = 1  # near-instant
                 try:
+                    _cached_bytes = json.dumps(cached).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
+                    # Content-Length is mandatory under HTTP/1.1: without it the
+                    # client waits for the connection to close to know the body
+                    # ended, which a keep-alive connection never does.
+                    self.send_header("Content-Length", str(len(_cached_bytes)))
                     self.send_header("X-LCP-Cache", "HIT")
                     self.send_header("X-Estimated-Cost", str(estimation["estimated_total_cost"]))
                     self.end_headers()
-                    self.wfile.write(json.dumps(cached).encode("utf-8"))
+                    self.wfile.write(_cached_bytes)
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     logger.debug("client_disconnected", path=self.path, cache="HIT")
                 logger.info("cache_hit_served", profile=profile, model=primary_model)
@@ -790,6 +951,13 @@ class LCPHandler(
                 # so a client that gives up during a silent prefill frees the slot
                 # in milliseconds instead of after the read timeout.
                 client_socket=getattr(self, "connection", None),
+                # The caller's headers: the ACP wire's interactive gate reads
+                # X-LCP-Interactive from them. No other wire consumes them.
+                headers=self.headers,
+                # Per-step provider budget gate (alembic 044): a vendor that hit its
+                # cap is skipped so the chain falls over, instead of the whole
+                # request being refused because one provider ran out of money.
+                budget_gate=self.provider_budget_gate,
             )
             if _warning_sink:
                 self._pending_headers["X-LCP-Context-Warning"] = " | ".join(_warning_sink)
@@ -880,7 +1048,8 @@ class LCPHandler(
                     record_cost(self.engine, profile, model, provider, cost_info, True, None, blocked_tools,
                                 conversation_id=conversation_id,
                                 agent_generated=agent_generated,
-                                agent_identity=agent_identity)
+                                agent_identity=agent_identity,
+                                api_key_id=getattr(self, '_current_key_id', None))
 
                     # Increment budget spend and fire alerts
                     self._track_budget_spend(
@@ -964,7 +1133,8 @@ class LCPHandler(
                 record_cost(self.engine, profile, model, provider, cost_info, True, None, blocked_tools,
                                 conversation_id=conversation_id,
                                 agent_generated=agent_generated,
-                                agent_identity=agent_identity)
+                                agent_identity=agent_identity,
+                                api_key_id=getattr(self, '_current_key_id', None))
 
                 # Budget spend tracking — unified: increments profile + key budgets
                 # and syncs ApiKey.total_spend with key-scoped budgets.
@@ -1025,7 +1195,8 @@ class LCPHandler(
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
             record_cost(self.engine, profile, "unknown", "unknown", cost_info, False,
                        "provider_bad_request", [], error_detail=str(e),
-                       agent_generated=agent_generated, agent_identity=agent_identity)
+                       agent_generated=agent_generated, agent_identity=agent_identity,
+ api_key_id=getattr(self, '_current_key_id', None))
             self._send_error(e)
         except AllProvidersFailedError as e:
             logger.error("all_providers_failed", profile=profile, error=str(e))
@@ -1033,7 +1204,21 @@ class LCPHandler(
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
             record_cost(self.engine, profile, "unknown", "unknown", cost_info, False,
                        "all_providers_failed", [], error_detail=str(e),
-                       agent_generated=agent_generated, agent_identity=agent_identity)
+                       agent_generated=agent_generated, agent_identity=agent_identity,
+ api_key_id=getattr(self, '_current_key_id', None))
+            self._send_error(e)
+        except ProviderBudgetExceededError as e:
+            # Not a fault either: the money ran out, or the operator capped it. Nothing
+            # to retry, so this is a 402 rather than a 502 — and it must be caught
+            # before ProviderError, which it is not a subclass of anyway, but keeping
+            # the two adjacent keeps the "why did this request stop" cases together.
+            logger.warning("provider_over_budget", profile=profile, error=str(e))
+            cost_info = {"prompt_tokens": 0, "completion_tokens": 0, "cache_hit_tokens": 0,
+                         "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
+            record_cost(self.engine, profile, "unknown", "unknown", cost_info, False,
+                       e.code, [], error_detail=str(e),
+                       agent_generated=agent_generated, agent_identity=agent_identity,
+ api_key_id=getattr(self, '_current_key_id', None))
             self._send_error(e)
         except ProviderAtCapacityError as e:
             # Not a fault: every provider this profile may use is full. Log it as a
@@ -1049,7 +1234,8 @@ class LCPHandler(
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
             record_cost(self.engine, profile, "unknown", "unknown", cost_info, False,
                        e.code, [], error_detail=str(e),
-                       agent_generated=agent_generated, agent_identity=agent_identity)
+                       agent_generated=agent_generated, agent_identity=agent_identity,
+ api_key_id=getattr(self, '_current_key_id', None))
             self._send_error(e)
         except LCPError as e:
             logger.error("lcp_error", profile=profile, error=str(e))
@@ -1119,15 +1305,21 @@ class LCPHandler(
     # ── Budget Enforcement ────────────────────────────────────────────────
 
     def _check_budget_block(self, profile: str, key_id: int | None = None) -> str | None:
-        """Check if any active budget with action=block is exceeded.
+        """Check the request-level budgets (profile/key) before routing.
 
-        Returns the budget name if blocked, or None if allowed.
+        Returns the blocking budget's name, or None.
+
+        Provider-scoped budgets are deliberately EXCLUDED here. Blocking the
+        request would silence every provider in the chain because one vendor ran
+        out, which is the opposite of what a provider cap is for; those are
+        enforced per chain step in ``provider_budget_gate`` so the chain falls
+        through to a provider that still has headroom.
         """
         try:
             with get_session(self.engine) as session:
                 query = session.query(Budget).filter(
                     Budget.action == "block",
-                    Budget.status.in_(["active", "exceeded"]),
+                    Budget.provider.is_(None),
                 )
                 # Match budgets for this profile, or global (null profile)
                 query = query.filter(
@@ -1141,57 +1333,138 @@ class LCPHandler(
                     query = query.filter(Budget.key_id.is_(None))
 
                 for budget in query.all():
-                    if budget.amount > 0 and budget.current_spend >= budget.amount:
+                    # 'paused' is the only operator-set status that means "off";
+                    # whether the cap is reached is derived from the ledger, not
+                    # from the sticky 'exceeded' flag the old counter left behind.
+                    if budget.status == "paused":
+                        continue
+                    measured, source = budget_scope.measured_value(session, budget)
+                    if budget_scope.is_exceeded(budget, measured):
                         logger.warning(
                             "budget_blocked",
                             budget_name=budget.name,
                             profile=profile,
-                            spend=budget.current_spend,
+                            spend=round(measured, 6) if measured is not None else None,
                             limit=budget.amount,
+                            unit=budget_scope.unit_of(budget),
+                            source=source,
                         )
                         return budget.name
         except Exception as e:
             logger.error("budget_check_failed", error=str(e))
         return None
 
+    def provider_budget_gate(self, provider: str) -> str | None:
+        """Name of a provider-scoped block budget that has run out, or None.
+
+        Called once per chain step. Returning a name makes the chain SKIP that
+        step (and log ``provider_skipped_budget``), so a profile with a fallback
+        keeps serving — the cap bounds one vendor's spend, not the profile's
+        availability. A failing lookup must never take traffic down, so an engine
+        error returns None (fail open) and is logged.
+        """
+        try:
+            with get_session(self.engine) as session:
+                return budget_scope.provider_blocked(
+                    session, provider, pct_reader=self.provider_pct_reader)
+        except Exception as e:  # noqa: BLE001 — a budget lookup must not drop traffic
+            logger.error("provider_budget_gate_failed", provider=provider, error=str(e))
+            return None
+
+    def provider_pct_reader(self, provider: str, window: str) -> dict | None:
+        """How much of a vendor's *window* it says the account has used.
+
+        Delegates to :func:`budget_scope.cache_pct_reader` so there is exactly ONE
+        reader. A second copy lived here and read only ``kind='balance'``, while the
+        subscription plans write ``kind='subscription'`` — on the live box that copy
+        returned nothing for commandcode and gemini-sub, the budget looked unmeasurable,
+        and the gate silently failed open for the two providers it was built for. One
+        implementation cannot disagree with itself.
+        """
+        try:
+            return budget_scope.cache_pct_reader(self.engine)(provider, window)
+        except Exception as e:  # noqa: BLE001 — a scraper read must not break routing
+            logger.warning("provider_pct_reader_failed", provider=provider,
+                           window=window, error=str(e))
+            return None
+
     def _increment_budget_spend(self, profile: str, cost: float, key_id: int | None = None) -> list[dict]:
-        """Increment spend on matching budgets and return any threshold breaches."""
+        """Re-derive spend for matching budgets from the request ledger.
+
+        Named for its old job (it used to increment ``current_spend``) but it no
+        longer adds ``cost`` to anything: the ledger already holds the row that
+        ``record_cost`` just wrote, so spend is READ. That is what makes
+        ``period='monthly'`` real — a window sum resets at the month boundary with
+        no job to run — and what stops an exceeded budget from blocking for ever.
+
+        ``cost`` is kept in the signature because callers and tests pass it; the
+        ledger is authoritative, so it is unused for arithmetic.
+        """
         breaches = []
         try:
             with get_session(self.engine) as session:
-                query = session.query(Budget).filter(
-                    Budget.status == "active",
-                )
-                query = query.filter(
-                    or_(Budget.profile == profile, Budget.profile.is_(None))
-                )
-                if key_id is not None:
-                    query = query.filter(
-                        or_(Budget.key_id == key_id, Budget.key_id.is_(None))
-                    )
-                else:
-                    query = query.filter(Budget.key_id.is_(None))
+                # Both scopes are re-derived here. Provider-scoped rows were excluded
+                # when this method only knew about the ledger; a provider budget's
+                # reading (a vendor percentage, or a ledger sum) has to roll forward
+                # too, or its status and threshold alerts would never leave zero.
+                query = session.query(Budget)
 
                 for budget in query.all():
-                    old_spend = budget.current_spend
-                    budget.current_spend = round(old_spend + cost, 6)
+                    if budget.status == "paused":
+                        continue
+                    # Profile/key budgets only describe the traffic they cover. A
+                    # provider budget describes the vendor, whoever is calling it.
+                    if budget.provider is None:
+                        if budget.profile is not None and budget.profile != profile:
+                            continue
+                        if key_id is not None:
+                            if budget.key_id is not None and budget.key_id != key_id:
+                                continue
+                        elif budget.key_id is not None:
+                            continue
 
-                    # Check thresholds
+                    measured, source = budget_scope.measured_value(
+                        session, budget, pct_reader=self.provider_pct_reader)
+                    if measured is None:
+                        # An unresolvable reading is NOT a spend of zero: leave the row
+                        # alone rather than reporting 0% and re-arming every threshold.
+                        logger.info(
+                            "budget_unmeasurable",
+                            budget=budget.name,
+                            unit=budget_scope.unit_of(budget),
+                            provider=budget.provider,
+                            reason=source,
+                        )
+                        continue
+                    budget.current_spend = round(measured, 6)
+
+                    pct = 0.0
                     if budget.amount > 0:
-                        old_pct = (old_spend / budget.amount) * 100
-                        new_pct = (budget.current_spend / budget.amount) * 100
-                        for t in [int(t) for t in budget.threshold_pct.split(",") if t]:
-                            if old_pct < t <= new_pct:
+                        pct = (measured / budget.amount) * 100
+                        old_pct = float(budget.last_spend_pct or 0.0)
+                        for t in [int(t) for t in (budget.threshold_pct or "").split(",") if t.strip()]:
+                            # Fire on the CROSSING only, as before: a budget that sits
+                            # at 85% must not re-raise its 50% and 80% alerts on every
+                            # request. The previous level comes from
+                            # ``last_spend_pct`` rather than from a counter, and it
+                            # falls back to 0 when the window rolls over — so a new
+                            # month re-arms the thresholds by itself.
+                            if old_pct < t <= pct:
                                 breaches.append({
                                     "budget_id": budget.id,
                                     "budget_name": budget.name,
                                     "threshold": t,
-                                    "spend_pct": round(new_pct, 1),
+                                    "spend_pct": round(pct, 1),
                                     "limit": budget.amount,
-                                    "current_spend": budget.current_spend,
+                                    "current_spend": round(measured, 6),
+                                    "unit": budget_scope.unit_of(budget),
+                                    "window": budget_scope.window_label(budget),
                                 })
-                    if budget.current_spend >= budget.amount and budget.amount > 0:
-                        budget.status = "exceeded"
+                    budget.last_spend_pct = round(pct, 2)
+                    # Derived status, so a new window clears it by itself.
+                    budget.status = ("exceeded" if budget_scope.is_exceeded(budget, measured)
+                                     else "active")
+                    if budget.status == "exceeded":
                         budget.last_alert_at = datetime.now(timezone.utc).isoformat()
 
                     # Sync ApiKey.total_spend with key-scoped budget
@@ -1207,16 +1480,25 @@ class LCPHandler(
         return []
 
     def _track_budget_spend(self, profile: str, cost: float, key_id: int | None = None) -> None:
-        """Increment budgets and fire alerts for any threshold breaches."""
+        """Re-derive budgets after a request and fire alerts for threshold levels."""
         breaches = self._increment_budget_spend(profile, cost, key_id)
         am = resolve_service("alert_manager", fallback=get_alert_manager)
         for breach in breaches:
             severity = "critical" if breach["spend_pct"] >= 100 else "warning" if breach["spend_pct"] >= 80 else "info"
+            # The sentence has to match the unit, or a percentage budget reports itself
+            # as dollars and the reader cannot tell what to raise.
+            if breach.get("unit") == "pct":
+                detail = (f"Budget '{breach['budget_name']}' has reached {breach['spend_pct']}% of its "
+                          f"{breach['limit']:.0f}% cap on the {breach.get('window', 'allowance')} window "
+                          f"(vendor reports {breach['current_spend']:.1f}% used).")
+            else:
+                detail = (f"Budget '{breach['budget_name']}' has reached {breach['spend_pct']}% of its "
+                          f"${breach['limit']:.2f} limit (${breach['current_spend']:.4f} spent).")
             am.fire(
                 rule="budget_breach",
                 severity=severity,
                 title=f"Budget '{breach['budget_name']}' at {breach['spend_pct']}%",
-                message=f"Budget '{breach['budget_name']}' has reached {breach['spend_pct']}% of its ${breach['limit']:.2f} limit (${breach['current_spend']:.4f} spent).",
+                message=detail,
                 dedup_key=f"budget:{breach['budget_id']}:t{breach['threshold']}",
                 metadata=breach,
             )
@@ -1250,6 +1532,10 @@ def _build_routes() -> RouteTable:
     # so it cannot shadow the per-profile `/{profile}/dashboard` suffix rule below.
     t.get("page.conversations", exact("/conversations"),
           lambda h, p: h._serve_conversations_page())
+    # The panel's "Pop out" target: one conversation in its own window. A
+    # sub-path of /conversations, so it sorts with the page it belongs to.
+    t.get("page.conversation_view", exact("/conversations/view"),
+          lambda h, p: h._serve_conversation_view_page())
     # Legacy URL: the live table now heads /conversations, so this redirects there.
     t.get("page.in_progress", exact("/in-progress"),
           lambda h, p: h._serve_in_progress_page())
@@ -1378,6 +1664,20 @@ def _build_routes() -> RouteTable:
           lambda h, p: h._serve_status_bar())
     t.get("api.settings", exact("/api/settings"),
           lambda h, p: h._serve_settings_api())
+    # Optional vendor plugins: which ones load, and the agy binary lifecycle
+    # that the Gemini one needs. Off means unloaded, not greyed out.
+    t.get("api.settings.plugins", exact("/api/settings/plugins"),
+          lambda h, p: h._serve_plugin_toggles_api())
+    t.post("api.settings.plugins.update", exact("/api/settings/plugins"),
+           lambda h, p: h._serve_plugin_toggle_update_api())
+    # The sign-in session the gemini toggle starts: state, code submit, cancel.
+    # Same admin guard as the toggles — it spawns a process and mints tokens.
+    t.get("api.settings.plugins.login", exact("/api/settings/plugins/login"),
+          lambda h, p: h._serve_plugin_login_api())
+    t.post("api.settings.plugins.login", exact("/api/settings/plugins/login"),
+           lambda h, p: h._serve_plugin_login_update_api())
+    t.post("api.settings.plugins.login.cancel", exact("/api/settings/plugins/login/cancel"),
+           lambda h, p: h._serve_plugin_login_cancel_api())
     t.get("api.settings.relay", exact("/api/settings/relay"),
           lambda h, p: h._serve_relay_settings_api())
     t.get("api.routing.status", exact("/api/routing/status"),
@@ -1467,6 +1767,10 @@ def _build_routes() -> RouteTable:
           lambda h, p: h._serve_plugin_summary())
     t.get("api.cost-plugins.subscriptions", exact("/api/cost-plugins/subscriptions"),
           lambda h, p: h._serve_plugin_subscriptions())
+    # One request for every credential's presence (see _serve_credential_status).
+    t.get("api.cost-plugins.credential-status",
+          exact("/api/cost-plugins/credential-status"),
+          lambda h, p: h._serve_credential_status())
     t.get("api.cost-plugins.cookie",
           regex(r"^/api/cost-plugins/cookie/(?P<provider>[^/]+)$"),
           lambda h, p: h._serve_plugin_cookie_get(h._path_part(h.path, 4)))
@@ -1492,6 +1796,24 @@ def _build_routes() -> RouteTable:
 
 
     # ── POST: admin / UI routes ──────────────────────────────────────────
+    # Per-provider agy identity (Gemini subscriptions): each provider signs in to
+    # its own Google account, so the login flow is addressed BY PROVIDER.
+    # Declared next to the other /api/providers/* POSTs, before the {name} regexes.
+    t.get("api.providers.identity",
+          regex(r"^/api/providers/(?P<name>[^/]+)/identity$"),
+          lambda h, p: h._serve_provider_identity(h._path_part(h.path, 3)))
+    t.post("api.providers.identity.login",
+           regex(r"^/api/providers/(?P<name>[^/]+)/identity/login$"),
+           lambda h, p: h._serve_provider_identity_login_start(h._path_part(h.path, 3)))
+    t.post("api.providers.identity.code",
+           regex(r"^/api/providers/(?P<name>[^/]+)/identity/code$"),
+           lambda h, p: h._serve_provider_identity_login_code(h._path_part(h.path, 3)))
+    t.post("api.providers.identity.signout",
+           regex(r"^/api/providers/(?P<name>[^/]+)/identity/signout$"),
+           lambda h, p: h._serve_provider_identity_signout(h._path_part(h.path, 3)))
+    t.post("api.providers.identity.cancel",
+           regex(r"^/api/providers/(?P<name>[^/]+)/identity/cancel$"),
+           lambda h, p: h._serve_provider_identity_login_cancel(h._path_part(h.path, 3)))
     t.post("api.providers.test", exact("/api/providers/test"),
            lambda h, p: h._serve_provider_test())
     t.post("api.providers.probe", exact("/api/providers/probe"),

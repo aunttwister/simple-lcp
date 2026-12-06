@@ -24,6 +24,7 @@ silent:
 """
 
 import json
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -789,10 +790,25 @@ class TestCommandCodeSecondAccount:
 # ═══════════════════════════════════════════════════════════════════════════
 
 def _component(providers):
-    """A cost_plugins component wired against a stub config (no real Runtime)."""
+    """A cost_plugins component wired against a stub config (no real Runtime).
+
+    Every vendor is enabled here: these tests are about typed wiring, not about
+    the opt-in plugin switches (tests/test_plugin_toggles.py covers those).
+    """
     from src.api.cost_plugins import CostPluginsComponent
 
+    class _AllOn:
+        def get(self, key, default=None):
+            if key.endswith("enabled"):
+                return ["local", "llamacpp", "anthropic", "deepseek",
+                        "opencode", "commandcode", "gemini"]
+            return default
+
+        def set(self, key, value):
+            return None
+
     comp = CostPluginsComponent()
+    comp._settings = _AllOn()
     comp._factories = comp._build_factories(None)
     comp._config = SimpleNamespace(providers=providers)
     reg = PluginRegistry()
@@ -818,7 +834,7 @@ class TestTypedProviderWiring:
         comp, reg = _component({"commandcode": {}, "opencode": {}})
         assert comp._wire_typed_providers(reg) == []
         assert sorted(reg.providers) == ["anthropic", "commandcode", "deepseek",
-                                         "llamacpp", "opencode"]
+                                         "gemini", "gemini_api", "llamacpp", "opencode"]
 
     def test_untyped_unknown_provider_stays_unregistered(self):
         comp, reg = _component({"mystery": {}})
@@ -858,7 +874,12 @@ class TestTypedProviderWiring:
         assert comp.drop_provider("commandcode2") is False
 
     def test_setup_wires_typed_providers_end_to_end(self):
-        """Through a real Runtime, exactly as the server boots."""
+        """Through a real Runtime, exactly as the server boots.
+
+        With no settings store the component falls back to the default set —
+        the self-hosted wrapper and the plain API vendors. Optional vendors are
+        opt-in, so a commandcode row does not get a plugin until its switch is on.
+        """
         from src.api.cost_plugins import CostPluginsComponent
         from src.api.runtime import Runtime
 
@@ -871,6 +892,8 @@ class TestTypedProviderWiring:
 
         reg = rt.resolve("cost_plugins").registry
         assert sorted(reg.providers) == ["anthropic", "commandcode", "commandcode2",
-                                         "deepseek", "llamacpp", "opencode"]
+                                         "deepseek", "gemini", "gemini_api",
+                                         "llamacpp", "opencode"]
         assert reg.for_provider("commandcode2").provider == "commandcode2"
         assert reg.types["commandcode2"] == "commandcode"
+

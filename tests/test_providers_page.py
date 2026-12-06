@@ -26,6 +26,8 @@ import re
 import pytest
 from unittest.mock import MagicMock
 
+from page_js import page_js
+
 TEMPLATES = os.path.join(os.path.dirname(__file__), "..", "src", "ui", "templates", "jinja")
 SECTIONS = os.path.join(TEMPLATES, "sections")
 
@@ -50,8 +52,15 @@ def cfg():
 
 
 def page(cfg, engine, params=None):
+    """The page plus every script it references.
+
+    Since CUR-381 the per-pane scripts are static assets, so "is this symbol on
+    this tab?" has to look at the assets the page links, not just its inline
+    markup. ``page_js`` concatenates them in document order; the HTML is
+    included too, so markup assertions keep working.
+    """
     from src.ui.pages import render_providers_page
-    return render_providers_page(cfg, engine, params or {})
+    return page_js(render_providers_page(cfg, engine, params or {}))
 
 
 def _sec(name):

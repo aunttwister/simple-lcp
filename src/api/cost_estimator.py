@@ -84,7 +84,23 @@ def estimate_cost(
          "estimated_total_cost": float, "currency": "USD"}
     """
     if pricing is None:
-        pricing = _DEFAULT_PRICING.get(model, {"cache_miss": 0.66, "output": 1.98})
+        # Only a model the table explicitly knows gets its list-price fallback.
+        # Anything else — a flat-rate subscription (gemini), an unknown vendor,
+        # or a model with no configured rate — must NOT be silently priced at
+        # DeepSeek's default rates: that fabricates a spend figure the house rule
+        # (references/provider-wire-formats-and-plugins.md) forbids. Report it
+        # unpriced so the caller marks it "not computable" instead of a number.
+        pricing = _DEFAULT_PRICING.get(model)
+        if pricing is None:
+            return {
+                "input_tokens": input_tokens,
+                "estimated_output_tokens": max_tokens,
+                "estimated_input_cost": 0.0,
+                "estimated_output_cost": 0.0,
+                "estimated_total_cost": 0.0,
+                "currency": "USD",
+                "priced": False,
+            }
 
     input_cost = (input_tokens / 1_000_000) * pricing.get("cache_miss", pricing.get("input", 0.66))
     output_cost = (max_tokens / 1_000_000) * pricing.get("output", 1.98)

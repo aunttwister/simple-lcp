@@ -31,6 +31,9 @@ class ProviderEndpoints:
     config: Any
     _send_json: Any
     _read_body: Any
+    #: Declared here so the type checker knows the mixin gets one (the concrete
+    #: handler always provides it; several endpoints already call it).
+    _audit: Any
 
     def _serve_providers_list(self):
         cfg = self.config
@@ -140,6 +143,29 @@ class ProviderEndpoints:
             "api_base": body.get("api_base", ""),
             "models": body.get("models", []),
         }
+        # Wire + interactive gate are per-provider facts the UI preset supplies
+        # (cost_plugins/gemini_sub.py). Without persisting them the preset's
+        # "wire": "agy_acp" was decoration: _select_wire_format then fell back to
+        # the OpenAI wire and POSTed to the provider's deliberately-empty
+        # api_base, so a Gemini provider could never answer a turn.
+        if isinstance(body.get("wire"), str) and body["wire"].strip():
+            provider_data["wire"] = body["wire"].strip().lower()
+        elif str(body.get("type") or "").strip().lower() == "gemini":
+            # The form sends the TYPE, not the wire. A subscription is ACP over
+            # stdio by nature, so saving one as type=gemini must also persist its
+            # wire — otherwise _select_wire_format falls back to the OpenAI wire
+            # and POSTs to an api_base that is empty on purpose.
+            provider_data["wire"] = "agy_acp"
+        if isinstance(body.get("interactive_only"), bool):
+            provider_data["interactive_only"] = body["interactive_only"]
+        elif provider_data.get("wire") == "agy_acp":
+            # A subscription row saved from the FORM sends no interactive_only
+            # flag (it was only ever carried by the preset), so the consumer-quota
+            # gate silently applied to nothing and the pipeline would serve an
+            # automated caller a subscription it is not allowed to burn. The wire
+            # IS the fact: agy_acp means interactive-only.
+            provider_data["interactive_only"] = True
+
         if body.get("max_streams"):
             try:
                 _ms = int(body["max_streams"])
@@ -195,8 +221,12 @@ class ProviderEndpoints:
         if refresher is not None:
             refresher.request_refresh(provider=name)
         _ep._wire_provider_plugin(name)
+        # A subscription provider needs its own binary + credential HOME BEFORE
+        # anyone can sign in to it: that is what makes "add another gemini sub"
+        # a per-provider act rather than a shared-account accident.
+        identity = _ep._provision_identity_for(self, name)
         self._audit("provider.create", provider=name)
-        self._send_json({"ok": True, "provider": name})
+        self._send_json({"ok": True, "provider": name, "identity": identity})
 
     def _serve_provider_update(self, name: str):
         try:
@@ -236,6 +266,16 @@ class ProviderEndpoints:
             pdata["api_base"] = body["api_base"]
         if "models" in body:
             pdata["models"] = body["models"]
+        if isinstance(body.get("wire"), str) and body["wire"].strip():
+            pdata["wire"] = body["wire"].strip().lower()
+        elif str(body.get("type") or "").strip().lower() == "gemini":
+            pdata["wire"] = "agy_acp"
+        if isinstance(body.get("interactive_only"), bool):
+            pdata["interactive_only"] = body["interactive_only"]
+        elif pdata.get("wire") == "agy_acp":
+            pdata["interactive_only"] = True
+        if isinstance(body.get("interactive_only"), bool):
+            pdata["interactive_only"] = body["interactive_only"]
         if "max_streams" in body:
             # Declared concurrency ceiling for this provider, shared by every profile
             # routed to it. Absent/null/0/negative CLEARS the ceiling (unlimited) —
@@ -284,9 +324,13 @@ class ProviderEndpoints:
         if refresher is not None:
             refresher.request_refresh(provider=name)
         _ep._wire_provider_plugin(name)
+        # Editing may have just turned this row INTO a subscription (type=gemini):
+        # give it an identity now so the sign-in button in the form works without
+        # a second save.
+        identity = _ep._provision_identity_for(self, name)
         self._audit("provider.update", provider=name,
                     fields=sorted(k for k in body if k != "api_key"))
-        self._send_json({"ok": True, "provider": name})
+        self._send_json({"ok": True, "provider": name, "identity": identity})
 
     def _serve_provider_delete(self, name: str):
         cfg = self.config
@@ -323,6 +367,22 @@ class ProviderEndpoints:
         store = _ep._credential_store_for(self)
         if store is not None:
             store.set(name, "")
+        # A subscription provider's Google sign-in is a credential too: delete its
+        # credential HOME and binary with the provider. Leaving it would strand a
+        # live Google account inside the container that no row points at — and a
+        # later provider created under the same name would silently inherit it.
+        identity_removed = None
+        try:
+            from ...api import agy_login
+            from ...api.tools import agy_identity
+            agy_login.drop_manager(name)
+            identity_removed = agy_identity.remove_identity(name).get("removed")
+            if identity_removed:
+                self._audit("agy.identity.removed", provider=name,
+                            removed=identity_removed)
+        except Exception as exc:  # noqa: BLE001 — never fail a delete on identity cleanup
+            logger.warning("provider_identity_remove_failed", provider=name,
+                           error=str(exc))
         # Drop the hard provider-type row for the deleted provider.
         tstore = _ep._provider_type_store_for(self)
         if tstore is not None:
@@ -464,6 +524,291 @@ class ProviderEndpoints:
                          "chain_steps_updated": steps_updated,
                          "registry_rows": registry_rows})
 
+    # ── Test-connection model resolution ─────────────────────────────────────
+
+    def _provider_models(self, provider: str) -> list:
+        """Models this provider is REGISTERED to serve, in declared order.
+
+        Read from the provider row first (``config.providers[name]["models"]``),
+        then union any models the profile chains name — a model served only via a
+        chain step is still a model this endpoint can be asked for, and probing
+        with it is meaningful. Never invents an id: an empty list means the
+        provider genuinely has no model to test with.
+        """
+        if not provider:
+            return []
+        cfg = self.config
+        out, seen = [], set()
+
+        def add(m):
+            m = m.strip() if isinstance(m, str) else ""
+            if m and m not in seen:
+                seen.add(m)
+                out.append(m)
+
+        row = {}
+        providers = getattr(cfg, "providers", None) or {}
+        if isinstance(providers, dict):
+            row = providers.get(provider) or {}
+        if isinstance(row, dict):
+            for m in (row.get("models") or []):
+                add(m)
+        for pcfg in ((getattr(cfg, "profiles", None) or {}) or {}).values():
+            for step in ((pcfg or {}).get("chain") or []):
+                if (step or {}).get("provider") == provider:
+                    add(step.get("model"))
+        return out
+
+    def _resolve_test_model(self, provider: str, requested: str = "",
+                            profile: str = "") -> tuple:
+        """(model, source) to probe with — never a hardcoded model id.
+
+        Priority: an explicit ``requested`` model (source ``request``) → the model
+        the named ``profile``'s chain uses for this provider (source ``chain``) →
+        the provider's first registered model (source ``provider_models``).
+        Returns ``("", "none")`` when there is nothing to probe, so the endpoint
+        refuses instead of inventing a model the endpoint does not serve.
+
+        The old ``"gpt-3.5-turbo"`` default answered ``400 unsupported_model`` on
+        every provider whose catalogue is namespaced (commandcode):
+        ``Model "gpt-3.5-turbo" is not supported on this endpoint`` — which read
+        as a broken provider rather than a broken probe, and buried the real
+        verdict (the pair's actual model answering 429 insufficient_quota).
+        """
+        if isinstance(requested, str) and requested.strip():
+            return requested.strip(), "request"
+
+        models = self._provider_models(provider)
+        if not models:
+            return "", "none"
+
+        # The dead pair is identified by (profile, provider) on the health page:
+        # probe the model THAT chain step names, because that is the link the
+        # operator is asking about.
+        if profile:
+            pcfg = (getattr(self.config, "profiles", None) or {}).get(profile) or {}
+            for step in (pcfg.get("chain") or []):
+                if (step or {}).get("provider") == provider and (step.get("model") or "").strip():
+                    m = step["model"].strip()
+                    if m in models:
+                        return m, "chain"
+                    # A chain step naming a model the row no longer lists is still
+                    # the model being routed to — probe it, and say so.
+                    return m, "chain_unregistered"
+
+        # Any profile's chain, then the provider's own first entry.
+        chain_models = []
+        for pcfg in ((getattr(self.config, "profiles", None) or {}) or {}).values():
+            for step in ((pcfg or {}).get("chain") or []):
+                if (step or {}).get("provider") == provider and step.get("model"):
+                    chain_models.append(step["model"])
+        for m in chain_models:
+            if m in models:
+                return m, "chain"
+        return models[0], "provider_models"
+
+    def _test_wire_is_anthropic(self, provider: str, model: str) -> bool:
+        """True when the proxy would address *model* over the Anthropic Messages API.
+
+        Delegates to the pipeline's own selector so the Test button cannot
+        disagree with the request path: an explicit ``wire`` on the provider row
+        (e.g. ``anthropic`` on commandcode) makes EVERY model Anthropic-wired and
+        an id-only guess would probe the wrong endpoint.
+        """
+        try:
+            from ...api.request_pipeline import (
+                ANTHROPIC_WIRE, _provider_row, _select_wire_format,
+            )
+            row = _provider_row({"provider": provider, "model": model}, self.config)
+            return _select_wire_format({"provider": provider, "model": model,
+                                        **row}, {"model": model}, self.config) == ANTHROPIC_WIRE
+        except Exception as exc:  # noqa: BLE001 — never let wire detection break a probe
+            logger.warning("provider_test_wire_detect_failed", provider=provider,
+                           model=model, error=str(exc))
+            return is_anthropic_model(model)
+    # ══ per-provider agy identity (Gemini subscriptions) ══════════════════
+    # A Gemini subscription is not an API key: it is a Google sign-in held by
+    # the agy binary. One sign-in per provider means N subscriptions need N
+    # credential HOMEs, so these four endpoints make the sign-in a property of
+    # the PROVIDER rather than of the deployment.
+
+    def _identity_of(self, name: str):
+        """(provider_cfg, plugin_identity) or (None, error) for a gemini provider.
+
+        Returns ``(cfg, None)`` when the named provider is not a subscription
+        type: the caller then answers "not applicable" instead of pretending a
+        sign-in exists.
+        """
+        cfg = self.config
+        if name not in cfg.providers:
+            return None, f"provider '{name}' not found"
+        from ...api.provider_type import type_of
+        try:
+            ptype = type_of(cfg, name)
+        except Exception:  # noqa: BLE001 — an unreadable type is not a subscription
+            ptype = ""
+        if ptype != "gemini":
+            return None, f"provider '{name}' is type '{ptype}', not a gemini subscription"
+        return cfg.providers[name], None
+
+    def _serve_provider_identity(self, name: str):
+        """GET /api/providers/{name}/identity — install state + sign-in state.
+
+        A provider that existed BEFORE identities became per-provider has no
+        directory yet: it is provisioned here on first read (country: the binary is
+        copied, the shared sign-in is adopted once). Without this the operator's
+        already-signed-in subscription would report "not signed in" after the cut
+        until they happened to press Save, which is exactly the kind of silent
+        regression this route exists to prevent.
+        """
+        from ...api import agy_login
+        from ...api.tools import agy_identity
+        _cfg, err = self._identity_of(name)
+        if err:
+            self._send_json({"error": err}, 404 if "not found" in err else 400)
+            return
+        adoption = None
+        if not agy_identity.tools_dir_for(name).joinpath("agy").exists():
+            adoption = _ep._provision_identity_for(self, name)
+        st = agy_identity.status_for(name)
+        self._send_json({
+            "provider": name,
+            "tools": st,
+            "signed_in": agy_identity.signed_in_for(name) if st.get("installed") else False,
+            "home": str(agy_identity.home_for(name)),
+            "login": agy_login.manager_for(name).status(),
+            **({"provisioned": adoption} if adoption else {}),
+        })
+
+    def _serve_provider_identity_signout(self, name: str):
+        """POST /api/providers/{name}/identity/signout — sign THIS provider out.
+
+        Removes only this provider's Google token: the binary stays (so signing
+        in again is one round-trip, not a 280 MB re-provision) and no other
+        subscription's credential directory is touched.
+        """
+        from ...api.tools import agy_identity
+        _cfg, err = self._identity_of(name)
+        if err:
+            self._send_json({"error": err}, 404 if "not found" in err else 400)
+            return
+        result = agy_identity.sign_out(name)
+        try:
+            self._audit("agy.identity.signed_out", provider=name,
+                        token_removed=bool(result.get("token_removed")))
+        except Exception:  # noqa: BLE001 — audit must never fail the sign-out
+            pass
+        if not result.get("ok"):
+            self._send_json(result, 400)
+            return
+        st = agy_identity.status_for(name)
+        self._send_json({
+            "ok": True,
+            "provider": name,
+            "token_removed": result.get("token_removed"),
+            "signed_in": False,
+            "tools": st,
+            "home": str(agy_identity.home_for(name)),
+        })
+
+    def _serve_provider_identity_login_start(self, name: str):
+        """POST /api/providers/{name}/identity/login — provision + start sign-in.
+
+        Provisioning is per provider: the binary is copied (not re-downloaded)
+        and the credential HOME is created empty, so the URL the operator opens
+        signs into THIS provider's account and no other.
+        """
+        from ...api import agy_login
+        from ...api.tools import agy_identity, agy_cli
+        _cfg, err = self._identity_of(name)
+        if err:
+            self._send_json({"error": err}, 404 if "not found" in err else 400)
+            return
+        try:
+            tool = agy_identity.ensure_binary(name)
+        except agy_cli.AgyToolError as exc:
+            self._send_json({"error": str(exc), "provider": name}, 502)
+            return
+        try:
+            report = agy_login.manager_for(name).start(force=True)
+        except agy_login.AgyLoginError as exc:
+            self._send_json({"error": str(exc), "provider": name,
+                             "tools": tool, "state": "failed"}, 502)
+            return
+        try:
+            self._audit("agy.login.started", provider=name)
+        except Exception:  # noqa: BLE001 — audit must never fail the login
+            pass
+        self._send_json({"ok": True, "provider": name, "tools": tool, **report})
+
+    def _serve_provider_identity_login_code(self, name: str):
+        """POST /api/providers/{name}/identity/code — submit the pasted code."""
+        from ...api import agy_login
+        try:
+            body = self._read_body()
+        except Exception:
+            self._send_json({"error": "invalid JSON body"}, 400)
+            return
+        code = (body.get("code") or "").strip()
+        if not code:
+            self._send_json({"error": "expected {code: str}"}, 400)
+            return
+        try:
+            result = agy_login.manager_for(name).submit(code)
+        except agy_login.AgyLoginError as exc:
+            self._send_json({"error": str(exc), "state": "failed", "provider": name}, 400)
+            return
+        try:
+            # Outcome only — the authorization code itself is never audited.
+            self._audit("agy.login", provider=name, outcome=result.get("state"))
+        except Exception:  # noqa: BLE001
+            pass
+        ok = result.get("state") == "done"
+        self._send_json({"ok": ok, "provider": name, **result}, 200 if ok else 502)
+
+    def _serve_provider_identity_login_cancel(self, name: str):
+        """POST /api/providers/{name}/identity/cancel — abandon this sign-in."""
+        from ...api import agy_login
+        result = agy_login.manager_for(name).cancel("cancelled by operator")
+        self._send_json({"ok": True, "provider": name, **result})
+
+    #: Wires that talk to a process, not a URL. A provider on one of these has
+    #: no HTTP surface to test, so an api_base in the form is meaningless.
+    STDIO_WIRES = frozenset({"agy", "agy_acp", "agy-acp", "acp", "antigravity"})
+
+    def _wire_is_stdio(self, provider: str) -> bool:
+        """True when this provider is driven over stdio rather than HTTP.
+
+        Reads the provider ROW's ``wire`` the same way the request pipeline does
+        (``_select_wire_format`` accepts the preset's ``agy_acp``), so the Test
+        button cannot disagree with the path a real request takes.
+        """
+        if not provider:
+            return False
+        # ``getattr`` on self: this helper is reached from tests that build the
+        # endpoint mixin without a handler config, and an unknown provider is
+        # simply "not stdio" rather than an exception.
+        config = getattr(self, "config", None)
+        if config is None:
+            return False
+        providers = getattr(config, "providers", None) or {}
+        row = providers.get(provider) or {}
+        if not isinstance(row, dict):
+            return False
+        wire = str(row.get("wire") or "").strip().lower()
+        if wire in self.STDIO_WIRES:
+            return True
+        if wire:
+            return False
+        # No explicit wire: fall back to the type, because a gemini subscription
+        # is stdio by nature and its preset is what sets the wire in the first
+        # place (a row saved before the preset carried `wire` has none).
+        try:
+            from ...api.provider_type import type_of
+            return type_of(config, provider) == "gemini"
+        except Exception:  # noqa: BLE001 — an unreadable type is not stdio
+            return False
+
     def _serve_provider_test(self):
         import urllib.request
         import urllib.error
@@ -479,6 +824,7 @@ class ProviderEndpoints:
         api_key = body.get("api_key", "")
         model = body.get("model", "")
         provider = body.get("provider", "")
+        profile = (body.get("profile") or "").strip()
         # Resolve API key from credential store if not provided inline
         key_source = "inline"
         if not api_key and provider:
@@ -488,8 +834,39 @@ class ProviderEndpoints:
                 if api_key:
                     key_source = "credential_store"
         # API key is optional — providers like llama.cpp (local) need none.
-        if not api_base:
-            self._send_json({"error": "missing 'api_base'"}, 400)
+        # api_base is optional for PLUGIN-backed providers whose data source is
+        # not HTTP at all: a Gemini subscription speaks ACP over stdio through
+        # the agy binary (preset api_base="" ON PURPOSE), so demanding a URL
+        # here made "Test connection" structurally impossible for it. The
+        # plugin check must come BEFORE the api_base requirement, not after.
+        #
+        # The check keys on the PROVIDER's wire, not on whether the field happens
+        # to be empty. The operator's report was "I cannot test connection
+        # either" with https://api.openai.com/v1 still sitting in the box: a
+        # non-empty URL then fell through to a real HTTP probe, which can only
+        # ever answer 401 for an account that has a Google sign-in and no key.
+        # A provider that cannot speak HTTP must never be probed over HTTP,
+        # whatever the form contains.
+        if not api_base or self._wire_is_stdio(provider):
+            plugin_probe = None
+            if provider:
+                registry = _ep.resolve_service("pricing", fallback=_ep.get_registry)
+                plugin_probe = registry.for_provider(provider) if registry else None
+            if plugin_probe is None or not hasattr(plugin_probe, "probe_connection"):
+                # A stdio provider with no plugin cannot be tested at all — say
+                # that, not "missing 'api_base'", which would send the operator
+                # to fill in a URL that cannot fix it.
+                if api_base:
+                    self._send_json({"ok": False, "via": "plugin",
+                                     "error": ("this provider is driven over stdio, not HTTP — "
+                                               "there is nothing at its api_base to probe")}, 400)
+                else:
+                    self._send_json({"error": "missing 'api_base'"}, 400)
+                return
+            result = plugin_probe.probe_connection()
+            result.setdefault("provider", provider)
+            result["via"] = "plugin"
+            self._send_json(result)
             return
 
         ssrf_reason = _ep._validate_api_base_destination(api_base)
@@ -498,12 +875,24 @@ class ProviderEndpoints:
             self._send_json({"error": f"api_base not allowed: {ssrf_reason}"}, 400)
             return
 
-        test_model = model or "gpt-3.5-turbo"
+        test_model, model_source = self._resolve_test_model(provider, model, profile)
+        if not test_model:
+            logger.warning("provider_test_no_model", provider=provider or "",
+                           api_base=api_base)
+            self._send_json({
+                "ok": False,
+                "code": "test_model_required",
+                "error": ("No model to test with: this provider has no registered models "
+                          "and no profile chain names one. Add a model on the "
+                          "Configuration tab, or pass one explicitly."),
+            }, 400)
+            return
         # Claude models on providers such as commandcode answer 403 on
         # /chat/completions and only speak the Anthropic Messages API. The Test
         # button therefore has to select the same wire format the proxy path
         # does, or a perfectly working Claude route reports as broken here.
-        test_anthropic = is_anthropic_model(test_model)
+        test_anthropic = self._test_wire_is_anthropic(provider, test_model)
+
         if test_anthropic:
             url = f"{api_base}{ANTHROPIC_MESSAGES_PATH}"
             # 64, not 5: Claude 5 emits a `thinking` block ahead of the answer and
@@ -553,7 +942,9 @@ class ProviderEndpoints:
                     status=resp.status,
                     duration_ms=duration_ms,
                 )
-                self._send_json({"ok": True, "model": model_used, "status": resp.status})
+                self._send_json({"ok": True, "model": model_used, "status": resp.status,
+                                 "tested_model": test_model,
+                                 "model_source": model_source})
         except urllib.error.HTTPError as e:
             duration_ms = round((time.monotonic() - start_ts) * 1000)
             err_body = ""
@@ -608,7 +999,9 @@ class ProviderEndpoints:
                 error_preview=err_body[:500],
             )
 
-            response = {"ok": False, "status": e.code}
+            response = {"ok": False, "status": e.code,
+                        "tested_model": test_model,
+                        "model_source": model_source}
             if is_cloudflare:
                 response["error"] = (
                     "Cloudflare block (error 1010) — the request was rejected at the "
@@ -634,7 +1027,9 @@ class ProviderEndpoints:
                 error_message=str(e)[:500],
                 duration_ms=duration_ms,
             )
-            self._send_json({"ok": False, "error": str(e)})
+            self._send_json({"ok": False, "error": str(e),
+                             "tested_model": test_model,
+                             "model_source": model_source})
 
     def _serve_provider_discover(self):
         """Proxy a /models call via the provider's plugin, or generic HTTP fallback."""
@@ -647,7 +1042,36 @@ class ProviderEndpoints:
             return
         api_base = body.get("api_base", "").rstrip("/")
         provider = body.get("provider", "")
-        if not api_base:
+        # api_base is optional for PLUGIN-backed providers with no HTTP surface
+        # (Gemini subscription: `agy models` IS the catalog, read under that
+        # provider's own credential identity). Plugin first, api_base check after.
+        # Same reasoning as Test: a stdio-wired provider has no HTTP catalogue,
+        # so a leftover URL in the form must not send us to one.
+        if not api_base or self._wire_is_stdio(provider):
+            plugin_disc = None
+            if provider:
+                registry = _ep.resolve_service("pricing", fallback=_ep.get_registry)
+                plugin_disc = registry.for_provider(provider) if registry else None
+            if plugin_disc is not None and hasattr(plugin_disc, "discover_models_local"):
+                models = plugin_disc.discover_models_local()
+                if models is not None:
+                    self._send_json({"ok": True, "models": models,
+                                     "has_metadata": any(len(m) > 1 for m in models),
+                                     "count": len(models), "via": "plugin"})
+                    return
+                # The provider IS plugin-backed but gave no catalogue: for a
+                # subscription that means it is not signed in (the binary lists
+                # models only for a live token). Saying "missing api_base" here
+                # would send the operator to add a URL that cannot exist.
+                probe = (plugin_disc.probe_connection()
+                         if hasattr(plugin_disc, "probe_connection") else {})
+                self._send_json({
+                    "ok": False,
+                    "error": probe.get("error") or
+                             "this provider has no catalogue to read — sign in first",
+                    "via": "plugin",
+                }, 502)
+                return
             self._send_json({"error": "missing 'api_base'"}, 400)
             return
 

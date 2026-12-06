@@ -87,6 +87,43 @@ def record(action: str, actor: str = "anonymous", detail: Any = None,
         return False
 
 
+def recent_actions(actions: tuple[str, ...], limit: int = 8,
+                   data_dir: str = "data") -> list[dict[str, Any]]:
+    """Newest-first rows for the given actions — the card's visible log strip.
+
+    Returns ``[]`` (never raises) when the table is missing or empty: a page
+    that reads history must not depend on it existing.
+    """
+    if not actions:
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{data_dir}/costs.db?mode=ro", uri=True,
+                               timeout=5)
+        try:
+            marks = ",".join("?" for _ in actions)
+            rows = conn.execute(
+                f"SELECT timestamp, action, detail, ip_address FROM audit_logs"
+                f" WHERE action IN ({marks}) ORDER BY id DESC LIMIT ?",
+                (*actions, int(limit)),
+            ).fetchall()
+        finally:
+            conn.close()
+        out = []
+        for ts, action, detail, ip in rows:
+            body = {}
+            try:
+                body = json.loads(detail or "{}")
+            except (ValueError, TypeError):
+                pass
+            out.append({"timestamp": ts, "action": action, "ip": ip,
+                        "actor": body.get("actor", ""),
+                        "detail": _redact(body.get("detail") or {})})
+        return out
+    except Exception:  # noqa: BLE001 — history display is best-effort
+        logger.warning("audit_recent_actions_failed", actions=list(actions))
+        return []
+
+
 def count(data_dir: str = "data") -> int:
     """Total rows in audit_logs — drives the change-history pager."""
     conn = sqlite3.connect(f"file:{data_dir}/costs.db?mode=ro", uri=True,

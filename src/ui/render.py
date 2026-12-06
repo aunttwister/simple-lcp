@@ -13,7 +13,15 @@ from jinja2 import Environment, FileSystemLoader
 from sqlalchemy import func
 
 _templates_dir = Path(__file__).parent / "templates" / "jinja"
-_env = Environment(loader=FileSystemLoader(str(_templates_dir)), autoescape=True, extensions=["jinja2.ext.do"])
+_env = Environment(loader=FileSystemLoader(str(_templates_dir)), autoescape=True,
+                   extensions=["jinja2.ext.do"],
+                   # Templates ship inside the image and cannot change at run
+                   # time, so the mtime check Jinja performs on every render
+                   # (auto_reload) is pure overhead: it stat()s every included
+                   # partial on each page build, and the usage page includes a
+                   # dozen. Compile once, keep it.
+                   auto_reload=False,
+                   cache_size=800)
 
 # Cache-buster: max mtime across static assets (CSS + JS) so browsers
 # re-fetch after every deploy. The CSS/JS links append ?v=<buster>.

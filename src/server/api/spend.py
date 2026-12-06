@@ -13,6 +13,7 @@ from urllib.parse import urlparse, parse_qs
 from ...api.logging_config import get_logger
 from ...api.provider_type import type_of
 from ...api.models import Request as RequestModel, Budget, ApiKey, FailoverEvent
+from ...api import budget_scope
 from ...api.wire_anthropic import (
     ANTHROPIC_API_VERSION,
     ANTHROPIC_MESSAGES_PATH,
@@ -184,6 +185,15 @@ class BudgetEndpoints:
     _send_json: Any
     _read_body: Any
 
+    def _pct_reading(self, provider: str, window: str):
+        """Vendor window percentage for this deployment's cache, or None."""
+        try:
+            return budget_scope.cache_pct_reader(self.engine)(provider, window)
+        except Exception as e:  # noqa: BLE001 — a display path must not 500 on a scrape gap
+            logger.warning("budget_pct_reading_failed", provider=provider,
+                           window=window, error=str(e))
+            return None
+
     def _serve_budgets_list(self):
         """GET /api/budgets — list all budgets."""
         try:
@@ -195,18 +205,35 @@ class BudgetEndpoints:
                     if b.key_id:
                         key = session.query(ApiKey).filter(ApiKey.id == b.key_id).first()
                         key_name = key.name if key else None
+                    # Measured value, percentage, window and "exceeded" all come from
+                    # budget_scope.snapshot — the same call the gate makes — so what this
+                    # endpoint reports and what enforcement acts on are the same number
+                    # by construction.
+                    derived = budget_scope.snapshot(b, session, pct_reader=self._pct_reading)
                     result.append({
                         "id": b.id,
                         "name": b.name,
                         "key_id": b.key_id,
                         "key_name": key_name,
                         "profile": b.profile,
+                        "provider": b.provider,
                         "amount": b.amount,
-                        "current_spend": b.current_spend,
-                        "period": b.period,
+                        # What the cap is expressed in, and — for a percentage cap — the
+                        # vendor window it measures. Without these the page cannot say
+                        # whether "100" means dollars or percent.
+                        "unit": derived["unit"],
+                        "window": derived["window"],
+                        "measured_source": derived["measured_source"],
+                        "current_spend": derived["current_spend"],
+                        "spend_pct": derived["spend_pct"],
+                        "remaining": derived["remaining"],
+                        "window_start": derived["window_start"],
+                        "window_end": derived["window_end"],
+                        "period": derived["period"],
                         "threshold_pct": b.threshold_pct,
                         "action": b.action,
                         "status": b.status,
+                        "exceeded": derived["exceeded"],
                         "created_at": b.created_at,
                         "last_alert_at": b.last_alert_at,
                     })
@@ -222,13 +249,37 @@ class BudgetEndpoints:
         except Exception:
             self._send_json({"error": "invalid JSON body"}, 400)
             return
+        unit = str(body.get("unit") or "usd").strip().lower()
+        provider = (body.get("provider") or None)
+        window = (body.get("window") or None)
+        if unit not in budget_scope.UNITS:
+            self._send_json({"error": f"unit must be one of {', '.join(budget_scope.UNITS)}"}, 400)
+            return
+        if unit == "pct":
+            # Whose allowance? A percentage cap with no provider is meaningless, and a
+            # percentage with no window is a number nobody can check.
+            if not provider:
+                self._send_json({"error": "a percentage budget must name a provider"}, 400)
+                return
+            if window not in budget_scope.PCT_WINDOWS:
+                self._send_json({"error": f"a percentage budget needs a window: "
+                                          f"{', '.join(budget_scope.PCT_WINDOWS)}"}, 400)
+                return
+            if not 0 < float(body.get("amount", 0)) <= 100:
+                self._send_json({"error": "a percentage cap must be between 0 and 100"}, 400)
+                return
         try:
             with _ep.get_session(self.engine) as session:
                 budget = Budget(
                     name=body.get("name", ""),
                     key_id=body.get("key_id") or None,
                     profile=body.get("profile") or None,
+                    # Provider-scoped budget (alembic 044): the axis that matches the
+                    # expense. Empty string from a form means "no constraint".
+                    provider=provider,
                     amount=float(body.get("amount", 0)),
+                    unit=unit,
+                    window=window if unit == "pct" else None,
                     period=body.get("period", "monthly"),
                     threshold_pct=body.get("threshold_pct", "80"),
                     action=body.get("action", "log"),
@@ -236,7 +287,9 @@ class BudgetEndpoints:
                 session.add(budget)
                 session.commit()
                 self._audit("budget.create", budget_id=budget.id,
-                            name=budget.name, profile=body.get("profile") or None)
+                            name=budget.name, profile=body.get("profile") or None,
+                            provider=budget.provider, unit=budget.unit,
+                            window=budget.window)
                 self._send_json({"ok": True, "budget": {"id": budget.id, "name": budget.name}})
         except Exception as e:
             logger.error("budget_create_failed", error=str(e))
@@ -266,8 +319,33 @@ class BudgetEndpoints:
                     budget.key_id = body["key_id"] or None
                 if "profile" in body:
                     budget.profile = body["profile"] or None
+                if "provider" in body:
+                    budget.provider = body["provider"] or None
+                if "unit" in body:
+                    new_unit = str(body["unit"] or "usd").strip().lower()
+                    if new_unit not in budget_scope.UNITS:
+                        self._send_json({"error": f"unit must be one of "
+                                                  f"{', '.join(budget_scope.UNITS)}"}, 400)
+                        return
+                    budget.unit = new_unit
+                if "window" in body:
+                    budget.window = body["window"] or None
+                # Re-validate the pair as it now stands: an edit that flips the unit to
+                # pct without a provider or a window would otherwise create a budget
+                # that can never be measured.
+                if budget_scope.unit_of(budget) == "pct":
+                    if not budget.provider:
+                        self._send_json({"error": "a percentage budget must name a provider"}, 400)
+                        return
+                    if budget.window not in budget_scope.PCT_WINDOWS:
+                        self._send_json({"error": f"a percentage budget needs a window: "
+                                                  f"{', '.join(budget_scope.PCT_WINDOWS)}"}, 400)
+                        return
                 if "amount" in body:
                     budget.amount = float(body["amount"])
+                if budget_scope.unit_of(budget) == "pct" and not 0 < float(budget.amount or 0) <= 100:
+                    self._send_json({"error": "a percentage cap must be between 0 and 100"}, 400)
+                    return
                 if "period" in body:
                     budget.period = body["period"]
                 if "threshold_pct" in body:
@@ -311,17 +389,26 @@ class BudgetEndpoints:
                 budgets = session.query(Budget).filter(Budget.status == "active").all()
                 result = []
                 for b in budgets:
-                    pct = (b.current_spend / b.amount * 100) if b.amount > 0 else 0
+                    # Ledger-derived, exactly like the list endpoint and the gate, so the
+                    # three can never disagree about how much a budget has spent.
+                    derived = budget_scope.snapshot(b, session, pct_reader=self._pct_reading)
                     result.append({
                         "id": b.id,
                         "name": b.name,
                         "profile": b.profile,
+                        "provider": b.provider,
                         "amount": b.amount,
-                        "current_spend": b.current_spend,
-                        "spend_pct": round(pct, 1),
-                        "period": b.period,
+                        "unit": derived["unit"],
+                        "window": derived["window"],
+                        "measured_source": derived["measured_source"],
+                        "current_spend": derived["current_spend"],
+                        "spend_pct": derived["spend_pct"],
+                        "remaining": derived["remaining"],
+                        "window_start": derived["window_start"],
+                        "period": derived["period"],
                         "action": b.action,
-                        "thresholds": [int(t) for t in b.threshold_pct.split(",") if t],
+                        "exceeded": derived["exceeded"],
+                        "thresholds": [int(t) for t in (b.threshold_pct or "").split(",") if t.strip()],
                     })
                 self._send_json({"budgets": result})
         except Exception as e:
@@ -381,6 +468,27 @@ class PluginEndpoints:
         store = _ep._credential_store_for(self)
         has = bool(store and store.has_cookie(provider))
         self._send_json({"provider": provider, "has_cookie": has})
+
+    def _serve_credential_status(self):
+        """Every provider's credential presence in ONE response.
+
+        The usage page used to ask five times: a cookie probe per credential
+        card (opencode, commandcode, commandcode2…) plus a workspace-id probe
+        for the opencode card. Those are five round trips on a keep-alive
+        connection just to learn three booleans per provider, and each one
+        builds its own credential store handle. All of it is a local dict
+        lookup, so one call answering for every provider is strictly cheaper
+        and the page cannot drift between an added provider and its probes.
+        """
+        store = _ep._credential_store_for(self)
+        out: dict = {}
+        providers = list((self.config.providers or {}).keys()) if self.config else []
+        for prov in providers:
+            out[prov] = {
+                "has_cookie": bool(store and store.has_cookie(prov)),
+                "has_workspace_id": bool(store and store.has_workspace_id(prov)),
+            }
+        self._send_json({"credentials": out})
 
     def _serve_plugin_cookie_set(self, provider: str):
         """POST body {cookie: '...'} to upsert (or clear) a UI-managed cookie."""
@@ -452,216 +560,258 @@ class UsageEndpoints:
     wfile: Any
 
     def _serve_usage_stats_api(self):
-        """Return per-provider aggregates: daily spending, by-model, by-profile.
+        """Per-provider aggregates: daily spending, by-model, by-profile.
 
         Accepts ?provider=X&days=N or ?provider=X&start=YYYY-MM-DD&end=YYYY-MM-DD.
-        """
-        from sqlalchemy import func, true
 
+        Also accepts ?providers=a,b,c to answer every panel in ONE request. The
+        usage page used to issue this once per provider — six requests, six
+        engine checkouts and six sessions to paint six cards from one database.
+        The per-provider payload is unchanged; only the envelope differs.
+        """
         qs = parse_qs(urlparse(self.path).query)
-        provider = qs.get("provider", [None])[0]
         days = int(qs.get("days", ["30"])[0])
         start_str = qs.get("start", [None])[0]
         end_str = qs.get("end", [None])[0]
+        many = qs.get("providers", [None])[0]
 
+        if many:
+            wanted = [x.strip() for x in many.split(",") if x.strip()]
+            try:
+                with _ep.get_session(self.engine) as session:
+                    out = {}
+                    for prov in wanted:
+                        out[prov] = self._usage_stats_payload(
+                            session, prov, days, start_str, end_str)
+                self._send_json({"providers": out})
+            except Exception as e:
+                self._send_json({"error": str(e)}, 500)
+            return
+
+        provider = qs.get("provider", [None])[0]
         try:
             with _ep.get_session(self.engine) as session:
-                base_filter = [RequestModel.success == 1]
-                if provider:
-                    base_filter.append(RequestModel.provider == provider)
-
-                # Date range: use start/end if provided, else use days limit
-                if start_str and end_str:
-                    base_filter.append(RequestModel.timestamp >= start_str)
-                    base_filter.append(RequestModel.timestamp <= end_str + "T23:59:59")
-                    daily_date_filter = RequestModel.timestamp.between(start_str, end_str + "T23:59:59")
-                else:
-                    daily_date_filter = true()
-
-                # Daily spending trend
-                daily_q = (
-                    session.query(
-                        func.substr(RequestModel.timestamp, 1, 10).label("date"),
-                        func.coalesce(func.sum(RequestModel.cost), 0).label("cost"),
-                        func.count(RequestModel.id).label("requests"),
-                        func.coalesce(func.sum(RequestModel.prompt_tokens), 0).label("prompt_tokens"),
-                        func.coalesce(func.sum(RequestModel.completion_tokens), 0).label("completion_tokens"),
-                        func.coalesce(func.sum(RequestModel.cache_hit_tokens), 0).label("cache_hit_tokens"),
-                        func.coalesce(func.sum(RequestModel.cache_miss_tokens), 0).label("cache_miss_tokens"),
-                        func.coalesce(func.sum(RequestModel.latency_ms), 0).label("latency_ms"),
-                    )
-                )
-                for f in base_filter:
-                    daily_q = daily_q.filter(f)
-                if not (start_str and end_str):
-                    daily_q = daily_q.filter(daily_date_filter)
-                daily_rows = (
-                    daily_q
-                    .group_by(func.substr(RequestModel.timestamp, 1, 10))
-                    .order_by(func.substr(RequestModel.timestamp, 1, 10).desc())
-                    .limit(days)
-                    .all()
-                )
-
-                # Build lookup of existing data keyed by date
-                daily_map = {}
-                for r in daily_rows:
-                    total_tok = r.prompt_tokens + r.completion_tokens
-                    daily_map[r.date] = {
-                        "cost": float(r.cost),
-                        "requests": r.requests,
-                        "prompt_tokens": r.prompt_tokens,
-                        "completion_tokens": r.completion_tokens,
-                        "cache_hit_tokens": r.cache_hit_tokens,
-                        "cache_miss_tokens": r.cache_miss_tokens,
-                        "tokens": total_tok,
-                        "latency_ms": r.latency_ms,
-                    }
-
-                # Determine full date range to fill gaps with zero-usage days
-                if start_str and end_str:
-                    date_end = _ep.datetime.strptime(end_str, "%Y-%m-%d").date()
-                    date_start = _ep.datetime.strptime(start_str, "%Y-%m-%d").date()
-                else:
-                    date_end = _ep.datetime.utcnow().date()
-                    date_start = date_end - timedelta(days=days - 1)
-
-                # Generate every date in the range, inserting zeros for missing days
-                daily = []
-                d = date_start
-                while d <= date_end:
-                    ds = d.strftime("%Y-%m-%d")
-                    if ds in daily_map:
-                        daily.append({"date": ds, **daily_map[ds]})
-                    else:
-                        daily.append({
-                            "date": ds, "cost": 0, "requests": 0,
-                            "prompt_tokens": 0, "completion_tokens": 0,
-                            "cache_hit_tokens": 0, "cache_miss_tokens": 0,
-                            "tokens": 0, "latency_ms": 0,
-                        })
-                    d += timedelta(days=1)
-
-                # Per-model aggregates (with cache tokens).
-                # CUR bug: model_q and profile_q ignored the days window — the
-                # tables under "Daily Spending (N days)" aggregated ALL TIME
-                # while the chart showed the window, so deepseek read $234 in
-                # the table and $0 in the chart at once. Scope them the same.
-                # while the chart showed the window. Scope them the same.
-                # Same first day as the daily chart above. The chart fills CALENDAR
-                # days (date_start..date_end), while this filter used to be a
-                # rolling utcnow-days window — so at days=7 the totals and both
-                # breakdown tables described 11/16 06:00 onward while the chart and
-                # its min/max described 11/17 onward, and the cards read 8.8M
-                # tokens the chart could not show (30d: 94.5M / 7.3%). One range,
-                # named once.
-                window = [RequestModel.timestamp >= date_start.isoformat()] if not (start_str and end_str) else []
-                model_q = (
-                    session.query(
-                        RequestModel.model,
-                        func.coalesce(func.sum(RequestModel.cost), 0).label("cost"),
-                        func.count(RequestModel.id).label("requests"),
-                        func.coalesce(func.sum(RequestModel.prompt_tokens), 0).label("prompt_tokens"),
-                        func.coalesce(func.sum(RequestModel.completion_tokens), 0).label("completion_tokens"),
-                        func.coalesce(func.sum(RequestModel.cache_hit_tokens), 0).label("cache_hit_tokens"),
-                        func.coalesce(func.sum(RequestModel.cache_miss_tokens), 0).label("cache_miss_tokens"),
-                    )
-                )
-                for f in base_filter + window:
-                    model_q = model_q.filter(f)
-                model_rows = model_q.group_by(RequestModel.model).order_by(func.sum(RequestModel.cost).desc()).all()
-
-                # Compute cache savings from gateway config pricing
-                total_cache_savings = 0.0
-                for r in model_rows:
-                    try:
-                        pricing = self.config.get_pricing(provider or "deepseek", r.model)
-                        if pricing and r.cache_hit_tokens > 0:
-                            savings = (r.cache_hit_tokens / 1_000_000) * (
-                                pricing["cache_miss"] - pricing["cache_hit"]
-                            )
-                            total_cache_savings += savings
-                    except Exception:
-                        pass
-
-                by_model = {
-                    r.model: {
-                        "cost": float(r.cost),
-                        "requests": r.requests,
-                        "prompt_tokens": r.prompt_tokens,
-                        "completion_tokens": r.completion_tokens,
-                        "cache_hit_tokens": r.cache_hit_tokens,
-                        "cache_miss_tokens": r.cache_miss_tokens,
-                    }
-                    for r in model_rows
-                }
-
-                # Per-profile aggregates (same window as the daily chart — see
-                # the CUR bug note above)
-                profile_q = (
-                    session.query(
-                        RequestModel.profile,
-                        func.coalesce(func.sum(RequestModel.cost), 0).label("cost"),
-                        func.count(RequestModel.id).label("requests"),
-                        func.coalesce(func.sum(RequestModel.prompt_tokens), 0).label("prompt_tokens"),
-                        func.coalesce(func.sum(RequestModel.completion_tokens), 0).label("completion_tokens"),
-                    )
-                )
-                for f in base_filter + window:
-                    profile_q = profile_q.filter(f)
-                profile_rows = profile_q.group_by(RequestModel.profile).order_by(func.sum(RequestModel.cost).desc()).all()
-                by_profile = {
-                    r.profile: {
-                        "cost": float(r.cost),
-                        "requests": r.requests,
-                        "prompt_tokens": r.prompt_tokens,
-                        "completion_tokens": r.completion_tokens,
-                    }
-                    for r in profile_rows
-                }
-
-                # Totals (respect date range) — same window as model/profile
-                total_q = (
-                    session.query(
-                        func.coalesce(func.sum(RequestModel.cost), 0).label("cost"),
-                        func.count(RequestModel.id).label("requests"),
-                        func.coalesce(func.sum(RequestModel.prompt_tokens + RequestModel.completion_tokens), 0).label("tokens"),
-                        func.coalesce(func.sum(RequestModel.latency_ms), 0).label("latency_ms"),
-                    )
-                )
-                for f in base_filter + window:
-                    total_q = total_q.filter(f)
-                total_row = total_q.first()
-                total_cost = float(total_row.cost) if total_row else 0
-                total_requests = total_row.requests if total_row else 0
-                total_tokens = int(total_row.tokens) if total_row and total_row.tokens else 0
-                total_latency_ms = int(total_row.latency_ms) if total_row else 0
-
-                # Aggregate cache stats
-                cache_hit = sum(r.cache_hit_tokens for r in model_rows)
-                cache_miss = sum(r.cache_miss_tokens for r in model_rows)
-
-            self._send_json({
-                "provider": provider,
-                "daily": daily,
-                "by_model": by_model,
-                "by_profile": by_profile,
-                "totals": {
-                    "cost": total_cost,
-                    "requests": total_requests,
-                    "tokens": total_tokens,
-                    "prompt_tokens": sum(r.prompt_tokens for r in model_rows),
-                    "completion_tokens": sum(r.completion_tokens for r in model_rows),
-                    "latency_ms": total_latency_ms,
-                },
-                "cache": {
-                    "hit_tokens": cache_hit,
-                    "miss_tokens": cache_miss,
-                    "savings": round(total_cache_savings, 6),
-                },
-            })
+                payload = self._usage_stats_payload(
+                    session, provider, days, start_str, end_str)
+            self._send_json(payload)
         except Exception as e:
             self._send_json({"error": str(e)}, 500)
+
+    def _usage_stats_payload(self, session, provider, days, start_str, end_str):
+        """One provider's aggregates, computed on the caller's session.
+
+        Split out of _serve_usage_stats_api so several providers can share one
+        session and one engine checkout. The expressions are unchanged.
+        """
+        from sqlalchemy import func
+
+        base_filter = [RequestModel.success == 1]
+        if provider:
+            base_filter.append(RequestModel.provider == provider)
+
+        # Date range: use start/end if provided, else use days limit.
+        #
+        # The `days` branch used to leave the daily query with NO lower
+        # bound at all — `daily_date_filter` was `true()` — so the chart
+        # grouped the provider's ENTIRE history and then kept the last N
+        # groups. Correct output, but it scanned every row ever recorded
+        # for that provider on every render (measured 23.4 ms vs 0.3 ms
+        # on the same data) and the usage page asks for it once per
+        # provider. The window is now the same calendar window the chart
+        # labels, so it is also the same window the model/profile tables
+        # use.
+        if start_str and end_str:
+            base_filter.append(RequestModel.timestamp >= start_str)
+            base_filter.append(RequestModel.timestamp <= end_str + "T23:59:59")
+            date_end = _ep.datetime.strptime(end_str, "%Y-%m-%d").date()
+            date_start = _ep.datetime.strptime(start_str, "%Y-%m-%d").date()
+            daily_date_filter = RequestModel.timestamp.between(
+                start_str, end_str + "T23:59:59")
+        else:
+            date_end = _ep.datetime.utcnow().date()
+            date_start = date_end - timedelta(days=days - 1)
+            daily_date_filter = (RequestModel.timestamp
+                                 >= date_start.isoformat())
+
+        # Daily spending trend
+        daily_q = (
+            session.query(
+                func.substr(RequestModel.timestamp, 1, 10).label("date"),
+                func.coalesce(func.sum(RequestModel.cost), 0).label("cost"),
+                func.count(RequestModel.id).label("requests"),
+                func.coalesce(func.sum(RequestModel.prompt_tokens), 0).label("prompt_tokens"),
+                func.coalesce(func.sum(RequestModel.completion_tokens), 0).label("completion_tokens"),
+                func.coalesce(func.sum(RequestModel.cache_hit_tokens), 0).label("cache_hit_tokens"),
+                func.coalesce(func.sum(RequestModel.cache_miss_tokens), 0).label("cache_miss_tokens"),
+                func.coalesce(func.sum(RequestModel.latency_ms), 0).label("latency_ms"),
+            )
+        )
+        for f in base_filter:
+            daily_q = daily_q.filter(f)
+        if not (start_str and end_str):
+            daily_q = daily_q.filter(daily_date_filter)
+        daily_rows = (
+            daily_q
+            .group_by(func.substr(RequestModel.timestamp, 1, 10))
+            .order_by(func.substr(RequestModel.timestamp, 1, 10).desc())
+            .limit(days)
+            .all()
+        )
+
+        # Build lookup of existing data keyed by date
+        daily_map = {}
+        for r in daily_rows:
+            total_tok = r.prompt_tokens + r.completion_tokens
+            daily_map[r.date] = {
+                "cost": float(r.cost),
+                "requests": r.requests,
+                "prompt_tokens": r.prompt_tokens,
+                "completion_tokens": r.completion_tokens,
+                "cache_hit_tokens": r.cache_hit_tokens,
+                "cache_miss_tokens": r.cache_miss_tokens,
+                "tokens": total_tok,
+                "latency_ms": r.latency_ms,
+            }
+
+        # date_start/date_end were resolved above, before the daily
+        # query, so the query and the gap-filling shape agree by
+        # construction instead of by two copies of the same rule.
+
+        # Generate every date in the range, inserting zeros for missing days
+        daily = []
+        d = date_start
+        while d <= date_end:
+            ds = d.strftime("%Y-%m-%d")
+            if ds in daily_map:
+                daily.append({"date": ds, **daily_map[ds]})
+            else:
+                daily.append({
+                    "date": ds, "cost": 0, "requests": 0,
+                    "prompt_tokens": 0, "completion_tokens": 0,
+                    "cache_hit_tokens": 0, "cache_miss_tokens": 0,
+                    "tokens": 0, "latency_ms": 0,
+                })
+            d += timedelta(days=1)
+
+        # Per-model AND per-profile aggregates in ONE pass.
+        #
+        # These were two statements over the same window and the same
+        # filter: `GROUP BY model` and `GROUP BY profile`. Each is a
+        # full window scan plus a temp B-tree, and the usage page asks
+        # for this once per provider — 12 scans for six panels. Grouping
+        # by the pair and summing the model rows together in Python
+        # gives byte-identical numbers for both tables from one scan
+        # (profile totals are the sum over that profile's models, which
+        # is what `GROUP BY profile` computes).
+        #
+        # Same first day as the daily chart above. The chart fills CALENDAR
+        # days (date_start..date_end), while this filter used to be a
+        # rolling utcnow-days window — so at days=7 the totals and both
+        # breakdown tables described 11/16 06:00 onward while the chart and
+        # its min/max described 11/17 onward, and the cards read 8.8M
+        # tokens the chart could not show (30d: 94.5M / 7.3%). One range,
+        # named once.
+        window = [RequestModel.timestamp >= date_start.isoformat()] if not (start_str and end_str) else []
+        pair_q = (
+            session.query(
+                RequestModel.model,
+                RequestModel.profile,
+                func.coalesce(func.sum(RequestModel.cost), 0).label("cost"),
+                func.count(RequestModel.id).label("requests"),
+                func.coalesce(func.sum(RequestModel.prompt_tokens), 0).label("prompt_tokens"),
+                func.coalesce(func.sum(RequestModel.completion_tokens), 0).label("completion_tokens"),
+                func.coalesce(func.sum(RequestModel.cache_hit_tokens), 0).label("cache_hit_tokens"),
+                func.coalesce(func.sum(RequestModel.cache_miss_tokens), 0).label("cache_miss_tokens"),
+            )
+        )
+        for f in base_filter + window:
+            pair_q = pair_q.filter(f)
+        pair_rows = pair_q.group_by(RequestModel.model, RequestModel.profile).all()
+
+        model_acc: dict = {}
+        profile_acc: dict = {}
+        for r in pair_rows:
+            m = model_acc.setdefault(r.model, {
+                "cost": 0.0, "requests": 0, "prompt_tokens": 0,
+                "completion_tokens": 0, "cache_hit_tokens": 0,
+                "cache_miss_tokens": 0,
+            })
+            m["cost"] += float(r.cost)
+            m["requests"] += r.requests
+            m["prompt_tokens"] += r.prompt_tokens
+            m["completion_tokens"] += r.completion_tokens
+            m["cache_hit_tokens"] += r.cache_hit_tokens
+            m["cache_miss_tokens"] += r.cache_miss_tokens
+
+            p = profile_acc.setdefault(r.profile, {
+                "cost": 0.0, "requests": 0, "prompt_tokens": 0,
+                "completion_tokens": 0,
+            })
+            p["cost"] += float(r.cost)
+            p["requests"] += r.requests
+            p["prompt_tokens"] += r.prompt_tokens
+            p["completion_tokens"] += r.completion_tokens
+
+        # Compute cache savings from gateway config pricing
+        total_cache_savings = 0.0
+        for _model, row in model_acc.items():
+            try:
+                pricing = self.config.get_pricing(provider or "deepseek", _model)
+                if pricing and row["cache_hit_tokens"] > 0:
+                    savings = (row["cache_hit_tokens"] / 1_000_000) * (
+                        pricing["cache_miss"] - pricing["cache_hit"]
+                    )
+                    total_cache_savings += savings
+            except Exception:
+                pass
+
+        # Preserve the previous ordering contract: heaviest first.
+        by_model = dict(sorted(model_acc.items(),
+                               key=lambda kv: kv[1]["cost"], reverse=True))
+        by_profile = dict(sorted(profile_acc.items(),
+                                 key=lambda kv: kv[1]["cost"], reverse=True))
+
+        # Totals (respect date range) — same window as model/profile
+        total_q = (
+            session.query(
+                func.coalesce(func.sum(RequestModel.cost), 0).label("cost"),
+                func.count(RequestModel.id).label("requests"),
+                func.coalesce(func.sum(RequestModel.prompt_tokens + RequestModel.completion_tokens), 0).label("tokens"),
+                func.coalesce(func.sum(RequestModel.latency_ms), 0).label("latency_ms"),
+            )
+        )
+        for f in base_filter + window:
+            total_q = total_q.filter(f)
+        total_row = total_q.first()
+        total_cost = float(total_row.cost) if total_row else 0
+        total_requests = total_row.requests if total_row else 0
+        total_tokens = int(total_row.tokens) if total_row and total_row.tokens else 0
+        total_latency_ms = int(total_row.latency_ms) if total_row else 0
+
+        # Aggregate cache stats (no second query: these are the same
+        # sums already accumulated per model).
+        cache_hit = sum(c["cache_hit_tokens"] for c in model_acc.values())
+        cache_miss = sum(c["cache_miss_tokens"] for c in model_acc.values())
+
+        return {
+                        "provider": provider,
+                        "daily": daily,
+                        "by_model": by_model,
+                        "by_profile": by_profile,
+                        "totals": {
+                            "cost": total_cost,
+                            "requests": total_requests,
+                            "tokens": total_tokens,
+                            "prompt_tokens": sum(c["prompt_tokens"] for c in model_acc.values()),
+                            "completion_tokens": sum(c["completion_tokens"] for c in model_acc.values()),
+                            "latency_ms": total_latency_ms,
+                        },
+                        "cache": {
+                            "hit_tokens": cache_hit,
+                            "miss_tokens": cache_miss,
+                            "savings": round(total_cache_savings, 6),
+                        },
+        }
 
     def _serve_usage_totals_api(self):
         """Return just the totals for a date range — lightweight endpoint for date-filter pills."""

@@ -22,6 +22,8 @@ from src.api import conv_store
 from src.api import conv_titler as ct
 from src.api import inflight as fl
 
+from page_js import page_js, section_js
+
 
 @pytest.fixture(autouse=True)
 def _clean_registry():
@@ -403,7 +405,7 @@ def test_settings_routes_are_registered():
 
 def test_settings_page_renders_toggle_picker_and_hint():
     from src.ui.pages import render_settings_page
-    html = render_settings_page(_Cfg())
+    html = page_js(render_settings_page(_Cfg()))
     assert "/api/settings/conversations" in html, "the save button has no endpoint"
     assert 'id="titlingEnabled"' in html
     assert 'id="titlingModel"' in html
@@ -413,7 +415,7 @@ def test_settings_page_renders_toggle_picker_and_hint():
 
 def test_settings_page_marks_the_sidebar_entry_active():
     from src.ui.pages import render_settings_page
-    html = render_settings_page(_Cfg())
+    html = page_js(render_settings_page(_Cfg()))
     assert 'href="/settings"' in html
     assert 'aria-current="page"' in html
 
@@ -496,7 +498,7 @@ def test_conversations_page_hints_at_the_titler(store):
     """The "Untitled" rows now have a cause and a fix; both must be visible
     from the page that shows the rows."""
     from src.ui.pages import render_conversations_page
-    html = render_conversations_page(_Cfg(), None, {})
+    html = page_js(render_conversations_page(_Cfg(), None, {}))
     assert 'href="/settings"' in html
     assert "Untitled" in html
 
@@ -510,7 +512,7 @@ def test_conversations_page_marks_untitled_rows(store):
                                    source="live")
     conv_store.recount_conversation("sess-hint")
     from src.ui.pages import render_conversations_page
-    html = render_conversations_page(_Cfg(), None, {})
+    html = page_js(render_conversations_page(_Cfg(), None, {}))
     assert 'class="muted conv-untitled"' in html
 
 
@@ -525,7 +527,7 @@ def test_conversations_page_still_shows_real_names(store):
                                    profile="l2", model="m1", source="live")
     conv_store.recount_conversation("sess-named")
     from src.ui.pages import render_conversations_page
-    html = render_conversations_page(_Cfg(), None, {})
+    html = page_js(render_conversations_page(_Cfg(), None, {}))
     assert "Spark thermals" in html
 
 
@@ -535,7 +537,7 @@ def test_conversations_page_has_a_persistent_panel(store):
     """The lane is an <aside> in the markup — always rendered with the table,
     not opened on demand."""
     from src.ui.pages import render_conversations_page
-    html = render_conversations_page(_Cfg(), None, {})
+    html = page_js(render_conversations_page(_Cfg(), None, {}))
     assert '<aside class="conv-panel" id="convPanel"' in html
     assert 'aria-label="Conversation detail"' in html
 
@@ -544,7 +546,7 @@ def test_conversations_page_has_no_transcript_modal(store):
     """The modal era is over: a dialog that reflows nothing and persists is the
     shape the operator approved for drill-downs (CUR-330 detail-panel rules)."""
     from src.ui.pages import render_conversations_page
-    html = render_conversations_page(_Cfg(), None, {})
+    html = page_js(render_conversations_page(_Cfg(), None, {}))
     assert 'id="convModal"' not in html, "the transcript modal came back"
 
 
@@ -561,7 +563,7 @@ def test_conversation_rows_are_the_click_target(store):
     conv_store.recount_conversation("sess-row")
     from src.ui.pages import render_conversations_page
     import re
-    html = render_conversations_page(_Cfg(), None, {})
+    html = page_js(render_conversations_page(_Cfg(), None, {}))
     m = re.search(r'<tr class="conv-row[^"]*"[^>]*data-cid="sess-row".*?>', html, re.S)
     row = m.group(0)
     assert 'role="button"' in row
@@ -581,7 +583,7 @@ def test_conversations_page_loads_the_newest_conversation_by_default(store):
                                    profile="l2", model="m1", source="live")
     conv_store.recount_conversation("sess-first")
     from src.ui.pages import render_conversations_page
-    html = render_conversations_page(_Cfg(), None, {})
+    html = page_js(render_conversations_page(_Cfg(), None, {}))
     assert "first.click()" in html, "the panel does not auto-load the newest row"
     assert "CONV_EMPTY_HINT" in html, "the reset action has no empty-state hint"
     assert "keydown" in html, "rows are not keyboard operable"
@@ -609,8 +611,14 @@ def test_conversations_css_reserves_the_panel_lane():
 
 
 def _conv_template_src() -> str:
+    """The conversations markup PLUS the scripts it loads.
+
+    CUR-381 moved the panel's behaviour into /static/js/traffic-conversations.js
+    so it can be cached; a source assertion that only read the markup would pass
+    vacuously for every function it looks for.
+    """
     return (
-        open("src/ui/templates/jinja/sections/sec_conversations.html", encoding="utf-8").read()
+        section_js("conversations") + section_js("conversations_script")
         + "\n"
         + open("src/ui/templates/jinja/sections/sec_conversations_script.html", encoding="utf-8").read()
     )
@@ -653,8 +661,8 @@ def test_overview_cost_breakdown_autoloads_desktop_only():
     """The overview's detail panel opens the Cost breakdown on init on DESKTOP
     only; a mobile arrival (reload, navbar click, bfcache restore) lands on
     the dashboard itself, and the sheet only opens on a card/trend tap."""
-    path = "src/ui/templates/jinja/sections/sec_dashboard_script.html"
-    html = open(path, encoding="utf-8").read()
+    # The behaviour is a static asset since CUR-381; read what the page loads.
+    html = section_js("dashboard_script")
     assert "DP_DESKTOP = window.matchMedia('(min-width: 1100px)')" in html
     assert "if (DP_DESKTOP.matches) {\n  openDetail('cost');" in html, \
         "the overview auto-opens the cost breakdown regardless of viewport"
@@ -699,10 +707,22 @@ def test_tool_calls_render_as_compact_chips():
 
 def test_transcript_starts_at_the_bottom():
     """The transcript loads the TAIL (newest) and anchors at the bottom — like a
-    chat — and grows upward with 'Show older', not the old top-first pager."""
+    chat — and grows upward with 'Show older', not the old top-first pager.
+
+    The anchor must be set on the element that actually SCROLLS. The previous
+    assertion looked for ``scroll.scrollTop = scroll.scrollHeight``, which passed
+    against a line that was a no-op: ``.conv-scroll`` has no overflow of its own,
+    so the panel really opened at its oldest message. Checking for the string
+    encoded the bug; this checks the container it addresses.
+    """
     html = _conv_template_src()
     assert "rows.slice(-CONV.shown)" in html, "the transcript does not load the tail"
-    assert "scroll.scrollTop = scroll.scrollHeight" in html, "the transcript is not bottom-anchored"
+    assert "scrollerOf()" in html, "the transcript does not resolve the scrolling container"
+    assert ".conv-panel-body" in html, "the anchor must target the panel body, not .conv-scroll"
+    assert "s.scrollTop = s.scrollHeight" in html, "the transcript is not bottom-anchored"
+    # The bug this replaced: setting scrollTop on the non-scrolling div.
+    assert "scroll.scrollTop = scroll.scrollHeight" not in html, \
+        "bottom anchor set on .conv-scroll again — that element does not scroll"
     assert "older" in html, "the growth direction is not reversed"
 
 
@@ -911,7 +931,7 @@ def test_settings_title_api_runs_a_pass():
 
 def test_settings_page_has_interval_scope_and_run_now():
     from src.ui.pages import render_settings_page
-    html = render_settings_page(_Cfg())
+    html = page_js(render_settings_page(_Cfg()))
     assert 'id="titlingInterval"' in html, "no interval field"
     assert 'name="titlingScope"' in html, "no scope radio group"
     assert 'id="titlingRun"' in html, "no run-now button"

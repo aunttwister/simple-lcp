@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}{{ (conv_name or cid) | default('Conversation') }} — LCP{% endblock %}
+{% block body_class %}conv-standalone{% endblock %}
+{# A pop-out is ONE conversation, not a navigation surface: the sidebar, the
+   topbar's gateway pill and the breadcrumbs all point at other pages and would
+   just steal width from the transcript. #}
+{% block sidebar %}{% endblock %}
+{% block breadcrumbs %}{% endblock %}
+
+{# Standalone transcript view, opened by the panel's "Pop out" link.
+
+   It deliberately reuses the SAME panel markup and the SAME script as the lane
+   on /traffic: one implementation, so the pop-out cannot drift from the panel
+   it came from. The differences are only these:
+     * `conv_standalone` puts the aside in flow (full window) instead of the
+       fixed right-hand lane, so the window's own width is the panel width;
+     * the scroller fills the window, so the bottom anchor and the grow-upward
+       pagination behave the same but against a bigger viewport;
+     * there is no table, so nothing swaps the selection — the cid comes from
+       the URL and follows in-page navigation via the `cid` query param. #}
+{% block head_extra %}
+<style>
+  /* Full-window transcript. .conv-panel is position:fixed/translateX(100%) as a
+     right-hand lane; in this page it is the only content, so it becomes the
+     flow root at 100% width. */
+  body.conv-standalone .main-content {
+    padding: 0; max-width: none;
+    /* The lane's rules reserve BOTH the sidebar's left margin and the panel's
+       right margin (desktop: margin-right: var(--conv-width)). In a pop-out the
+       panel IS the content, so those reservations would squeeze it to
+       viewport-minus-both. Measured before this fix: 664px of a 1280px window. */
+    margin: 0 !important;
+  }
+  /* The topbar's only controls are page-level (sidebar toggle, gateway pill).
+     A pop-out has neither, so the row would be a dead strip above the
+     transcript — and its toggle would do nothing. */
+  body.conv-standalone .topbar, body.conv-standalone .skip-link,
+  body.conv-standalone .sidebar-overlay { display: none !important; }
+  body.conv-standalone .conv-panel {
+    position: static; transform: none; width: 100%; max-width: none;
+    height: 100vh; box-shadow: none; border-left: 0;
+  }
+  body.conv-standalone .conv-panel-body { flex: 1 1 auto; min-height: 0; }
+  body.conv-standalone .conv-resizer { display: none; }
+  body.conv-standalone .conv-panel-head { position: sticky; top: 0; z-index: 3; background: hsl(var(--card)); }
+  body.conv-standalone .conv-backdrop { display: none !important; }
+  /* The lane's narrow-measure rules stay, but the window is usually wide: give
+     the transcript a readable column instead of 2,000px-wide prose. */
+  body.conv-standalone #convMessages { max-width: 62rem; margin-inline: auto; }
+  body.conv-standalone #convAudit { max-width: 62rem; margin-inline: auto; }
+</style>
+{% endblock %}
+
+{% block content %}
+<aside class="conv-panel open" id="convPanel" aria-label="Conversation transcript">
+  <div class="conv-panel-head">
+    <h3 class="conv-panel-title" id="convPanelTitle">{{ conv_name or cid }}</h3>
+    <span class="muted mono conv-standalone-cid">{{ cid }}</span>
+    <button type="button" class="btn-sm conv-panel-close" id="convPanelClose"
+            aria-label="Close this window"
+            title="Close this window">Close</button>
+  </div>
+  <div class="conv-panel-body">
+    <div class="conv-audit" id="convAudit"><span class="muted">Loading…</span></div>
+    <div class="conv-messages" id="convMessages"></div>
+  </div>
+</aside>
+<div class="conv-backdrop" id="convBackdrop"></div>
+{% endblock %}
+
+{% block scripts %}
+{% include "sections/sec_conversations_script.html" %}
+{% endblock %}
