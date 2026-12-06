@@ -46,10 +46,12 @@ from src.api.wire_agy_acp import AcpError, NotInteractiveError
 
 
 class _FakeClient:
-    def __init__(self, raise_on="prompt", exc=AcpError("boom"), turn_text=""):
+    def __init__(self, raise_on="prompt", exc=AcpError("boom"), turn_text="",
+                 tool_calls=None):
         self._raise_on = raise_on
         self._exc = exc
         self._turn_text = turn_text
+        self._tool_calls = tool_calls or []
 
     def initialize(self):
         if self._raise_on == "initialize":
@@ -66,7 +68,9 @@ class _FakeClient:
         if self._raise_on == "timeout":
             import queue
             raise AcpError("agy did not answer session/prompt within 5s")
-        return wire_agy_acp.TurnResult(text=self._turn_text, stop_reason="end_turn")
+        return wire_agy_acp.TurnResult(text=self._turn_text, stop_reason="end_turn",
+                                       requested_tool_calls=list(self._tool_calls),
+                                       tool_calls=len(self._tool_calls))
 
     def __enter__(self):
         return self
@@ -97,7 +101,7 @@ def _body(msg_text="hello"):
 
 
 def _run_wire(raise_on="prompt", exc=AcpError("boom"), turn_text="", cfg=None, body=None,
-              headers=None):
+              headers=None, tool_calls=None):
     """Call the real ``_agy_openai_body`` with a fake client; return outcome.
 
     Returns ``("ok", resp_dict)`` on success or ``("raised", ExceptionCls)``.
@@ -105,7 +109,8 @@ def _run_wire(raise_on="prompt", exc=AcpError("boom"), turn_text="", cfg=None, b
     """
     real_client = wire_agy_acp.AgyAcpClient
     wire_agy_acp.AgyAcpClient = (
-        lambda *a, **k: _FakeClient(raise_on=raise_on, exc=exc, turn_text=turn_text)
+        lambda *a, **k: _FakeClient(raise_on=raise_on, exc=exc, turn_text=turn_text,
+                                    tool_calls=tool_calls)
     )
     abort = {"exc": None}
     try:
@@ -319,3 +324,71 @@ def test_allow_generic_internal_error_does_not_trip_breaker():
     src = inspect.getsource(request_pipeline)
     trip = src.split("except (")[1].split(")")[0] if "except (" in src else ""
     assert "ProviderInternalError" not in trip.replace(" ", "")
+
+
+# ── CUR-390: classify the BANNER, never the answer's own prose ────────────
+# The 2026-12-05 failure: a thread *about* Google AI Studio quota had every
+# correct answer discarded because the answer quoted "402 Payment Required".
+# 19 answers were deleted, the retries burned the day's subscription quota, and
+# the user received nothing. A drained account replaces the whole turn with one
+# short line; an answer discusses quota inside paragraphs.
+
+#: The exact answer that was destroyed (conv_messages, 20261205_174402_69d5437b,
+#: seq 997), trimmed to the shape that matters: long, and quoting the marker.
+_LONG_QUOTA_ANSWER = (
+    "Pavle, checked online across Google's docs, the official AI Developer Forum, "
+    "Reddit, and GitHub: no, there is no official or cookie-free way to pull your "
+    "available Google AI Studio balance. The console shows a usage dashboard and the "
+    "quota page shows per-model daily limits, but neither is exposed as an API. "
+    "The only API-level signal is after depletion (`402 Payment Required` / `429` "
+    "prepayment credits depleted), which arrives too late to avoid the outage. "
+    "Practical options: scrape the console session cookie, or budget by request count."
+)
+
+
+def test_answer_that_discusses_payment_required_is_served_not_classified():
+    """The regression: a long, real answer quoting the marker must reach the caller."""
+    outcome, resp = _run_wire(raise_on="", turn_text=_LONG_QUOTA_ANSWER)
+    assert outcome == "ok", f"answer was misclassified as a funding failure: {resp}"
+    assert "402 Payment Required" in resp["choices"][0]["message"]["content"]
+
+
+def test_real_short_banner_is_still_classified_as_credits():
+    """A genuine drain is one short line that LEADS with the marker."""
+    outcome, exc = _run_wire(
+        raise_on="",
+        turn_text="⚠ Individual quota reached. Please upgrade your subscription to continue."
+    )
+    assert outcome == "raised"
+    assert exc is ProviderCreditsError
+
+
+def test_warning_prefixed_banner_still_classified():
+    outcome, exc = _run_wire(
+        raise_on="",
+        turn_text="warning: RESOURCE_EXHAUSTED (code 429): quota exceeded for this model."
+    )
+    assert outcome == "raised"
+    assert exc is ProviderCreditsError
+
+
+def test_turn_with_tool_calls_mentioning_quota_is_not_a_drain():
+    """A drained account cannot call tools, so a tool-calling turn is healthy."""
+    tool_calls = [{"id": "call_1", "type": "function",
+                   "function": {"name": "terminal", "arguments": "{}"}}]
+    outcome, resp = _run_wire(raise_on="", turn_text="checking your quota now",
+                              tool_calls=tool_calls)
+    assert outcome == "ok", f"tool-calling turn classified as funding: {resp}"
+
+
+def test_empty_turn_is_an_error_not_a_success():
+    """CUR-390: 200 with no content and no tool call was stored success=1."""
+    outcome, exc = _run_wire(raise_on="", turn_text="")
+    assert outcome == "raised"
+    assert exc.__name__ == "ProviderEmptyResponseError"
+
+
+def test_whitespace_only_turn_is_an_error():
+    outcome, exc = _run_wire(raise_on="", turn_text="   \n\t ")
+    assert outcome == "raised"
+    assert exc.__name__ == "ProviderEmptyResponseError"

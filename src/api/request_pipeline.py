@@ -37,6 +37,8 @@ from .exceptions import (
     ProviderFirstByteTimeoutError,
     RequestUnsupportedError,
     ProviderCreditsError,
+    ProviderEmptyResponseError,
+    ProviderOverCapacityError,
     ProviderInternalError,
     ProviderRateLimitError,
     ProviderTimeoutError,
@@ -432,6 +434,32 @@ def _is_credits_error(error_body: str, status: int) -> bool:
     return status == 402
 
 
+def _is_over_capacity_error(error_body: str, status: int) -> bool:
+    """True when a provider refused the request for concurrency, not for a fault.
+
+    Measured 2026-12-06 against the local engine running ``--max-inflight 4``:
+
+        HTTP 429  {"error": {"code": "max_inflight_exceeded",
+                             "message": "too many model requests in progress;
+                                         retry after a request finishes"}}
+
+    An HTTP 429 alone is ambiguous — a vendor quota and a full server both use
+    it. The body's code/message is what separates them, and the difference
+    matters: a full box must not trip the breaker (it is healthy) and must not be
+    retried with backoff (the retry is refused again). Matched on the code
+    string, then on the message, so a proxy that keeps only one still classifies.
+    """
+    body = (error_body or "").lower()
+    if "max_inflight_exceeded" in body:
+        return True
+    if "too many model requests in progress" in body:
+        return True
+    if "max inflight" in body or "max_inflight" in body:
+        return True
+    # Only meaningful on 429/503/500 — never widen a 400 into congestion.
+    return status in (429, 503) and "too many requests in progress" in body
+
+
 def _is_bare_4xx(error_body: str) -> bool:
     """True when a 4xx error body carries no descriptive error message.
 
@@ -567,6 +595,169 @@ def has_image_content(messages: list[dict]) -> bool:
 
 
 # ── Message Sanitization ─────────────────────────────────────────────────────
+
+def _stream_chunk_signals(raw: bytes) -> tuple[bool, bool]:
+    """Classify one coalesced SSE chunk: ``(has_output, has_terminal)``.
+
+    ``has_output`` — the provider produced something the caller can use: a
+    non-empty ``delta.content``, a legacy ``message.content``, or a
+    ``tool_calls`` delta (a tool-calling turn legitimately carries no text).
+    ``has_terminal`` — the frame carries a non-null ``finish_reason`` or the
+    ``[DONE]`` sentinel, i.e. the provider considers the turn over.
+
+    Unknown shapes are treated as no-signal, never as output: the caller only
+    concludes "empty" when the stream ENDED without ever producing content.
+    """
+    has_output = False
+    has_terminal = False
+    text = raw.decode("utf-8", errors="replace")
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if not payload:
+            continue
+        if payload == "[DONE]":
+            has_terminal = True
+            continue
+        try:
+            frame = json.loads(payload)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(frame, dict):
+            continue
+        usage = frame.get("usage")
+        if isinstance(usage, dict) and (usage.get("completion_tokens") or 0) > 0:
+            # Tokens were actually generated: this is not an empty turn, whatever
+            # ended up in ``content`` (a reasoning model that spent its whole
+            # budget thinking looks like this).
+            has_output = True
+        for choice in frame.get("choices") or []:
+            if not isinstance(choice, dict):
+                continue
+            if choice.get("finish_reason"):
+                has_terminal = True
+            for holder in (choice.get("delta"), choice.get("message")):
+                if not isinstance(holder, dict):
+                    continue
+                if holder.get("tool_calls") or holder.get("function_call"):
+                    has_output = True
+                if holder.get("reasoning_content") or holder.get("reasoning"):
+                    # The provider IS producing; empty ``content`` here is a
+                    # token-budget outcome, not a dead provider. Retrying the
+                    # same body on another provider would spend real quota to
+                    # fail identically.
+                    has_output = True
+                content = holder.get("content")
+                if isinstance(content, str) and content.strip():
+                    has_output = True
+                elif isinstance(content, list) and content:
+                    has_output = True
+    return has_output, has_terminal
+
+
+#: How far the streaming peek will look for the first usable delta before it
+#: gives up and hands the stream over unjudged. Bounded on purpose: a wire may
+#: legitimately emit keepalives for a long prefill, and blocking on that is the
+#: 240 s stall this code exists to avoid.
+_EMPTY_STREAM_PEEK_CHUNKS = 40
+_EMPTY_STREAM_PEEK_BYTES = 65536
+
+
+def peek_stream_output(reader) -> tuple[list[bytes], str]:
+    """Read the head of a stream and decide whether it carries any output.
+
+    Returns ``(buffered_chunks, verdict)`` where verdict is:
+
+    * ``"output"``  — a usable delta arrived (or the peek budget ran out).
+      Deliver the buffered chunks and the rest of the stream unchanged.
+    * ``"empty"``   — the provider TERMINATED the turn without ever emitting
+      content or a tool call. This is the streaming half of CUR-390: HTTP 200,
+      a role delta, ``finish_reason: stop``, nothing else. Hermes cannot use it
+      and retries the same body, so it must fail over BEFORE the first byte
+      reaches the client.
+    * ``"unknown"`` — nothing conclusive inside the peek budget; hand over.
+
+    Never raises: a peek must not be able to kill a stream.
+    """
+    buf: list[bytes] = []
+    total = 0
+    has_output = False
+    has_terminal = False
+    for _ in range(_EMPTY_STREAM_PEEK_CHUNKS):
+        try:
+            chunk = next(reader)
+        except StopIteration:
+            break
+        except Exception:  # noqa: BLE001 — the relay reports real read errors
+            break
+        raw = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace")
+        buf.append(raw)
+        total += len(raw)
+        out, term = _stream_chunk_signals(raw)
+        has_output = has_output or out
+        has_terminal = has_terminal or term
+        if has_output:
+            return buf, "output"
+        if has_terminal:
+            return buf, "empty"
+        if total >= _EMPTY_STREAM_PEEK_BYTES:
+            break
+    if has_output:
+        return buf, "output"
+    if has_terminal:
+        return buf, "empty"
+    return buf, "unknown"
+
+
+def is_empty_completion(resp) -> bool:
+    """True when a 2xx NON-STREAMING body carries no assistant output at all.
+
+    A provider that answers HTTP 200 with an empty message is not a success:
+    Hermes sees no text and no tool call, records "[interrupt: no assistant
+    output]" and retries the same body, while the ledger records
+    ``success=1, completion_tokens=0`` (CUR-390). Raising at this point makes
+    the chain fail over BEFORE the empty body is returned to the caller.
+
+    Deliberately narrow — only a parseable OpenAI-style body with ``choices``
+    is judged, because guessing "empty" about an unrecognised shape is how a
+    proxy starts eating real answers. A turn carrying tool_calls, or any
+    non-whitespace content (string or multi-part list), is never empty.
+    """
+    if not isinstance(resp, dict):
+        return False
+    choices = resp.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return False
+    first = choices[0]
+    if not isinstance(first, dict):
+        return False
+    message = first.get("message")
+    if isinstance(message, dict):
+        if message.get("tool_calls") or message.get("function_call"):
+            return False
+        # A reasoning model that spent its entire budget thinking returns
+        # content="" with reasoning set. The provider DID generate; calling that
+        # "empty" would fail a healthy provider over to a peer that fails the
+        # same way, one quota unit later. (Measured: deepseek-flash with
+        # max_tokens=24 answers only in reasoning_content.)
+        if message.get("reasoning_content") or message.get("reasoning"):
+            return False
+        content = message.get("content")
+    else:
+        # Some providers put the text on the choice itself (legacy shape).
+        content = first.get("text")
+    if isinstance(content, str) and content.strip():
+        return False
+    if isinstance(content, list) and content:
+        return False
+    usage = resp.get("usage")
+    if isinstance(usage, dict) and (usage.get("completion_tokens") or 0) > 0:
+        # Real tokens were billed — the answer exists even if content is blank.
+        return False
+    return True
+
 
 def capture_reasoning_from_response(response_body: dict) -> None:
     """Capture reasoning_content from a non-streaming provider response.
@@ -1426,6 +1617,14 @@ def forward_request(provider_cfg: dict, body: dict, config, session_id: str | No
             raise ProviderCreditsError(
                 f"Provider {provider_cfg['provider']} out of credits: {human_error}"
             )
+        if _is_over_capacity_error(error_body, status):
+            # Checked BEFORE the credits and generic 429 branches: "the box is
+            # full" and "the account is drained" are both 429/402-shaped, and
+            # confusing them either latches a healthy provider as broken or
+            # sends the chain to a dead account.
+            raise ProviderOverCapacityError(
+                f"Provider {provider_cfg['provider']} at its concurrency ceiling: {human_error}"
+            )
         if status == 401 or status == 403:
             reason = human_error.strip() if human_error.strip() else f"HTTP {status}"
             raise ProviderAuthError(
@@ -1596,6 +1795,11 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
     # vendor that reached its cap has not FAILED, so the breaker must not latch it and
     # the chain should fall through to the next provider.
     budget_skipped = 0
+    # Steps the PROVIDER ITSELF refused because it was at its concurrency ceiling
+    # (2026-12-06, engine --max-inflight → HTTP 429 max_inflight_exceeded). The
+    # request never reached the model, so this is congestion, not a failure: no
+    # breaker failure, no retry, and the chain advances immediately.
+    over_capacity = 0
     # Steps skipped *before the wire* because the provider cannot serve this request shape at all
     # (e.g. a json_schema response_format against a text-only provider). Like a rejection, this
     # means "no provider here can answer this", not "the gateway is broken".
@@ -1906,20 +2110,38 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
             streaming_flag = bool(body.get("stream", False))
             if not streaming_flag and is_embedded_quota_error(plugin, resp):
                 raise ProviderCreditsError(embedded_quota_reason(plugin, resp))
+            if not streaming_flag and is_empty_completion(resp):
+                # 200 with no content and no tool calls. Hermes cannot use it and
+                # retries the same body; the ledger used to call it a success with
+                # completion_tokens=0 (CUR-390). Fail over now, while failover is
+                # still possible — before the body reaches the caller.
+                raise ProviderEmptyResponseError(
+                    f"{provider_name}/{model} returned a 200 with no assistant "
+                    f"content and no tool calls"
+                )
             if streaming_flag:
                 # Streaming: the reader is consumed by the handler, so try_chain
-                # never sees its bytes. Peek the FIRST chunk here; if it embeds
-                # a quota warning, raise so the same except block fails over
-                # before the handler writes anything to the client. Otherwise
-                # re-emit the peeked chunk as the head of the stream.
+                # never sees its bytes. Peek the head here; if it embeds a quota
+                # warning OR terminates without ever producing content, raise so
+                # the same except block fails over before the handler writes
+                # anything to the client. Otherwise re-emit the peeked bytes as
+                # the head of the stream.
                 if not isinstance(resp, dict):  # an actual iterable reader
-                    try:
-                        first_chunk = next(resp)
-                    except StopIteration:
-                        first_chunk = None
-                    except Exception:  # noqa: BLE001 — peek must never kill a stream
-                        first_chunk = None
+                    buffered, verdict = peek_stream_output(resp)
+                    if verdict == "empty":
+                        # HTTP 200, then role delta + finish_reason with no
+                        # content and no tool call. Hermes cannot use it, logs
+                        # "[interrupt: no assistant output]" and retries the
+                        # same body; the ledger used to record success=1 /
+                        # completion_tokens=0 (CUR-390).
+                        close_upstream_stream(resp)
+                        raise ProviderEmptyResponseError(
+                            f"{provider_name}/{model} ended the stream with no "
+                            f"content and no tool calls"
+                        )
+                    first_chunk = b"".join(buffered) if buffered else None
                     if first_chunk and is_embedded_quota_error(plugin, first_chunk):
+                        close_upstream_stream(resp)
                         raise ProviderCreditsError(embedded_quota_reason(plugin, first_chunk))
                     # Not a banner in the head chunk — but a wire may emit a
                     # preamble (role delta / keepalive) before the warning, and
@@ -1994,8 +2216,34 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                 next=chain[i + 1]["provider"] if i + 1 < chain_len else "none",
                 error=str(e),
             )
+        except ProviderOverCapacityError as e:
+            # The provider is FULL, not broken (engine-measured: HTTP 429
+            # max_inflight_exceeded at --max-inflight+1). Fail over immediately
+            # and do NOT record a circuit-breaker failure: latching a healthy
+            # box as degraded for being busy would stop all traffic to it, which
+            # is the 2026-10-27 latch finding all over again. No retry: the
+            # retry is refused again for the same reason.
+            over_capacity += 1
+            errors.append(f"{provider_name}: at capacity: {e}")
+            if i + 1 < chain_len:
+                cb.record_failover(
+                    profile_name, provider_name, chain[i + 1]["provider"],
+                    reason="OverCapacity", error_message=str(e),
+                )
+            logger.warning(
+                "provider_over_capacity",
+                profile=profile_name,
+                provider=provider_name,
+                model=model,
+                attempt=i + 1,
+                chain_len=chain_len,
+                next=chain[i + 1]["provider"] if i + 1 < chain_len else "none",
+            )
         except (ProviderTimeoutError, ProviderAuthError, ProviderCreditsError,
-                ProviderRateLimitError, ProviderInternalError) as e:
+                ProviderRateLimitError, ProviderInternalError,
+                # An empty 200 is a provider fault, not a success: it must trip the
+                # breaker and advance the chain exactly like the others (CUR-390).
+                ProviderEmptyResponseError) as e:
             cb.record_failure(provider_name, base_url, profile_name,
                               error_type=type(e).__name__,
                               error_reason=str(e))
@@ -2084,6 +2332,26 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
         raise ProviderBudgetExceededError(
             f"All {chain_len} provider(s) in profile {profile_name} are over their spending "
             f"budget: {'; '.join(errors)}"
+        )
+
+    # Every step that was actually tried refused because the provider was full.
+    # Nothing is broken, so answer 429 + Retry-After (LCP-4091) instead of a 502
+    # that reads as an outage. Compared against ``attempted``, not ``chain_len``:
+    # steps skipped by an open circuit breaker were never tried, so requiring
+    # over_capacity == chain_len made a single capped provider at the end of a
+    # chain report as "all providers failed" (measured on the cron lane, whose
+    # head was breaker-open and whose tail is the 4-capped engine).
+    if over_capacity and over_capacity == attempted:
+        logger.warning(
+            "all_providers_over_capacity",
+            profile=profile_name,
+            steps=chain_len,
+            attempted=attempted,
+        )
+        raise ProviderOverCapacityError(
+            f"Every provider tried in profile {profile_name} "
+            f"({over_capacity} of {chain_len}) is at its concurrency ceiling: "
+            f"{'; '.join(errors)}"
         )
 
     raise AllProvidersFailedError(f"All providers failed for {profile_name}: {'; '.join(errors)}")

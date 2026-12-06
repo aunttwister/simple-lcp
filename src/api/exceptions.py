@@ -108,6 +108,44 @@ class ProviderCreditsError(ProviderError):
     status_code = 402
 
 
+class ProviderEmptyResponseError(ProviderError):
+    """The provider completed a turn with no content and no tool calls.
+
+    A drained or broken account answers HTTP 200 with an empty body; so does a
+    turn that exhausted its thinking budget without emitting anything. Neither is
+    a success. Recording them as ``success=1, completion_tokens=0`` is exactly
+    what hid 134 zero-output gemini-sub calls on 2026-12-05 (CUR-390): the
+    dashboard showed a healthy provider while the caller received nothing.
+    """
+
+    code = "LCP-2008"
+    status_code = 502
+
+
+class ProviderOverCapacityError(ProviderError):
+    """The provider refused the request because it is already at its concurrency cap.
+
+    Measured 2026-12-06 on the local engine with ``--max-inflight 4``: the fifth
+    concurrent request is answered **HTTP 429**, ``code: max_inflight_exceeded``,
+    ``{"message": "too many model requests in progress; retry after a request
+    finishes"}``, in 0.0 s. Four are admitted, two of six refused.
+
+    This is CONGESTION, not a fault: the box is healthy, it is simply full. It
+    must therefore not be retried (the retry would be refused again), must not
+    touch the circuit breaker (latching a full provider as broken would stop all
+    traffic to it), and must advance the chain immediately. Distinct from
+    ``ProviderRateLimitError``, which means a vendor quota was consumed.
+    """
+
+    code = "LCP-4091"
+    status_code = 429
+    retry_after = 15
+    client_message = (
+        "The provider is at its concurrency ceiling. Retry shortly "
+        "(see the Retry-After header)."
+    )
+
+
 class ProviderFirstByteTimeoutError(ProviderTimeoutError):
     """The step produced NO first byte inside its configured budget.
 

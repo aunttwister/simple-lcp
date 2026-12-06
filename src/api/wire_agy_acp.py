@@ -41,6 +41,25 @@ from typing import Callable, Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
+
+def _looks_like_funding_banner(text: str, markers: tuple[str, ...]) -> bool:
+    """True only when ``text`` IS a funding banner, never when it discusses one.
+
+    A drained account replaces the whole answer with a short banner. A real
+    completion that merely *talks* about quota — "the only API-level signal is
+    after depletion (402 Payment Required)" — is an answer, and classifying it as
+    a funding error deletes it. That is what happened on 2026-12-05: 19 correct
+    answers on a thread about Google's balance were discarded and the retries
+    burned the day's subscription quota with nothing delivered (CUR-390).
+
+    Reuses ``cost_plugins.base._looks_like_quota_banner`` so the prose path and
+    the content path cannot drift apart: short body AND marker in the leading
+    ~45 chars after stripping decoration.
+    """
+    from .cost_plugins.base import _looks_like_quota_banner
+    return _looks_like_quota_banner(text, markers)
+
+
 #: Where the ACP child gets its scratch cwd. Inside the container it lives on the
 #: data volume; a native install (no ``/app``) can point it anywhere writable.
 WORKSPACE_ENV = "LCP_AGY_WORKSPACE"
@@ -911,6 +930,7 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
         ProviderAuthError,
         ProviderBadRequestError,
         ProviderCreditsError,
+        ProviderEmptyResponseError,
         ProviderInternalError,
         ProviderTimeoutError,
     )
@@ -1149,8 +1169,8 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
         "insufficient funds", "insufficient credits",
         "out of credits", "no credits", "payment required", "payment is required",
         "billing required", "billing is required",
-        "account has been suspended", "upgrade your plan", "out of usage",
-        "quota exceeded",
+        "account has been suspended", "upgrade your plan", "upgrade your subscription",
+        "out of usage", "quota exceeded", "quota reached", "individual quota reached",
         # Documented agy surface (#1684/#2116): RESOURCE_EXHAUSTED (code 429)
         # "Resource has been exhausted (e.g. check quota)" arrives as PROSE in
         # the turn body (gy emits "\n⚠ RESOURCE_EXHAUSTED (code 429): …\n" and
@@ -1160,10 +1180,20 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
         "resource exhausted", "check quota", "resource_exhausted",
         "not_enough_quota", "no quota",
     )
-    if any(marker in _turn_text for marker in _turn_credits_markers):
+    if not (turn.requested_tool_calls or []) and _looks_like_funding_banner(
+            turn.text or "", _turn_credits_markers):
         raise ProviderCreditsError(
             f"Provider {provider_name}: agy returned a funding error: "
             f"{(turn.text or '')[:200].strip()}"
+        )
+
+    # An empty turn is not a success. A drained account answers 200 with no
+    # content; so does a turn that spent its whole budget thinking. Both must be
+    # recorded as failures so the chain advances and the ledger stops reporting
+    # a healthy provider that returned nothing (CUR-390).
+    if not (turn.text or "").strip() and not (turn.requested_tool_calls or []):
+        raise ProviderEmptyResponseError(
+            f"Provider {provider_name}: agy completed with no content and no tool calls"
         )
 
     # Translate the tool calls agy asked for into tools THIS caller offered.
@@ -1259,6 +1289,10 @@ def forward_agy_acp(provider_cfg: dict, body: dict, headers: dict | None = None,
     import threading as _threading
     import time as _time
 
+    from .exceptions import ProviderEmptyResponseError
+
+    provider_name = provider_cfg.get("provider") or "gemini"
+
     if not body.get("stream"):
         resp, turn, _accepted = _agy_openai_body(provider_cfg, body, headers, read_timeout)
         return resp, 200
@@ -1297,19 +1331,30 @@ def forward_agy_acp(provider_cfg: dict, body: dict, headers: dict | None = None,
     _credits_markers = (
         "insufficient balance", "insufficient funds", "insufficient credits",
         "out of credits", "no credits", "payment required", "billing required",
-        "account has been suspended", "upgrade your plan", "out of usage",
-        "quota exceeded", "resource exhausted", "check quota",
+        "account has been suspended", "upgrade your plan", "upgrade your subscription",
+        "out of usage", "quota exceeded", "quota reached", "individual quota reached", "resource exhausted", "check quota",
         "resource_exhausted", "not_enough_quota", "no quota",
     )
 
     def _looks_like_credits(text: str) -> bool:
-        low = (text or "").lower()
-        return any(m in low for m in _credits_markers)
+        # Only a banner counts. The first streamed piece of a real answer to a
+        # question *about* quota is a sentence, not a rejection — matching it as
+        # one kills a healthy stream that has not emitted visible text yet, which
+        # is unrecoverable (CUR-390).
+        return _looks_like_funding_banner(text or "", _credits_markers)
 
     if first[0] == "done":
         # No deltas before completion (e.g. a pure tool-call turn emits no prose).
         # Nothing was streamed, so emit the same buffered frames as before.
         resp, turn = first[1], first[2]
+        # Nothing was streamed and the turn carries neither prose nor a tool
+        # call: this is an empty completion, not a success. Raise BEFORE the 200
+        # leaves, so the pipeline records a failure and the chain moves on
+        # (CUR-390: 134 such calls were stored success=1 with zero output).
+        if not (turn.text or "").strip() and not (turn.requested_tool_calls or []):
+            raise ProviderEmptyResponseError(
+                f"Provider {provider_name}: agy completed with no content and no tool calls"
+            )
         resp_id, model = resp["id"], resp["model"]
         finish = resp["choices"][0]["finish_reason"]
 
