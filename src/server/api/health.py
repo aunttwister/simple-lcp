@@ -937,6 +937,18 @@ class HealthEndpoints:
         # failure in one adds nothing and never breaks the endpoint.
         lines.extend(self._metrics_risk_lines())
 
+        # ── Consumed refusals (CUR-395) ───────────────────────────────────────
+        # The relay publishes sparkrelay_refusals_total; this is the other half:
+        # what the gateway actually CONSUMED and acted on. Only the pair tells
+        # "the engine refused us" apart from "the engine refused us and we
+        # mishandled it" — one counter cannot, and that ambiguity is exactly
+        # what hid the class of bug this workstream exists to end.
+        try:
+            from ...api import refusal as _refusal
+            lines.extend(_refusal.metric_lines())
+        except Exception:  # noqa: BLE001 — metrics must never break the endpoint
+            pass
+
 
         body = "\n".join(lines) + "\n"
         self.send_response(200)

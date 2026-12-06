@@ -27,6 +27,7 @@ from .cost_plugins.base import (
 )
 from .runtime import resolve_service
 from . import inflight as in_flight
+from . import refusal as relay_refusal
 from .exceptions import (
     AllProvidersFailedError,
     ConfigError,
@@ -35,9 +36,12 @@ from .exceptions import (
     ProviderAuthError,
     ProviderBadRequestError,
     ProviderFirstByteTimeoutError,
+    ProviderMemoryPressureError,
+    ProviderUnknownRefusalError,
     RequestUnsupportedError,
     ProviderCreditsError,
     ProviderEmptyResponseError,
+    ProviderError,
     ProviderOverCapacityError,
     ProviderInternalError,
     ProviderRateLimitError,
@@ -1609,6 +1613,23 @@ def forward_request(provider_cfg: dict, body: dict, config, session_id: str | No
         human_error = error_body
         if anthropic_wire:
             human_error = anthropic_error(status, error_body)[0]
+        # ── Published vocabulary beats guessing at prose (CUR-395) ───────────
+        # sparkRelay answers every refusal with X-SparkRelay-Refusal: one of a
+        # fixed set of classes. When that header is present it is the authority,
+        # and it is consulted BEFORE any prose matcher below — including the
+        # credits matcher, which is the one that used to fire on the wrong thing.
+        #
+        # When it is absent this block does nothing at all, which is what makes
+        # the change safe for every non-relay provider: those responses never
+        # carry the header, so every line below them behaves as before.
+        _relay_class = relay_refusal.class_of(getattr(e, "headers", None))
+        if _relay_class is not None:
+            raise relay_refusal.exception_for(
+                _relay_class,
+                provider_cfg["provider"],
+                human_error,
+                getattr(e, "headers", None),
+            )
         # Insufficient balance / credits error — provider-side funding issue.
         # Must be detected BEFORE the generic 4xx / auth branches so it gets a
         # dedicated exception that trips the circuit breaker (a drained account
@@ -2094,11 +2115,22 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                                  provider=provider_name, model=model)
             attempted += 1
             t0 = time.time()
-            resp, status = call_with_retry(
-                lambda: forward_request(step_with_key, step_body, config,
-                                        **_forward_kwargs),
-                retry_cfg,
-            )
+            try:
+                resp, status = call_with_retry(
+                    lambda: forward_request(step_with_key, step_body, config,
+                                            **_forward_kwargs),
+                    retry_cfg,
+                )
+            except ProviderError as _refused:
+                # Count what the relay PUBLISHED against what this gateway
+                # CONSUMED. The class travels on the exception's details (set by
+                # refusal.exception_for), and only this frame knows the profile
+                # and provider labels. Re-raised untouched — the handlers below
+                # decide what happens; this line only observes.
+                _cls = (_refused.details or {}).get("refusal_class")
+                if _cls:
+                    relay_refusal.note(_cls, profile_name, provider_name)
+                raise
             hop_ms = int((time.time() - t0) * 1000)
             # A provider may answer an exhausted quota as HTTP 200 with the
             # warning INSIDE the body content (Antigravity/gemini-sub: "Individual
@@ -2238,6 +2270,48 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                 attempt=i + 1,
                 chain_len=chain_len,
                 next=chain[i + 1]["provider"] if i + 1 < chain_len else "none",
+            )
+        except ProviderMemoryPressureError as e:
+            # The engine's own memory governor shed this request. Congestion,
+            # but NOT the kind you can wait out: a caller that queues behind a
+            # box under memory pressure IS the pressure. So: fail over, do not
+            # retry, do not latch the breaker (the provider is healthy and
+            # protecting itself), and let lcp_refusals_total{class="memory_pressure"}
+            # carry the signal to the alert instead of a false "provider dead".
+            errors.append(f"{provider_name}: memory pressure: {e}")
+            if i + 1 < chain_len:
+                cb.record_failover(
+                    profile_name, provider_name, chain[i + 1]["provider"],
+                    reason="MemoryPressure", error_message=str(e),
+                )
+            logger.warning(
+                "provider_memory_pressure",
+                profile=profile_name,
+                provider=provider_name,
+                model=model,
+                attempt=i + 1,
+                chain_len=chain_len,
+                next=chain[i + 1]["provider"] if i + 1 < chain_len else "none",
+            )
+        except ProviderUnknownRefusalError as e:
+            # The relay published a class this build does not know. Never guess,
+            # never retry against the same provider, never treat it as capacity:
+            # a vocabulary change reclassified as "busy" would queue traffic onto
+            # a provider whose refusal never clears. Fail over loudly and let
+            # the alert fire on lcp_refusals_total{class="__unknown_refusal_class__"}.
+            errors.append(f"{provider_name}: unknown refusal class: {e}")
+            if i + 1 < chain_len:
+                cb.record_failover(
+                    profile_name, provider_name, chain[i + 1]["provider"],
+                    reason="UnknownRefusalClass", error_message=str(e),
+                )
+            logger.error(
+                "provider_unknown_refusal_class",
+                profile=profile_name,
+                provider=provider_name,
+                model=model,
+                details=getattr(e, "details", {}),
+                error=str(e),
             )
         except (ProviderTimeoutError, ProviderAuthError, ProviderCreditsError,
                 ProviderRateLimitError, ProviderInternalError,

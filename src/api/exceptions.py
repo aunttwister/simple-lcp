@@ -139,10 +139,55 @@ class ProviderOverCapacityError(ProviderError):
 
     code = "LCP-4091"
     status_code = 429
+    # Fallback only. The relay measures a real wait (queue depth / lanes x service
+    # time, raised to this request's own prefill) and publishes it as Retry-After;
+    # ``refusal.exception_for`` sets it on the INSTANCE, which shadows this class
+    # attribute. Before that, every caller was told 15s regardless (CUR-395 review C3).
     retry_after = 15
     client_message = (
         "The provider is at its concurrency ceiling. Retry shortly "
         "(see the Retry-After header)."
+    )
+
+
+class ProviderMemoryPressureError(ProviderError):
+    """The engine's memory governor is shedding requests (LCP-4096).
+
+    Distinct from ``ProviderOverCapacityError`` on purpose, and the distinction is
+    the whole reason this class exists: concurrency can be waited out, memory
+    pressure cannot. A caller that queues behind a full box helps it drain; a
+    caller that queues behind a box whose governor is shedding work *is* the
+    pressure. So this exception is deliberately not a subclass of the capacity
+    error — nothing that keys on "queueable" can pick it up by accident.
+
+    Like capacity it fails over immediately and records no circuit-breaker
+    failure: the provider is healthy, it is protecting itself.
+    """
+
+    code = "LCP-4096"
+    status_code = 503
+    retry_after = 30
+    client_message = (
+        "The inference engine is under memory pressure and is shedding work. "
+        "Retry later, or use another provider (see the Retry-After header)."
+    )
+
+
+class ProviderUnknownRefusalError(ProviderError):
+    """The relay published a refusal class this gateway does not understand (LCP-4097).
+
+    Deliberately loud and terminal for that provider: a class we do not know means
+    the relay's vocabulary changed and this build's mapping is stale. Guessing
+    (falling back to prose matching, or treating it as capacity) would either
+    queue on something unqueueable or latch a healthy provider. Fail over, count
+    it, and let the alert fire.
+    """
+
+    code = "LCP-4097"
+    status_code = 502
+    client_message = (
+        "The provider refused the request in a way this gateway does not "
+        "understand. It has not been retried."
     )
 
 
