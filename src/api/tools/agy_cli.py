@@ -97,7 +97,7 @@ def _download(url: str, dest: Path) -> None:
 def version(tools_dir: Optional[Path] = None) -> Optional[str]:
     """Return the installed version string, or None when it cannot be run."""
     binary = binary_path(tools_dir)
-    if not binary.exists():
+    if not _exists(binary):
         return None
     try:
         proc = _run([str(binary), "--version"], env=_child_env(tools_dir), timeout=30)
@@ -149,7 +149,7 @@ def signed_in(tools_dir: Optional[Path] = None, timeout_s: int = 30,
             and now - _SIGNED_IN_CACHE["checked_at"] < _SIGNED_IN_TTL_S):
         return True
     binary = binary_path(tools_dir)
-    if not binary.exists():
+    if not _exists(binary):
         _SIGNED_IN_CACHE.update(checked_at=now, value=False)
         return False
     try:
@@ -165,7 +165,7 @@ def signed_in(tools_dir: Optional[Path] = None, timeout_s: int = 30,
 
 def status(tools_dir: Optional[Path] = None) -> ToolStatus:
     binary = binary_path(tools_dir)
-    installed = binary.exists() and os.access(binary, os.X_OK)
+    installed = _exists(binary) and os.access(binary, os.X_OK)
     ver = version(tools_dir) if installed else None
     return ToolStatus(
         name="agy",
@@ -245,7 +245,7 @@ def usage_snapshot(tools_dir: Optional[Path] = None, timeout: int = 60) -> Optio
     malformed response becomes ``None`` rather than an exception.
     """
     binary = binary_path(tools_dir)
-    if not binary.exists():
+    if not _exists(binary):
         return None
     try:
         for args in (
@@ -481,22 +481,46 @@ def uninstall(tools_dir: Optional[Path] = None) -> dict:
     logger.info("agy_uninstall_start")
 
     binary = binary_path(target)
-    if binary.exists():
+    if _exists(binary):
         binary.unlink()
         removed.append(str(binary))
 
     home = home_dir(target)
     for rel in CREDENTIAL_PATHS:
         path = home / rel
-        if path.is_dir():
+        if _is_dir(path):
             shutil.rmtree(path, ignore_errors=True)
             removed.append(str(path))
-        elif path.exists():
+        elif _exists(path):
             path.unlink()
             removed.append(str(path))
 
     # A binary left in the image or a stray PATH entry would defeat the
     # toggle, so report it instead of pretending the container is clean.
-    leftovers = [p for p in ("/usr/local/bin/agy", "/root/.local/bin/agy") if Path(p).exists()]
+    # Probe the *current user's* ~/.local/bin, never a hardcoded /root: the
+    # gateway may run as any uid, and a stat under an unreadable parent must
+    # not turn an uninstall into a 500.
+    leftovers = [str(p) for p in _leftover_candidates() if _exists(p)]
     logger.info("agy_uninstall_done", removed=removed, leftovers=leftovers)
     return {"removed": removed, "leftovers": leftovers}
+
+
+def _leftover_candidates() -> tuple[Path, ...]:
+    """Image-level and per-user binary locations an uninstall cannot delete."""
+    return (Path("/usr/local/bin/agy"), Path.home() / ".local" / "bin" / "agy")
+
+
+def _exists(path: Any) -> bool:
+    """``Path.exists`` that answers False when the path cannot be stat'ed."""
+    try:
+        return Path(path).exists()
+    except OSError:
+        return False
+
+
+def _is_dir(path: Any) -> bool:
+    """``Path.is_dir`` that answers False when the path cannot be stat'ed."""
+    try:
+        return Path(path).is_dir()
+    except OSError:
+        return False

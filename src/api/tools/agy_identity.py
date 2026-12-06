@@ -55,6 +55,19 @@ def _tools_root() -> Path:
     return SHARED_TOOLS_DIR.parent
 
 
+def _is_dir(path: Path) -> bool:
+    """``is_dir`` for paths that may sit under a directory we cannot traverse.
+
+    ``Path.is_dir()`` raises ``PermissionError`` when a parent is unreadable
+    (``/root`` for a non-root uid). A probe that only answers "is this layout
+    here?" must return False instead of throwing out of the caller.
+    """
+    try:
+        return Path(path).is_dir()
+    except OSError:
+        return False
+
+
 def tools_dir_for(provider: str, *, create: bool = False) -> Path:
     """The tools dir agy runs from for this provider.
 
@@ -82,13 +95,21 @@ def child_env_for(provider: str) -> dict:
     Same shape as ``agy_cli.child_env()`` — HOME and PATH remapped — so every
     subprocess (login helper, ACP server, ``agy models`` probe) reads and
     writes THIS provider's token and no other's.
+
+    Building an env must be side-effect free: it must NOT create the identity
+    directory. The old ``create=True`` here made a plain ``mkdir`` at the
+    default ``/app/data/tools`` path, which raises ``PermissionError`` for any
+    uid that cannot create ``/app`` (CI runners, a native install under a
+    normal user) — a request path that fails before it ever touches agy.
     """
     if not provider or provider == "shared":
         return agy_cli.child_env()
     import os
-    tdir = tools_dir_for(provider, create=True)
+    tdir = tools_dir_for(provider)
     env = dict(os.environ)
     env["HOME"] = str(home_for(provider))
+    # PATH points at the identity's bin dir whether or not it exists yet: an
+    # installed binary must be found first, and a missing dir on PATH is inert.
     env["PATH"] = f"{tdir}:{env.get('PATH', '')}"
     env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
     return env

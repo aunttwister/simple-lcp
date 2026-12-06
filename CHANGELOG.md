@@ -3,6 +3,30 @@
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.2] — agy paths work for a non-root uid (CI red on 0.6.1)
+
+Fixes the failure that turned CI red on both Python versions after the `feat/provider-budgets` merge
+(58 tests, all in the agy family) while the same suite passed on the machine that wrote them.
+
+### Fixed
+- **Building an agy child env no longer creates directories.**
+  `agy_identity.child_env_for()` called `tools_dir_for(..., create=True)`, so *reading* an env did a
+  `mkdir -p /app/data/tools/<provider>/bin`. Any uid that cannot create `/app` — a CI runner, a native
+  install under a normal user — got `PermissionError` from a plain request path, before agy was ever
+  touched. The env is now side-effect free; the identity `bin` dir is still put on `PATH` (inert until
+  the binary exists).
+- **The uninstall leftover probe follows `$HOME` instead of hardcoding `/root`.** `uninstall()` stat'ed
+  `/root/.local/bin/agy`; `/root` is `0700`, so for any non-root uid the probe raised
+  `PermissionError` and toggling the Gemini plugin off became a 500.
+- **Existence probes answer `False` instead of raising.** `version()`, `signed_in()`, `status()`,
+  `uninstall()` and the credential purge now go through `_exists()` / `_is_dir()`, which swallow
+  `OSError`: a path under an unreadable parent is reported as absent, never as an exception.
+- Regression tests: `tests/test_agy_path_portability.py` (7 tests). They fail against 0.6.1 and pass
+  here; the CI condition is reproducible locally with `LCP_TOOLS_DIR=/proc/lcp/data/tools/bin pytest`
+  (37 failures on 0.6.1, green now) and by running the suite as a non-root user.
+
+---
+
 ## [0.6.1] — Provider Budgets, Vendor Plugins & Gemini (the line prod runs)
 
 Merges `feat/provider-budgets` (49 commits) into `main`, bringing the public repo level with the
