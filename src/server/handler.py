@@ -179,6 +179,25 @@ def _caller_provenance(headers) -> tuple[bool | None, str | None]:
     return (True if value else None), identity
 
 
+def _attributed_provider(exc) -> str:
+    """The provider a terminal error is ABOUT, for the ledger.
+
+    Every terminal failure used to write ``provider='unknown'``, which made
+    "which provider is failing" unanswerable from the gateway's own data — 314
+    rows in one 24 h window said nothing more than "something failed", and the
+    one lane they clustered on was the only usable clue.
+
+    ``ProviderError`` and the chain-aggregate errors now carry the names of the
+    steps involved. This resolves them into a single ledger value, and keeps
+    ``"unknown"`` for the cases that genuinely have no provider (a client error
+    that never reached the wire).
+    """
+    name = getattr(exc, "provider", None)
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return "unknown"
+
+
 class LCPHandler(
     HealthEndpoints,
     ProviderEndpoints,
@@ -1193,7 +1212,7 @@ class LCPHandler(
             logger.error("provider_bad_request", profile=profile, error=str(e))
             cost_info = {"prompt_tokens": 0, "completion_tokens": 0, "cache_hit_tokens": 0,
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
-            record_cost(self.engine, profile, "unknown", "unknown", cost_info, False,
+            record_cost(self.engine, profile, _attributed_provider(e), "unknown", cost_info, False,
                        "provider_bad_request", [], error_detail=str(e),
                        agent_generated=agent_generated, agent_identity=agent_identity,
  api_key_id=getattr(self, '_current_key_id', None))
@@ -1202,7 +1221,7 @@ class LCPHandler(
             logger.error("all_providers_failed", profile=profile, error=str(e))
             cost_info = {"prompt_tokens": 0, "completion_tokens": 0, "cache_hit_tokens": 0,
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
-            record_cost(self.engine, profile, "unknown", "unknown", cost_info, False,
+            record_cost(self.engine, profile, _attributed_provider(e), "unknown", cost_info, False,
                        "all_providers_failed", [], error_detail=str(e),
                        agent_generated=agent_generated, agent_identity=agent_identity,
  api_key_id=getattr(self, '_current_key_id', None))
@@ -1215,7 +1234,7 @@ class LCPHandler(
             logger.warning("provider_over_budget", profile=profile, error=str(e))
             cost_info = {"prompt_tokens": 0, "completion_tokens": 0, "cache_hit_tokens": 0,
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
-            record_cost(self.engine, profile, "unknown", "unknown", cost_info, False,
+            record_cost(self.engine, profile, _attributed_provider(e), "unknown", cost_info, False,
                        e.code, [], error_detail=str(e),
                        agent_generated=agent_generated, agent_identity=agent_identity,
  api_key_id=getattr(self, '_current_key_id', None))
@@ -1232,7 +1251,7 @@ class LCPHandler(
             logger.error("provider_error", profile=profile, error=str(e))
             cost_info = {"prompt_tokens": 0, "completion_tokens": 0, "cache_hit_tokens": 0,
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
-            record_cost(self.engine, profile, "unknown", "unknown", cost_info, False,
+            record_cost(self.engine, profile, _attributed_provider(e), "unknown", cost_info, False,
                        e.code, [], error_detail=str(e),
                        agent_generated=agent_generated, agent_identity=agent_identity,
  api_key_id=getattr(self, '_current_key_id', None))

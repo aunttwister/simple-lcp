@@ -1783,6 +1783,27 @@ def call_with_retry(request_fn: Callable[[], T], retry_cfg=None) -> T:
     raise RuntimeError("retry loop exited unexpectedly")  # pragma: no cover
 
 
+def _attribute(providers: list[str]) -> str | None:
+    """Turn the names of the providers that failed into one ledger value.
+
+    ``None`` rather than ``"unknown"`` when nothing can be named: the caller
+    decides what to write, and a missing attribution should be visibly missing
+    rather than indistinguishable from a provider literally called "unknown".
+    """
+    seen: list[str] = []
+    for name in providers:
+        name = (name or "").strip()
+        if name and name not in seen:
+            seen.append(name)
+    if not seen:
+        return None
+    if len(seen) == 1:
+        return seen[0]
+    # A chain that failed at several steps: keep the order, which is the order
+    # they were tried, so the head of the list is the first thing to look at.
+    return ",".join(seen)
+
+
 def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
               warning_sink: list | None = None,
               session_id: str | None = None,
@@ -1844,6 +1865,12 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
     ]
     chain_len = len(chain)
     errors = []
+    # The names behind ``errors``, in order. Kept separately because ``errors``
+    # is a human-readable list for a log line while this is the machine fact the
+    # ledger needs: a terminal failure must be attributable to a provider, or
+    # the only thing the data can say is "something failed" (which is how 314
+    # rows ended up with provider='unknown' in a single 24 h window).
+    failed_providers: list[str] = []
     # Count what actually went over the wire, and how many of those were the provider telling us
     # the request body is invalid. If every attempt was a body rejection, the answer is 400, not
     # 502 — see RequestUnsupportedError.
@@ -2118,6 +2145,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
         if capability_gap:
             unservable += 1
             errors.append(f"{provider_name}/{model}: {capability_gap}")
+            failed_providers.append(provider_name)
             logger.warning(
                 "provider_capability_skip",
                 profile=profile_name,
@@ -2307,6 +2335,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
             rejected += 1
             reason = _remember_bad_request(provider_name, base_url, model, str(e))
             errors.append(f"{provider_name}/{model}: rejected as invalid: {reason}")
+            failed_providers.append(provider_name)
             logger.error(
                 "chain_bad_request",
                 profile=profile_name,
@@ -2326,6 +2355,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
             # is meant to avoid. The health signal for this lane is the Spark
             # admission alert, not a false "provider down".
             errors.append(f"{provider_name}: {e}")
+            failed_providers.append(provider_name)
             if i + 1 < chain_len:
                 cb.record_failover(
                     profile_name, provider_name, chain[i + 1]["provider"],
@@ -2472,7 +2502,8 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
         raise RequestUnsupportedError(
             f"All {attempted + unservable} provider(s) in profile {profile_name} could not serve "
             f"the request ({rejected} rejected it as invalid, {unservable} cannot support it): "
-            f"{'; '.join(errors)}"
+            f"{'; '.join(errors)}",
+            provider=_attribute(failed_providers),
         )
 
     # Congestion is not a failure: if every step was skipped because its provider is at
@@ -2488,7 +2519,8 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
         )
         raise ProviderAtCapacityError(
             f"All {chain_len} provider(s) in profile {profile_name} are at capacity: "
-            f"{'; '.join(errors)}"
+            f"{'; '.join(errors)}",
+            provider=_attribute(failed_providers),
         )
 
     if attempted == 0 and budget_skipped and budget_skipped == chain_len:
@@ -2499,7 +2531,8 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
         )
         raise ProviderBudgetExceededError(
             f"All {chain_len} provider(s) in profile {profile_name} are over their spending "
-            f"budget: {'; '.join(errors)}"
+            f"budget: {'; '.join(errors)}",
+            provider=_attribute(failed_providers),
         )
 
     # Every step that was actually tried refused because the provider was full.
@@ -2519,10 +2552,14 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
         raise ProviderOverCapacityError(
             f"Every provider tried in profile {profile_name} "
             f"({over_capacity} of {chain_len}) is at its concurrency ceiling: "
-            f"{'; '.join(errors)}"
+            f"{'; '.join(errors)}",
+            provider=_attribute(failed_providers),
         )
 
-    raise AllProvidersFailedError(f"All providers failed for {profile_name}: {'; '.join(errors)}")
+    raise AllProvidersFailedError(
+        f"All providers failed for {profile_name}: {'; '.join(errors)}",
+        provider=_attribute(failed_providers),
+    )
 
 
 # ── Cost Recording ───────────────────────────────────────────────────────────

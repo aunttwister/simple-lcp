@@ -27,9 +27,22 @@ class LCPError(Exception):
     # fault, and telling it how long to wait is what stops it retrying into the queue.
     retry_after: int | None = None
 
-    def __init__(self, message: str = "", *, details: dict | None = None):
+    def __init__(self, message: str = "", *, details: dict | None = None,
+                 provider: str | None = None):
         super().__init__(message)
         self.details = details or {}
+        #: Which provider this error is ABOUT. Deliberately NOT part of
+        #: ``details``: details are rendered to the client, and some subclasses
+        #: (``AllProvidersFailedError``) exist precisely to keep topology out of
+        #: a client-facing message. This attribute is for the server's own
+        #: ledger and logs.
+        #:
+        #: It exists because the ledger used to write ``provider='unknown'`` on
+        #: every terminal failure — 314 rows in one 24 h window, 261 of them on
+        #: one lane — which made "which provider is failing" unanswerable from
+        #: the data the gateway keeps. An error that knows what it is about must
+        #: be able to say so.
+        self.provider = provider
 
     def to_dict(self) -> dict:
         """Return a client-safe, sanitized error payload.
