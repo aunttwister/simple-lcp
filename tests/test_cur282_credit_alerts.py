@@ -21,13 +21,21 @@ Two halves are tested:
 
 import pytest
 
+from datetime import datetime, timedelta, timezone
+
 from src.api import alert_thresholds as at
 from src.api.credit_alerts import dedup_key, evaluate_pass, evaluate_provider
 from src.api.cost_cache import CacheRefresher
 
 # Real prod payloads, trimmed to the fields that matter, with a fresh fetched_at
 # so staleness does not mask the logic under test.
-FRESH = "2026-12-06T20:38:00+00:00"
+#
+# FRESH is COMPUTED, never a literal. It was a literal ("2026-12-06T20:38:00+00:00")
+# and that made the whole file a bomb: `alert_thresholds.STALE_AFTER_MIN` is 120,
+# so from 22:38 on the day it was written every fixture read as stale, the
+# evaluator correctly said nothing, and 12 assertions failed. The tests were
+# right about the code and wrong about the clock.
+FRESH = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
 
 DEEPSEEK_HEALTHY = {"balance": 5.11, "currency": "USD", "fetched_at": FRESH}
 DEEPSEEK_LOW = {"balance": 1.00, "currency": "USD", "fetched_at": FRESH}
