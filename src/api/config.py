@@ -287,6 +287,19 @@ SEED_CONFIG: dict[str, Any] = {
             "supports_thinking": True,
             "description": "DeepSeek V4.1 Flash Fast (Command Code) — thinking",
         },
+        # CUR-407: the agy binary truncates any ACP prompt over 191,587 bytes
+        # (~48k tokens at ~4 bytes/token) and drops the TAIL — the newest user
+        # message and tool result. Declaring 1M here (the model's nominal
+        # window) let a client grow a 1.8M-token conversation and run 41 minutes
+        # on prompts the wire had already emptied. The ceiling is the wire's,
+        # not the model's, so it is declared as the model's context.
+        "gemini-4-neon": {
+            "context_window": 48000,
+            "max_output_tokens": 32768,
+            "supports_vision": False,
+            "supports_thinking": True,
+            "description": "Gemini 4 Neon — agy ACP wire; context bounded by the binary's 191,587-byte prompt ceiling (~48k tokens)",
+        },
     },
     "database": {
         "path": "/app/data/costs.db",

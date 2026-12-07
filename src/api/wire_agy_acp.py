@@ -27,7 +27,6 @@ here rather than quietly breaching the terms.
 from __future__ import annotations
 
 import json
-import logging
 import math
 import os
 import queue
@@ -39,7 +38,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Optional
 
-logger = logging.getLogger(__name__)
+from .logging_config import get_logger
+
+# structlog, not the stdlib logger: this process configures logging through
+# ``setup_logging`` (structlog + PrintLoggerFactory) and never calls
+# ``logging.basicConfig``, so a module-level ``logging.getLogger`` has no
+# handler and every event it emits is discarded. That is how ~139 prompt trims
+# in the 2026-12-07 incident produced zero log lines.
+logger = get_logger("lcp.wire.agy")
 
 
 def _looks_like_funding_banner(text: str, markers: tuple[str, ...]) -> bool:
@@ -316,10 +322,8 @@ class AgyAcpClient:
             os.makedirs(self.cwd, exist_ok=True)
         except OSError as exc:
             fallback = tempfile.mkdtemp(prefix="agy-workspace-")
-            logger.warning(
-                "agy_workspace_unavailable cwd=%s error=%s fallback=%s",
-                self.cwd, exc, fallback,
-            )
+            logger.warning("agy_workspace_unavailable", cwd=self.cwd,
+                           error=str(exc), fallback=fallback)
             self.cwd = fallback
         self._proc = subprocess.Popen(  # noqa: S603 — fixed argv, no shell
             [self.binary, "acp"],
@@ -367,7 +371,7 @@ class AgyAcpClient:
             line = line.rstrip()
             if line:
                 self._stderr_tail = (self._stderr_tail + [line])[-20:]
-                logger.debug("agy_stderr", extra={"line": line})
+                logger.debug("agy_stderr", line=line)
 
     def _read_loop(self) -> None:
         proc = self._proc
@@ -380,7 +384,7 @@ class AgyAcpClient:
             try:
                 msg = json.loads(line)
             except json.JSONDecodeError:
-                logger.debug("agy_non_json", extra={"line": line[:200]})
+                logger.debug("agy_non_json", line=line[:200])
                 continue
             self._dispatch(msg)
         self._closed.set()
@@ -721,6 +725,26 @@ def fit_prompt(
 
     stats["prompt_bytes"] = len(prompt.encode("utf-8"))
     return prompt, stats
+
+
+def _log_prompt_trim(provider_name: str, stats: dict) -> None:
+    """Record that the wire handed the model less context than the caller sent.
+
+    Emitted at WARNING on purpose: nothing in the response looks like a fault,
+    so a trimmed turn is indistinguishable from a complete one unless the log
+    says so. Until CUR-407 this event went to a stdlib logger with no handler
+    and was discarded -- ~139 trims produced zero lines in the 2026-12-07
+    incident. Kept in one place so the test can hold it to that contract.
+    """
+    logger.warning(
+        "agy_prompt_trimmed",
+        provider=provider_name,
+        prompt_bytes=stats.get("prompt_bytes"),
+        prompt_byte_limit=stats.get("prompt_byte_limit"),
+        messages_total=stats.get("messages_total"),
+        messages_dropped=stats.get("messages_dropped"),
+        memory_context_stripped=stats.get("memory_context_stripped"),
+    )
 
 
 def flatten_messages(messages: Iterable[dict]) -> tuple[str, str]:
@@ -1067,13 +1091,7 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
             f"send a prompt whose newest turn agy would truncate."
         )
     if prompt_stats["messages_dropped"] or prompt_stats["memory_context_stripped"]:
-        logger.info("agy_prompt_trimmed", extra={
-            "provider": provider_name,
-            "prompt_bytes": prompt_stats["prompt_bytes"],
-            "messages_total": prompt_stats["messages_total"],
-            "messages_dropped": prompt_stats["messages_dropped"],
-            "memory_context_stripped": prompt_stats["memory_context_stripped"],
-        })
+        _log_prompt_trim(provider_name, prompt_stats)
 
     wire_model = body.get("model") or provider_cfg.get("model") or ""
     if provider_identity and provider_cfg.get("identity_scoped", True):
@@ -1109,9 +1127,8 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
                 # response then records honestly that the requested model was
                 # not sent.
                 model_param_accepted = False
-                logger.warning("agy_session_new_model_rejected", extra={
-                    "provider": provider_name, "model": wire_model,
-                })
+                logger.warning("agy_session_new_model_rejected",
+                               provider=provider_name, model=wire_model)
                 session_id = client.new_session()
             turn = client.prompt(session_id, full_prompt, timeout=read_timeout)
     except NotInteractiveError:
@@ -1235,11 +1252,10 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
         # recorded, because a silently dropped request is why the turn looks
         # empty when it was really "I need a tool you do not have".
         detail["tool_calls_unmatched"] = [c.get("name") for c in unmatched]
-        logger.info("agy_tool_calls_unmatched", extra={
-            "provider": provider_name,
-            "requested": [c.get("name") for c in turn.requested_tool_calls or []],
-            "offered": tool_names,
-        })
+        logger.info("agy_tool_calls_unmatched",
+                    provider=provider_name,
+                    requested=[c.get("name") for c in turn.requested_tool_calls or []],
+                    offered=tool_names)
 
     if relayed:
         # A tool-call turn legitimately carries no prose: the caller executes
@@ -1485,8 +1501,8 @@ def forward_agy_acp(provider_cfg: dict, body: dict, headers: dict | None = None,
             elif ev[0] == "error":
                 exc = ev[1]
                 logger.warning("agy_stream_post_content_error",
-                               extra={"provider": provider_cfg.get("provider"),
-                                      "error": f"{type(exc).__name__}: {exc}"})
+                               provider=provider_cfg.get("provider"),
+                               error=f"{type(exc).__name__}: {exc}")
                 err = {"error": {"message": str(exc),
                                  "type": type(exc).__name__,
                                  "code": getattr(exc, "status", None)}}
