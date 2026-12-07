@@ -308,3 +308,71 @@ class TestHandlerAtCapacityContract:
         assert ("Retry-After", "5") in header_pairs, (
             f"Retry-After must reach the client; headers were {header_pairs}"
         )
+
+
+# ── admission waits on the provider's own estimate (CUR-392 step 4) ──────────
+
+class TestCapacityWait:
+    """Being at the ceiling is not the same fact as "cannot serve this soon".
+
+    The provider in front of the box measures its own queue; when that
+    measurement says a slot frees in a moment, waiting beats failing over —
+    failing over pays a cold prefill somewhere else. When the measurement says
+    otherwise (a free lane, memory pressure, no measurement at all) the old
+    skip stands, because a wait that cannot help is 30 s stolen from a caller.
+    """
+
+    def test_a_freed_slot_is_taken_instead_of_failing_over(self, cfg):
+        from src.api import capacity
+        import threading
+
+        holder = in_flight.begin("other", "m", "sparks", stream=True)
+        threading.Timer(0.3, lambda: in_flight.end(holder)).start()
+        doc = {"ok": True, "estimated_wait_seconds": 5, "memory_pressure_observed": 0,
+               "engine": {"avg_request_seconds": 5}}
+        fwd = MagicMock(return_value=({"ok": True}, 200))
+        with patch("src.api.capacity.read", return_value=doc), \
+             patch("src.api.request_pipeline.forward_request", fwd):
+            body, status, provider, _ = try_chain("l2", cfg.profiles["l2"], _body(), cfg)
+        assert status == 200
+        assert provider == "sparks", "the wait must land on the step it waited for"
+        assert fwd.call_args[0][0]["provider"] == "sparks"
+
+    def test_memory_pressure_never_waits(self, cfg):
+        """A queue adds memory pressure; it cannot relieve it. Fail over at once."""
+        doc = {"ok": True, "estimated_wait_seconds": 60, "memory_pressure_observed": 4,
+               "engine": {"avg_request_seconds": 30}}
+        in_flight.begin("other", "m", "sparks", stream=True)
+        fwd = MagicMock(return_value=({"ok": True}, 200))
+        import time as _t
+        t0 = _t.time()
+        with patch("src.api.capacity.read", return_value=doc), \
+             patch("src.api.request_pipeline.forward_request", fwd):
+            body, status, provider, _ = try_chain("l2", cfg.profiles["l2"], _body(), cfg)
+        assert _t.time() - t0 < 1.0, "no wait is permitted under measured pressure"
+        assert provider == "cloud"
+
+    def test_an_expired_wait_fails_over(self, cfg):
+        doc = {"ok": True, "estimated_wait_seconds": 0.5, "memory_pressure_observed": 0,
+               "engine": {"avg_request_seconds": 0.5}}
+        in_flight.begin("other", "m", "sparks", stream=True)   # never released
+        fwd = MagicMock(return_value=({"ok": True}, 200))
+        with patch("src.api.capacity.read", return_value=doc), \
+             patch("src.api.request_pipeline.forward_request", fwd):
+            body, status, provider, _ = try_chain("l2", cfg.profiles["l2"], _body(), cfg)
+        assert provider == "cloud"
+
+    def test_waiting_is_counted_by_outcome(self, cfg):
+        from src.api import capacity
+        capacity._COUNTS.clear()
+        capacity._ADMITTED.clear()
+        doc = {"ok": True, "estimated_wait_seconds": 0.3, "memory_pressure_observed": 0,
+               "engine": {"avg_request_seconds": 0.3}}
+        in_flight.begin("other", "m", "sparks", stream=True)
+        fwd = MagicMock(return_value=({"ok": True}, 200))
+        with patch("src.api.capacity.read", return_value=doc), \
+             patch("src.api.request_pipeline.forward_request", fwd):
+            try_chain("l2", cfg.profiles["l2"], _body(), cfg)
+        out = "\n".join(capacity.metric_lines())
+        assert 'provider="sparks",outcome="exhausted"' in out
+        assert 'lcp_capacity_waited_seconds_total{provider="sparks"}' not in out

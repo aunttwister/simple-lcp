@@ -28,6 +28,7 @@ from .cost_plugins.base import (
 from .runtime import resolve_service
 from . import inflight as in_flight
 from . import refusal as relay_refusal
+from . import capacity as provider_capacity
 from .exceptions import (
     AllProvidersFailedError,
     ConfigError,
@@ -83,6 +84,11 @@ _UPSTREAM_READ_TIMEOUT_ENV = "LCP_UPSTREAM_READ_TIMEOUT"
 # the fix: client killed at +5 s at a 60 s timeout, slot held 54.5 s after it left.
 _CLIENT_WATCH_ENV = "LCP_CLIENT_DISCONNECT_WATCH"
 _CLIENT_WATCH_TICK_S = 0.1
+
+#: How often the admission gate re-checks for a freed provider slot while it
+#: waits on a measured budget. Short enough that a caller starts as soon as a
+#: slot frees, long enough that 30 s of waiting is 120 registry reads, not 3000.
+_POOL_TICK_S = 0.25
 
 
 class ClientDisconnectedError(Exception):
@@ -2001,16 +2007,56 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                 _on_wire = in_flight.streams_active_for_provider(provider_name,
                                                                  exclude=self_token)
                 if _on_wire >= _cap:
-                    capacity_skipped += 1
-                    logger.warning(
-                        "provider_skipped_at_capacity",
-                        provider=provider_name,
-                        profile=profile_name,
-                        on_wire=_on_wire,
-                        cap=_cap,
-                    )
-                    errors.append(f"{provider_name}: at capacity ({_on_wire}/{_cap})")
-                    continue
+                    # CUR-392 step 4. Being at this gateway's own ceiling is not
+                    # the same fact as "the provider cannot serve this soon": a
+                    # slot usually frees in about one service time, and failing
+                    # over instead pays a cold prefill somewhere else. Ask the
+                    # relay in front of the provider how long its queue says the
+                    # wait is, and wait at most that long.
+                    #
+                    # The budget comes only from measurements (`capacity.py`),
+                    # never from a constant: 0 means "do not wait", which is the
+                    # answer when the endpoint is absent (every cloud provider),
+                    # when no service time has been measured, and when the engine
+                    # reports memory pressure — queueing makes pressure worse.
+                    _budget, _why = provider_capacity.budget_and_reason(base_url)
+                    _waited = 0.0
+                    if _budget <= 0:
+                        provider_capacity.note(provider_name, "skipped:" + _why)
+                    while _budget > 0 and _waited < _budget:
+                        _tick = min(_POOL_TICK_S, _budget - _waited)
+                        time.sleep(_tick)
+                        _waited += _tick
+                        _on_wire = in_flight.streams_active_for_provider(
+                            provider_name, exclude=self_token)
+                        if _on_wire < _cap:
+                            break
+                    if _on_wire < _cap:
+                        provider_capacity.note(provider_name, "admitted", _waited)
+                        logger.info(
+                            "provider_capacity_waited",
+                            provider=provider_name,
+                            profile=profile_name,
+                            waited_s=round(_waited, 3),
+                            on_wire=_on_wire,
+                            cap=_cap,
+                        )
+                    else:
+                        provider_capacity.note(provider_name, "exhausted", _waited)
+                        capacity_skipped += 1
+                        logger.warning(
+                            "provider_skipped_at_capacity",
+                            provider=provider_name,
+                            profile=profile_name,
+                            on_wire=_on_wire,
+                            cap=_cap,
+                            waited_s=round(_waited, 3),
+                        )
+                        errors.append(
+                            f"{provider_name}: at capacity ({_on_wire}/{_cap})"
+                            + (f" after {_waited:.1f}s" if _waited else "")
+                        )
+                        continue
 
         # NOTE (2026-10-27): a "degraded gating" block used to sit here and skip a
         # degraded step whenever any later step was healthy. It defeated the

@@ -949,6 +949,16 @@ class HealthEndpoints:
         except Exception:  # noqa: BLE001 — metrics must never break the endpoint
             pass
 
+        # Admission at a provider's declared ceiling, split by outcome: waited
+        # and got in, waited and gave up, and (recorded by the gate) would not
+        # wait because the engine measured memory pressure. Without this, the
+        # only trace of a queue is a log line.
+        try:
+            from ...api import capacity as _capacity
+            lines.extend(_capacity.metric_lines())
+        except Exception:  # noqa: BLE001
+            pass
+
 
         body = "\n".join(lines) + "\n"
         self.send_response(200)
