@@ -86,3 +86,27 @@ def test_small_prompt_emits_no_trim_event(capsys):
         stats["messages_dropped"] or stats["memory_context_stripped"]
     ) else None
     assert "agy_prompt_trimmed" not in capsys.readouterr().out
+
+
+def test_chain_context_window_is_the_floor_not_the_ceiling():
+    """A fallback chain must advertise what its weakest step can hold.
+
+    ``l2`` advertises 1,048,576 today because its largest step is 1M, while
+    ``gemini-4-neon`` — a real step in that chain — serves ~48k. That gap is
+    what let a 1.8M-token conversation be trimmed to ~48k every turn.
+    """
+    from src.api.config import Config
+
+    window = Config().chain_context_window([
+        {"provider": "local-sparks", "model": "GLM-5.3-Flash-EXL3"},
+        {"provider": "gemini-sub", "model": "gemini-4-neon"},
+    ])
+    assert window["ceiling"] == 1048576
+    assert window["floor"] == 48000
+
+
+def test_chain_context_window_defaults_for_unknown_model():
+    from src.api.config import Config
+
+    window = Config().chain_context_window([{"provider": "x", "model": "no-such-model"}])
+    assert window == {"floor": 128000, "ceiling": 128000}

@@ -736,14 +736,23 @@ class HealthEndpoints:
                 if not profile_description and limits.get("description"):
                     profile_description = limits["description"]
 
+            # CUR-407: advertise the FLOOR of the chain, not its ceiling. Any
+            # step may serve a request, so a client that sizes to the largest
+            # will one day fall through to a step that cannot hold it — which is
+            # precisely how a 1.8M-token conversation got trimmed to ~48k on
+            # every turn. Both numbers are returned so the ceiling stays visible.
+            window = self.config.chain_context_window(chain)
+            advertised = window["floor"] or max_context
+
             models.append({
                 "id": prof_name,
                 "object": "model",
                 "owned_by": "lcp",
                 "kind": "profile",
-                "context_window": max_context,
-                "max_model_len": max_context,
-                "context_length": max_context,
+                "context_window": advertised,
+                "max_model_len": advertised,
+                "context_length": advertised,
+                "chain_max_context": max_context,
                 "supports_vision": profile_supports_vision,
                 "description": profile_description or f"Profile with {len(chain)} provider(s) in chain",
                 "providers": profile_providers,

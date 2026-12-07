@@ -1035,6 +1035,35 @@ class Config:
                 return entry
         return None
 
+    def chain_context_window(self, chain: list[dict], default: int = 128_000) -> dict:
+        """Advertised context for a failover chain: its FLOOR and its ceiling.
+
+        A profile's chain is a fallback chain — ``try_chain`` walks it and any
+        step may end up serving the request. So the honest number to advertise
+        to a client is the SMALLEST context in the chain: size the conversation
+        to the largest and the day the primary dies the request lands on a step
+        that cannot hold it, where the wire either trims it silently or refuses.
+
+        That is exactly what happened on 2026-12-07: ``l2`` advertised 1,048,576
+        (its largest step) while ``gemini-4-neon`` — a real step in that chain —
+        serves ~48k, and a 1.8M-token conversation was truncated to ~48k on
+        every turn without a single log line.
+
+        ``ceiling`` is returned alongside the floor so the operator can see both
+        numbers instead of having to recompute the chain by hand.
+        """
+        floor = None
+        ceiling = 0
+        for step in chain or []:
+            entry = self.get_model_limits((step or {}).get("model") or "") or {}
+            try:
+                ctx = int(entry.get("context_window") or default)
+            except (TypeError, ValueError):
+                ctx = default
+            ceiling = max(ceiling, ctx)
+            floor = ctx if floor is None else min(floor, ctx)
+        return {"floor": floor or 0, "ceiling": ceiling}
+
     def get_profile(self, name: str) -> dict | None:
         return self.profiles.get(name)
 
