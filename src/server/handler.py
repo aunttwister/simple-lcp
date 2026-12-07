@@ -1212,7 +1212,7 @@ class LCPHandler(
             logger.error("provider_bad_request", profile=profile, error=str(e))
             cost_info = {"prompt_tokens": 0, "completion_tokens": 0, "cache_hit_tokens": 0,
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
-            record_cost(self.engine, profile, _attributed_provider(e), "unknown", cost_info, False,
+            record_cost(self.engine, profile, "unknown", _attributed_provider(e), cost_info, False,
                        "provider_bad_request", [], error_detail=str(e),
                        agent_generated=agent_generated, agent_identity=agent_identity,
  api_key_id=getattr(self, '_current_key_id', None))
@@ -1221,7 +1221,7 @@ class LCPHandler(
             logger.error("all_providers_failed", profile=profile, error=str(e))
             cost_info = {"prompt_tokens": 0, "completion_tokens": 0, "cache_hit_tokens": 0,
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
-            record_cost(self.engine, profile, _attributed_provider(e), "unknown", cost_info, False,
+            record_cost(self.engine, profile, "unknown", _attributed_provider(e), cost_info, False,
                        "all_providers_failed", [], error_detail=str(e),
                        agent_generated=agent_generated, agent_identity=agent_identity,
  api_key_id=getattr(self, '_current_key_id', None))
@@ -1234,7 +1234,7 @@ class LCPHandler(
             logger.warning("provider_over_budget", profile=profile, error=str(e))
             cost_info = {"prompt_tokens": 0, "completion_tokens": 0, "cache_hit_tokens": 0,
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
-            record_cost(self.engine, profile, _attributed_provider(e), "unknown", cost_info, False,
+            record_cost(self.engine, profile, "unknown", _attributed_provider(e), cost_info, False,
                        e.code, [], error_detail=str(e),
                        agent_generated=agent_generated, agent_identity=agent_identity,
  api_key_id=getattr(self, '_current_key_id', None))
@@ -1251,7 +1251,7 @@ class LCPHandler(
             logger.error("provider_error", profile=profile, error=str(e))
             cost_info = {"prompt_tokens": 0, "completion_tokens": 0, "cache_hit_tokens": 0,
                          "cache_miss_tokens": 0, "cost": 0, "latency_ms": 0}
-            record_cost(self.engine, profile, _attributed_provider(e), "unknown", cost_info, False,
+            record_cost(self.engine, profile, "unknown", _attributed_provider(e), cost_info, False,
                        e.code, [], error_detail=str(e),
                        agent_generated=agent_generated, agent_identity=agent_identity,
  api_key_id=getattr(self, '_current_key_id', None))
