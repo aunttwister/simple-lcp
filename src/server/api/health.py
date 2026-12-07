@@ -959,6 +959,18 @@ class HealthEndpoints:
         except Exception:  # noqa: BLE001
             pass
 
+        # Empty turns (CUR-397). A provider that answers 2xx with nothing now
+        # fails over, and a failover is visible only as a CONSEQUENCE — the
+        # ledger records whoever served the retry, not who returned nothing. So
+        # without this counter the defect leaves no trace a rule can read, and
+        # "the model said nothing" stays invisible until an operator notices a
+        # silent turn by hand.
+        try:
+            from ...api import empty_output as _empty_output
+            lines.extend(_empty_output.metric_lines())
+        except Exception:  # noqa: BLE001
+            pass
+
 
         body = "\n".join(lines) + "\n"
         self.send_response(200)

@@ -29,6 +29,7 @@ from .runtime import resolve_service
 from . import inflight as in_flight
 from . import refusal as relay_refusal
 from . import capacity as provider_capacity
+from . import empty_output
 from .exceptions import (
     AllProvidersFailedError,
     ConfigError,
@@ -687,7 +688,27 @@ def peek_stream_output(reader) -> tuple[list[bytes], str]:
       a role delta, ``finish_reason: stop``, nothing else. Hermes cannot use it
       and retries the same body, so it must fail over BEFORE the first byte
       reaches the client.
+    * ``"empty_exhausted"`` — the same empty turn, detected a different way: the
+      reader ENDED (EOF) without ever producing content or a tool call. CUR-397.
+      Callers treat it exactly like ``"empty"``; it is a separate verdict only
+      so the counter can report the cause, not just the fact.
     * ``"unknown"`` — nothing conclusive inside the peek budget; hand over.
+
+    Two ways a stream can end with nothing, and they must be distinguished from
+    the budget case (CUR-397):
+
+    * a terminal frame arrived (``finish_reason``) with no content — ``"empty"``;
+    * the reader was EXHAUSTED with no content — also ``"empty"``. This was the
+      hole: ``StopIteration`` set neither flag, fell through to ``"unknown"``,
+      and the caller only raises on ``"empty"``, so a zero-frame response became
+      a 200 recorded as ``success=1, completion_tokens=0`` and the turn died at
+      the client with no output and no message.
+
+    The peek BUDGET running out is the only remaining ``"unknown"``: a wire may
+    legitimately emit keepalives through a long prefill, and treating that as
+    empty is the 240 s stall this code exists to avoid. Exhaustion is different
+    in kind — the reader has ended, so no more frames are coming, and the peek
+    has proven exactly as much as one that saw ``finish_reason``.
 
     Never raises: a peek must not be able to kill a stream.
     """
@@ -695,13 +716,20 @@ def peek_stream_output(reader) -> tuple[list[bytes], str]:
     total = 0
     has_output = False
     has_terminal = False
+    exhausted = False
     for _ in range(_EMPTY_STREAM_PEEK_CHUNKS):
         try:
             chunk = next(reader)
         except StopIteration:
+            exhausted = True
             break
         except Exception:  # noqa: BLE001 — the relay reports real read errors
-            break
+            # A read FAILURE is not proof of an empty turn: a broken socket, a
+            # reset upstream or a decoding error must not be laundered into an
+            # empty-response verdict, which would blame the provider's content
+            # for a transport fault. Leave ``exhausted`` False so this falls
+            # through to "unknown" and is handed over unjudged.
+            return buf, "unknown"
         raw = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace")
         buf.append(raw)
         total += len(raw)
@@ -718,6 +746,14 @@ def peek_stream_output(reader) -> tuple[list[bytes], str]:
         return buf, "output"
     if has_terminal:
         return buf, "empty"
+    if exhausted:
+        # The stream ENDED without ever producing content or a tool call. Same
+        # FACT as a bare finish_reason — an empty turn — but a different CAUSE,
+        # and the cause is what an operator needs: "the provider answered and
+        # stopped" is a content problem, "the provider answered nothing at all"
+        # is a wire or session problem. Kept as its own verdict so the caller
+        # can label the counter without guessing from buffered bytes.
+        return buf, "empty_exhausted"
     return buf, "unknown"
 
 
@@ -2193,6 +2229,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                 # retries the same body; the ledger used to call it a success with
                 # completion_tokens=0 (CUR-390). Fail over now, while failover is
                 # still possible — before the body reaches the caller.
+                empty_output.note(provider_name, "nonstream")
                 raise ProviderEmptyResponseError(
                     f"{provider_name}/{model} returned a 200 with no assistant "
                     f"content and no tool calls"
@@ -2206,12 +2243,23 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                 # the head of the stream.
                 if not isinstance(resp, dict):  # an actual iterable reader
                     buffered, verdict = peek_stream_output(resp)
-                    if verdict == "empty":
-                        # HTTP 200, then role delta + finish_reason with no
-                        # content and no tool call. Hermes cannot use it, logs
-                        # "[interrupt: no assistant output]" and retries the
-                        # same body; the ledger used to record success=1 /
-                        # completion_tokens=0 (CUR-390).
+                    if verdict in ("empty", "empty_exhausted"):
+                        # HTTP 200 that terminated without content or a tool
+                        # call. Two shapes, one verdict: a bare finish_reason
+                        # (CUR-390), or a stream that simply ENDED with no
+                        # frames at all (CUR-397). Hermes cannot use either,
+                        # logs "[interrupt: no assistant output]" and retries
+                        # the same body; the ledger used to record success=1 /
+                        # completion_tokens=0.
+                        #
+                        # ``kind`` separates them because they have different
+                        # causes: a provider that answers and stops is a content
+                        # problem, a provider that answers nothing may be a wire
+                        # or a session problem. Alerting should be able to tell.
+                        empty_output.note(
+                            provider_name,
+                            "stream_terminal" if verdict == "empty" else "stream_exhausted",
+                        )
                         close_upstream_stream(resp)
                         raise ProviderEmptyResponseError(
                             f"{provider_name}/{model} ended the stream with no "

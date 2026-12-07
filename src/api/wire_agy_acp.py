@@ -212,6 +212,27 @@ def assert_interactive(headers: dict, *, enabled: bool = True) -> None:
     )
 
 
+def output_token_estimate(text: str, tool_calls: list | None = None) -> int:
+    """Approximate the tokens a turn GENERATED, prose and tool calls together.
+
+    ``estimate_tokens(text)`` alone reported 0 for every tool-call turn — the
+    model emitted a full JSON tool call and the ledger said it produced nothing.
+    That is not a rounding error: ``is_empty_completion`` treats "tokens were
+    billed" as proof an answer exists, so with completion_tokens pinned to 0 the
+    escape hatch could never fire for this wire and a legitimate tool turn became
+    indistinguishable from a lost one (CUR-397).
+
+    Still an estimate, and labelled as one — Google exposes no subscription
+    counters. The point is only that it must not be wrong in the direction that
+    reads as "the model produced no output".
+    """
+    total = estimate_tokens(text)
+    if tool_calls:
+        payload = json.dumps(tool_calls, separators=(",", ":"), sort_keys=True)
+        total += estimate_tokens(payload)
+    return total
+
+
 def estimate_tokens(text: str) -> int:
     """Rough token count for reporting. Never presented as a billed figure."""
     if not text:
@@ -522,6 +543,14 @@ class AgyAcpClient:
 
         body = "".join(chunks)
         elapsed = time.monotonic() - started
+        # A tool-call turn generates REAL output that happens to be JSON rather
+        # than prose. Counting only ``text`` reported ``completion_tokens: 0``
+        # for every one of them, which destroyed the one signal that can tell a
+        # legitimate tool turn from a lost one (CUR-397): `is_empty_completion`
+        # treats billed tokens as proof the answer exists, and that escape hatch
+        # could never fire on this wire. The estimate stays an estimate — Google
+        # exposes no subscription counters — but it must not be wrong in a way
+        # that reads as "the model produced nothing".
         return TurnResult(
             text=body,
             stop_reason=result.get("stopReason") or result.get("stop_reason") or "end_turn",
@@ -532,7 +561,8 @@ class AgyAcpClient:
             input_chars=len(text),
             output_chars=len(body),
             input_tokens_est=estimate_tokens(text),
-            output_tokens_est=estimate_tokens(body),
+            # Text plus tool-call payload: the bytes the model actually emitted.
+            output_tokens_est=output_token_estimate(body, self.requested_tool_calls()),
             session_id=session_id,
         )
 

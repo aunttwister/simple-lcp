@@ -32,9 +32,17 @@ def test_empty_then_done_is_empty():
     assert peek_stream_output(reader)[1] == "empty"
 
 
-def test_eof_without_any_frame_is_unknown():
-    """A silent EOF is the relay's business, not the empty-turn classifier's."""
-    assert peek_stream_output(iter([]))[1] == "unknown"
+def test_eof_without_any_frame_is_empty_exhausted():
+    """A silent EOF IS an empty turn (CUR-397 — this assertion used to say
+
+    "unknown", and that was the defect: nothing set `has_output` or
+    `has_terminal`, so a zero-frame response was delivered as a 200 and recorded
+    `success=1, completion_tokens=0` while the turn died at the client. The
+    reader has ENDED, so no more frames are coming — the peek has proven as much
+    as one that saw `finish_reason`. `"unknown"` is now reserved for the peek
+    budget running out, which is a legitimate long prefill.
+    """
+    assert peek_stream_output(iter([]))[1] == "empty_exhausted"
 
 
 def test_content_delta_is_output():
