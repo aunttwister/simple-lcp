@@ -2001,6 +2001,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                 chain_len=chain_len,
             )
             errors.append(f"{provider_name}/{model}: skipped (rejected this body as invalid)")
+            failed_providers.append(provider_name)
             continue
 
         # Check vision support — fail gracefully so user knows why
@@ -2014,6 +2015,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                     model=model,
                 )
                 errors.append(f"{provider_name}/{model}: model does not support vision/image input")
+                failed_providers.append(provider_name)
                 continue
 
         # Check circuit breaker
@@ -2024,6 +2026,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                 profile=profile_name,
             )
             errors.append(f"{provider_name}: circuit breaker open")
+            failed_providers.append(provider_name)
             continue
 
         # Provider budget gate (alembic 044, 2026-12-05). A provider-scoped budget bounds
@@ -2053,6 +2056,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                     budget=_blocking,
                 )
                 errors.append(f"{provider_name}: budget '{_blocking}' exhausted")
+                failed_providers.append(provider_name)
                 continue
 
         # Provider capacity gate (2026-11-26). The provider is the resource, so its
@@ -2119,6 +2123,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                             f"{provider_name}: at capacity ({_on_wire}/{_cap})"
                             + (f" after {_waited:.1f}s" if _waited else "")
                         )
+                        failed_providers.append(provider_name)
                         continue
 
         # NOTE (2026-10-27): a "degraded gating" block used to sit here and skip a
@@ -2381,6 +2386,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
             # retry is refused again for the same reason.
             over_capacity += 1
             errors.append(f"{provider_name}: at capacity: {e}")
+            failed_providers.append(provider_name)
             if i + 1 < chain_len:
                 cb.record_failover(
                     profile_name, provider_name, chain[i + 1]["provider"],
@@ -2403,6 +2409,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
             # protecting itself), and let lcp_refusals_total{class="memory_pressure"}
             # carry the signal to the alert instead of a false "provider dead".
             errors.append(f"{provider_name}: memory pressure: {e}")
+            failed_providers.append(provider_name)
             if i + 1 < chain_len:
                 cb.record_failover(
                     profile_name, provider_name, chain[i + 1]["provider"],
@@ -2424,6 +2431,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
             # a provider whose refusal never clears. Fail over loudly and let
             # the alert fire on lcp_refusals_total{class="__unknown_refusal_class__"}.
             errors.append(f"{provider_name}: unknown refusal class: {e}")
+            failed_providers.append(provider_name)
             if i + 1 < chain_len:
                 cb.record_failover(
                     profile_name, provider_name, chain[i + 1]["provider"],
@@ -2446,6 +2454,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                               error_type=type(e).__name__,
                               error_reason=str(e))
             errors.append(f"{provider_name}: {e}")
+            failed_providers.append(provider_name)
             # Log a failover event when a next provider exists in the chain
             if i + 1 < chain_len:
                 next_provider = chain[i + 1]["provider"]
@@ -2471,6 +2480,7 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
             # otherwise be marked degraded/dead for a config issue. Log the
             # failover (observability) and fall through to the next provider.
             errors.append(f"{provider_name}: {e}")
+            failed_providers.append(provider_name)
             if i + 1 < chain_len:
                 next_provider = chain[i + 1]["provider"]
                 cb.record_failover(
