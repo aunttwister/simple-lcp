@@ -193,9 +193,16 @@ def _attributed_provider(exc) -> str:
     that never reached the wire).
     """
     name = getattr(exc, "provider", None)
-    if isinstance(name, str) and name.strip():
-        return name.strip()
-    return "unknown"
+    resolved = name.strip() if isinstance(name, str) and name.strip() else "unknown"
+    # Counted at the point of attribution, so a NEW failure path that forgets to
+    # name its provider shows up as a rising `provider="unknown"` rate instead of
+    # silently degrading the ledger the way the original defect did.
+    try:
+        from ..api import failure_stats
+        failure_stats.note(resolved)
+    except Exception:  # noqa: BLE001 — metrics must never break a failure path
+        pass
+    return resolved
 
 
 class LCPHandler(

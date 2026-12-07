@@ -971,6 +971,16 @@ class HealthEndpoints:
         except Exception:  # noqa: BLE001
             pass
 
+        # Terminal failures by attributed provider (CUR-397). The ledger names the
+        # provider; this makes that name alertable, so a new failure path that
+        # forgets to attribute shows up as a rising provider="unknown" rate rather
+        # than quietly degrading the data again.
+        try:
+            from ...api import failure_stats as _failure_stats
+            lines.extend(_failure_stats.metric_lines())
+        except Exception:  # noqa: BLE001
+            pass
+
 
         body = "\n".join(lines) + "\n"
         self.send_response(200)
