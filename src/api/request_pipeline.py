@@ -2540,11 +2540,12 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
     # raises a 400 for the same `rejected` hops and would otherwise swallow it.
     #
     # Keyed on ``rejected``, not ``attempted`` or ``chain_len``. Measured on the
-    # incident chain (8 MB body to l2): 6 steps went over the wire and 4 were
-    # body-rejections, all four of them size refusals — the other two were a drained
-    # funding lane and an auth rejection, which say nothing about the body. Requiring
-    # ``size_refusals == attempted`` left it a 502; requiring == chain_len could never
-    # fire, because breaker-open steps are skipped without a verdict.
+    # incident chain (8 MB body to l2) across two runs: attempted 6 then 7 (breaker
+    # state moves), rejected 4 both times, and all 4 of those size refusals — the
+    # other hops were a drained funding lane and an auth rejection, which say
+    # nothing about the body. Requiring ``size_refusals == attempted`` left it a 502;
+    # requiring == chain_len could never fire, because breaker-open steps are skipped
+    # without a verdict.
     #
     # ``rejected`` must be non-zero: with attempted == 0 (every provider skipped for a
     # capability gap) the sum is vacuously 0 == 0 and an unsupported ``response_format``
