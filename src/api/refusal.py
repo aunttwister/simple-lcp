@@ -190,6 +190,42 @@ def is_funding_banner(text: str, markers=CREDITS_MARKERS) -> bool:
     return _looks_like_quota_banner(text, markers)
 
 
+#: The request ITSELF is too big — not congestion, not a bad parameter. Every
+#: vendor words this differently and none of it is standardised, so this is a
+#: marker list and not a status-code check: the same rejection arrives as 400
+#: (deepseek/commandcode/local engines), 413 (commandcode's byte ceiling) and
+#: bare prose (local engines explaining the rendered prompt size).
+SIZE_MARKERS = (
+    "maximum context length",
+    "context length exceeded",
+    "context_length_exceeded",
+    "exceeds the context window",
+    "leaves no room for a reply",
+    "request body of", "byte limit",
+    "reduce the length of the messages",
+    "prompt_too_large", "prompt too large",
+    "too large for any model",
+)
+
+
+def is_size_prose(text: str, status: int = 0) -> bool:
+    """True when the provider refused because the BODY is too big.
+
+    Deliberately checked BEFORE :func:`is_over_capacity_prose`: a genuine 413 is
+    about the request, not the engine's concurrency, and classifying it as
+    congestion sends the caller a 503 "come back shortly" for a body that will
+    never fit. Observed live on this estate in one chain: commandcode 400
+    ``maximum context length is 1048511 tokens … your messages resulted in
+    1144124``, deepseek 400 ``context_length_exceeded``, commandcode2 413
+    ``Request body of 8009379 bytes exceeds the 6100000 byte limit``,
+    local-sparks ``the rendered prompt has 1144149 tokens and leaves no room for
+    a reply``.
+    """
+    body = (text or "").lower()
+    return any(marker in body for marker in SIZE_MARKERS)
+
+
+
 def _get(headers, name: str) -> str:
     """Case-insensitive header read that tolerates ``None`` and non-dicts.
 

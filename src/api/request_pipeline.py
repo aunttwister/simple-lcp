@@ -2539,6 +2539,31 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
         # Every step either answered "this body is invalid" or was skipped because the provider
         # cannot serve this request shape at all. That is a client error, not an outage: 502
         # tells the caller to retry a request that will fail again.
+        #
+        # CUR-414, part two: distinguish "too big" from "unsupported shape". The
+        # pre-flight now fails fast when NO lane can trim, but a chain that DOES
+        # hold a trim lane can still end here — the lane may itself be drained
+        # (measured: gemini-sub answered "Individual quota reached") while every
+        # HTTP hop refused on context length. A 502 sends the caller to retry a
+        # body that cannot fit, and hides the one actionable fact.
+        # `attempted` must be non-zero: when every provider was SKIPPED for a
+        # capability gap (attempted == 0) the sum is vacuously 0 == 0 and an
+        # unsupported response_format would be reported as "too large". Caught by
+        # test_provider_capabilities::test_every_provider_unable_is_a_400_not_a_502.
+        size_refusals = sum(1 for e in errors if relay_refusal.is_size_prose(e))
+        if attempted and size_refusals == attempted:
+            logger.error(
+                "all_providers_request_too_large",
+                profile=profile_name,
+                attempts=attempted,
+                size_refusals=size_refusals,
+            )
+            raise RequestTooLargeError(
+                f"Request is too large for every provider in profile "
+                f"{profile_name}; all {attempted} refused it on size: "
+                f"{'; '.join(errors)}",
+                provider=_attribute(failed_providers),
+            )
         logger.error(
             "all_providers_rejected_request",
             profile=profile_name,
