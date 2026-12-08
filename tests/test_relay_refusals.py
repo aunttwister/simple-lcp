@@ -81,6 +81,35 @@ def test_capacity_is_queueable_and_memory_pressure_is_not():
     assert refusal.is_queueable("prompt_too_large") is False
 
 
+def test_every_dynamic_class_but_memory_pressure_is_queueable():
+    """Both directions, derived from the sets rather than restated by hand.
+
+    A future dynamic class is queueable by default (that is the intent of the
+    set); the ONLY exclusion is memory pressure.
+    """
+    for cls in refusal.DYNAMIC_CLASSES:
+        assert refusal.is_queueable(cls) is True, (
+            f"{cls} is dynamic and not memory pressure, so it must be queueable")
+    assert refusal.is_queueable(refusal.MEMORY_CLASS) is False
+
+
+def test_memory_carveout_survives_memory_pressure_becoming_dynamic(monkeypatch):
+    """The carve-out must be a RULE, not an accident of set membership (CUR-411).
+
+    `memory_pressure` is genuinely dynamic — the pressure clears on its own — so
+    a maintainer may reasonably add it to DYNAMIC_CLASSES. If `is_queueable` were
+    `return cls in DYNAMIC_CLASSES`, that one edit would silently make CUR-392's
+    queue start accepting memory pressure, which the design forbids.
+    """
+    widened = refusal.DYNAMIC_CLASSES | {refusal.MEMORY_CLASS}
+    monkeypatch.setattr(refusal, "DYNAMIC_CLASSES", widened)
+
+    assert refusal.is_dynamic(refusal.MEMORY_CLASS) is True
+    assert refusal.is_queueable(refusal.MEMORY_CLASS) is False
+    # and the other dynamic classes are unaffected by the widened set
+    assert refusal.is_queueable("max_inflight") is True
+
+
 # ── Retry-After: the relay measured it; the gateway must not discard it ─────
 def test_retry_after_is_taken_from_the_header():
     assert refusal.retry_after_of({"retry-after": "47"}) == 47

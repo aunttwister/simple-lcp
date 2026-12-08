@@ -131,8 +131,15 @@ def is_queueable(cls: str) -> bool:
 
     Capacity can be waited out. Memory pressure cannot: the queue is the
     pressure. ``False`` here is the rule CUR-392 must honour.
+
+    The carve-out is spelled out in the body on purpose (CUR-411). It used to be
+    implied by ``MEMORY_CLASS`` simply not being a member of ``DYNAMIC_CLASSES``
+    — which made the rule invisible and one edit away from breaking: the moment
+    anyone adds ``memory_pressure`` to ``DYNAMIC_CLASSES`` (it *is* dynamic: the
+    pressure clears on its own) every caller of ``is_queueable`` starts queueing
+    on it, which is exactly what the design forbids.
     """
-    return cls in DYNAMIC_CLASSES
+    return cls in DYNAMIC_CLASSES and cls != MEMORY_CLASS
 
 
 def declared_dynamic(headers) -> bool | None:
