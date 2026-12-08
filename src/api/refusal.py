@@ -83,6 +83,113 @@ KNOWN_CLASSES = DYNAMIC_CLASSES | STATIC_CLASSES | {MEMORY_CLASS}
 UNKNOWN = "__unknown_refusal_class__"
 
 
+# ── Prose vocabulary: the FALLBACK, never the first resort ───────────────────
+#
+# The published header is the authority (`class_of(headers)`). These tuples exist
+# only for engines that cannot publish one: the agy ACP wire speaks stdio, so an
+# `AcpError` carries no HTTP headers at all, and a non-relay HTTP provider answers
+# in its own prose. Before CUR-410 each call site kept its own hand-rolled copy,
+# so the same refusal could classify one way through the HTTP path and another
+# way through the ACP path — and a fix to one list silently left the other behind
+# (that is how the funding classifier drifted, CUR-374/CUR-390).
+#
+# RULE: `class_of(headers)` first; these are consulted only when it returns None.
+# If a provider CAN publish a header, fix the provider to publish it — do not add
+# a marker here to work around a header-shaped wire (CUR-395).
+
+#: Funding/balance exhaustion: the account cannot pay, so it will not self-heal.
+#: This is the union of what the HTTP and ACP paths each used to carry — the ACP
+#: side had grown the agy-specific wording (individual quota, upgrade your plan)
+#: that the HTTP side never learned. One list means one answer.
+CREDITS_MARKERS = (
+    "creditserror",
+    "insufficient balance", "balance is insufficient", "balance has insufficient",
+    "insufficient funds", "insufficient credits",
+    "out of credits", "no credits", "out of usage",
+    "billing", "billing required", "billing is required",
+    "payment required", "payment is required",
+    "account has been suspended", "upgrade your plan", "upgrade your subscription",
+    "quota exceeded", "quota reached", "individual quota reached",
+    # Documented agy surface (#1684/#2116): a truly exhausted or quota-restricted
+    # account surfaces as RESOURCE_EXHAUSTED (code 429) "Resource has been
+    # exhausted (e.g. check quota)". On a healthy account a forbidden
+    # systemPrompt field can trigger the SAME 429, so this classifies as credits:
+    # the chain falls through to a funded provider rather than retrying a drain.
+    # False-positive risk accepted — over-tripping is cheaper than a silent stuck
+    # account.
+    "resource exhausted", "check quota", "resource_exhausted",
+    "not_enough_quota", "no quota",
+)
+
+#: Credential rejection: retrying cannot fix it and the breaker should count it.
+AUTH_MARKERS = (
+    "authentication required", "not authenticated", "authentication failed",
+    "not signed in", "invalid or revoked", "has been revoked", "is revoked",
+    "revoked api key", "invalid api key", "unauthorized", "permission",
+    "sign in", "re-authenticate", "reauth",
+)
+
+#: Congestion, not a fault: the engine (or the relay's admission gate) is full.
+#: A full box is HEALTHY — it must not trip the breaker and must not be retried
+#: with backoff, because the retry is refused again.
+OVER_CAPACITY_MARKERS = (
+    "max_inflight_exceeded",
+    "too many model requests in progress",
+    "max inflight", "max_inflight",
+)
+
+
+def is_over_capacity_prose(text: str, status: int = 0) -> bool:
+    """True when the words say "the engine is full", not "something is broken".
+
+    Checked BEFORE funding and generic 429 at every call site: "the box is full"
+    and "the account is drained" are both 429/402-shaped, and confusing them
+    either latches a healthy provider as broken or sends the chain to a dead
+    account.
+    """
+    body = (text or "").lower()
+    if any(marker in body for marker in OVER_CAPACITY_MARKERS):
+        return True
+    # Only meaningful on 429/503 — never widen a 400 into congestion.
+    return status in (429, 503) and "too many requests in progress" in body
+
+
+def is_credits_prose(text: str, status: int = 0) -> bool:
+    """True when the words say the account cannot pay.
+
+    ``402 Payment Required`` is the canonical insufficient-balance status and is
+    honoured even when the body carries no wording at all.
+    """
+    if status == 402:
+        return True
+    body = (text or "").lower()
+    return any(marker in body for marker in CREDITS_MARKERS)
+
+
+def is_auth_prose(text: str) -> bool:
+    """True when the words say the credential is wrong (not a transient fault)."""
+    body = (text or "").lower()
+    return any(marker in body for marker in AUTH_MARKERS)
+
+
+def is_funding_banner(text: str, markers=CREDITS_MARKERS) -> bool:
+    """True only when ``text`` IS a funding banner, never when it discusses one.
+
+    A drained account replaces the WHOLE answer with a short banner. A real
+    completion that merely *talks* about quota — "the only API-level signal is
+    after depletion (402 Payment Required)" — is an answer, and classifying it as
+    a funding error deletes it. That is what happened on 2026-12-05: 19 correct
+    answers on a thread about Google's balance were discarded and the retries
+    burned the day's subscription quota with nothing delivered (CUR-390).
+
+    Delegates to ``cost_plugins.base._looks_like_quota_banner`` so the prose path
+    and the content path cannot drift apart: short body AND marker inside the
+    leading ~45 chars after stripping decoration.
+    """
+    from .cost_plugins.base import _looks_like_quota_banner
+    return _looks_like_quota_banner(text, markers)
+
+
 def _get(headers, name: str) -> str:
     """Case-insensitive header read that tolerates ``None`` and non-dicts.
 

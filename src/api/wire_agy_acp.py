@@ -39,6 +39,12 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable, Optional
 
 from .logging_config import get_logger
+from .refusal import (
+    AUTH_MARKERS,
+    CREDITS_MARKERS,
+    is_auth_prose,
+    is_credits_prose,
+)
 
 # structlog, not the stdlib logger: this process configures logging through
 # ``setup_logging`` (structlog + PrintLoggerFactory) and never calls
@@ -51,19 +57,11 @@ logger = get_logger("lcp.wire.agy")
 def _looks_like_funding_banner(text: str, markers: tuple[str, ...]) -> bool:
     """True only when ``text`` IS a funding banner, never when it discusses one.
 
-    A drained account replaces the whole answer with a short banner. A real
-    completion that merely *talks* about quota — "the only API-level signal is
-    after depletion (402 Payment Required)" — is an answer, and classifying it as
-    a funding error deletes it. That is what happened on 2026-12-05: 19 correct
-    answers on a thread about Google's balance were discarded and the retries
-    burned the day's subscription quota with nothing delivered (CUR-390).
-
-    Reuses ``cost_plugins.base._looks_like_quota_banner`` so the prose path and
-    the content path cannot drift apart: short body AND marker in the leading
-    ~45 chars after stripping decoration.
+    Thin re-export of ``refusal.is_funding_banner`` — kept because this module
+    used the name at three call sites before CUR-410 consolidated the vocabulary.
     """
-    from .cost_plugins.base import _looks_like_quota_banner
-    return _looks_like_quota_banner(text, markers)
+    from .refusal import is_funding_banner
+    return is_funding_banner(text, markers)
 
 
 #: Where the ACP child gets its scratch cwd. Inside the container it lives on the
@@ -1143,24 +1141,14 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
         # a drained HTTP provider (request_pipeline._is_credits_error →
         # ProviderCreditsError), so the chain falls through to a funded step
         # instead of treating a dead-account relay as a transient internal error.
-        exc_text = str(exc).lower()
-        _credits_markers = (
-            "insufficient balance", "balance is insufficient", "balance has insufficient",
-            "insufficient funds", "insufficient credits",
-            "out of credits", "no credits", "billing", "payment required",
-            "payment is required", "billing required", "billing is required",
-            "creditserror", "quota exceeded", "out of usage",
-            # Documented agy surface (issue #1684/#2116): a truly exhausted or
-            # quota-restricted account surfaces as RESOURCE_EXHAUSTED (code 429)
-            # "Resource has been exhausted (e.g. check quota)". On a healthy
-            # account a forbidden systemPrompt field can trigger the SAME 429,
-            # so this classifies it as credits — the chain falls through to a
-            # funded provider rather than retrying a drain (false-positive risk
-            # accepted: over-tripping is cheaper than a silent stuck account).
-            "resource exhausted", "check quota", "resource_exhausted",
-            "not_enough_quota", "no quota",
-        )
-        if any(marker in exc_text for marker in _credits_markers):
+        #
+        # The vocabulary is `refusal.CREDITS_MARKERS` / `AUTH_MARKERS` — the same
+        # tuples the HTTP path uses (CUR-410). AcpError is a stdio protocol error
+        # and carries no HTTP headers, so prose genuinely is the only signal on
+        # this wire; the header is still preferred wherever one exists.
+        exc_text = str(exc)
+        if _looks_like_funding_banner(exc_text, CREDITS_MARKERS) or \
+                is_credits_prose(exc_text):
             raise ProviderCreditsError(
                 f"Provider {provider_name}: agy ACP credits failure: {exc}"
             ) from exc
@@ -1169,13 +1157,7 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
         # it so the breaker counts it and the chain routes around, instead of
         # silently marking the relay hard-down for a credentials problem that a
         # re-sign-in would clear.
-        _auth_markers = (
-            "authentication required", "not authenticated", "authentication failed",
-            "not signed in", "invalid or revoked", "has been revoked", "is revoked",
-            "revoked api key", "invalid api key", "unauthorized", "permission",
-            "sign in", "re-authenticate", "reauth",
-        )
-        if any(marker in exc_text for marker in _auth_markers):
+        if is_auth_prose(exc_text):
             raise ProviderAuthError(
                 f"Provider {provider_name}: agy ACP auth failure: {exc}"
             ) from exc
@@ -1211,22 +1193,7 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
     # while the user got "insufficient funds". Classify it so the breaker trips
     # and the chain falls through to a funded provider.
     _turn_text = (turn.text or "").lower()
-    _turn_credits_markers = (
-        "insufficient balance", "balance is insufficient", "balance has insufficient",
-        "insufficient funds", "insufficient credits",
-        "out of credits", "no credits", "payment required", "payment is required",
-        "billing required", "billing is required",
-        "account has been suspended", "upgrade your plan", "upgrade your subscription",
-        "out of usage", "quota exceeded", "quota reached", "individual quota reached",
-        # Documented agy surface (#1684/#2116): RESOURCE_EXHAUSTED (code 429)
-        # "Resource has been exhausted (e.g. check quota)" arrives as PROSE in
-        # the turn body (gy emits "\n⚠ RESOURCE_EXHAUSTED (code 429): …\n" and
-        # still resolves the RPC with stopReason end_turn). Without these the
-        # drained account is returned as a 200 success — the exact invisible
-        # failure CUR-374 exists to kill.
-        "resource exhausted", "check quota", "resource_exhausted",
-        "not_enough_quota", "no quota",
-    )
+    _turn_credits_markers = CREDITS_MARKERS
     if not (turn.requested_tool_calls or []) and _looks_like_funding_banner(
             turn.text or "", _turn_credits_markers):
         raise ProviderCreditsError(
@@ -1374,13 +1341,7 @@ def forward_agy_acp(provider_cfg: dict, body: dict, headers: dict | None = None,
     # chunk if it already reads as a credits error — this keeps the drained-account
     # case failing over (the worker will raise ProviderCreditsError on done) instead
     # of streaming "insufficient funds" to the caller as if it were an answer.
-    _credits_markers = (
-        "insufficient balance", "insufficient funds", "insufficient credits",
-        "out of credits", "no credits", "payment required", "billing required",
-        "account has been suspended", "upgrade your plan", "upgrade your subscription",
-        "out of usage", "quota exceeded", "quota reached", "individual quota reached", "resource exhausted", "check quota",
-        "resource_exhausted", "not_enough_quota", "no quota",
-    )
+    _credits_markers = CREDITS_MARKERS
 
     def _looks_like_credits(text: str) -> bool:
         # Only a banner counts. The first streamed piece of a real answer to a

@@ -417,18 +417,11 @@ def _relax_socket_timeout(resp, seconds: float) -> None:
         pass
 
 
-# Substrings that identify an insufficient-balance / out-of-credits response
-# from a provider. Detected in the HTTP error body regardless of status code.
-_CREDITS_MARKERS = (
-    "creditserror",
-    "insufficient balance",
-    "insufficient funds",
-    "insufficient credits",
-    "out of credits",
-    "no credits",
-    "billing",
-    "payment required",
-)
+# Substrings that identify an insufficient-balance / out-of-credits response from
+# a provider. The vocabulary now lives in ONE place (`refusal.CREDITS_MARKERS`) so
+# the HTTP path and the agy ACP path cannot drift apart — see CUR-410. Kept as a
+# module alias because this name is referenced by existing tests.
+_CREDITS_MARKERS = relay_refusal.CREDITS_MARKERS
 
 
 def _is_credits_error(error_body: str, status: int) -> bool:
@@ -438,11 +431,7 @@ def _is_credits_error(error_body: str, status: int) -> bool:
     402) when the workspace balance is exhausted. These should trip the circuit
     breaker rather than be treated as a plain auth failure or a bad request.
     """
-    body = (error_body or "").lower()
-    if any(marker in body for marker in _CREDITS_MARKERS):
-        return True
-    # HTTP 402 Payment Required is the canonical "insufficient balance" status.
-    return status == 402
+    return relay_refusal.is_credits_prose(error_body, status)
 
 
 def _is_over_capacity_error(error_body: str, status: int) -> bool:
@@ -459,16 +448,11 @@ def _is_over_capacity_error(error_body: str, status: int) -> bool:
     matters: a full box must not trip the breaker (it is healthy) and must not be
     retried with backoff (the retry is refused again). Matched on the code
     string, then on the message, so a proxy that keeps only one still classifies.
+
+    The marker list lives in `refusal.OVER_CAPACITY_MARKERS` so this path and the
+    relay-header path cannot drift apart (CUR-410).
     """
-    body = (error_body or "").lower()
-    if "max_inflight_exceeded" in body:
-        return True
-    if "too many model requests in progress" in body:
-        return True
-    if "max inflight" in body or "max_inflight" in body:
-        return True
-    # Only meaningful on 429/503/500 — never widen a 400 into congestion.
-    return status in (429, 503) and "too many requests in progress" in body
+    return relay_refusal.is_over_capacity_prose(error_body, status)
 
 
 def _is_bare_4xx(error_body: str) -> bool:
