@@ -44,7 +44,6 @@ HAZARDS IT MUST RESPECT (each one verified, not assumed)
 from __future__ import annotations
 
 import json
-import logging
 import ssl
 import threading
 import time
@@ -53,7 +52,13 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-logger = logging.getLogger(__name__)
+from .logging_config import get_logger
+
+# structlog, not stdlib: the process installs a structlog PrintLoggerFactory and
+# never calls logging.basicConfig, so a stdlib module-level logger has no
+# handler and emits NOTHING. It also raises TypeError on the keyword fields this
+# module passes. See CUR-409.
+logger = get_logger("lcp.health_prober")
 
 SETTINGS_KEY = "gateway_config:health_probe"
 

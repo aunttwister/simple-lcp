@@ -21,10 +21,14 @@ component already resolves that store at boot.
 from __future__ import annotations
 
 import json
-import logging
 from typing import Any, Iterable, Optional
 
-logger = logging.getLogger(__name__)
+from .logging_config import get_logger
+
+# structlog, not stdlib — see CUR-409: this process runs a structlog
+# PrintLoggerFactory and never configures stdlib logging, so a module-level
+# stdlib logger is a sink that emits nothing.
+logger = get_logger("lcp.plugin_toggles")
 
 TOGGLE_KEY = "plugins.enabled"
 
@@ -160,7 +164,7 @@ def set_enabled(name: str, on: bool, settings: Any = None) -> set[str]:
     else:
         current.discard(key)
     store.set(TOGGLE_KEY, json.dumps(sorted(current)))
-    logger.info("plugin_toggle", extra={"plugin": key, "enabled": bool(on)})
+    logger.info("plugin_toggle", plugin=key, enabled=bool(on))
     return current
 
 

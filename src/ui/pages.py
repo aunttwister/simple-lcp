@@ -795,9 +795,9 @@ def conversations_payload(config=None, engine=None, params=None) -> dict:
     try:
         history = conv_store.list_conversations(params or {})
     except Exception as exc:  # noqa: BLE001 — the live half must still render
-        import logging
-        logging.getLogger("lcp.pages").warning("conversations_history_failed",
-                                               exc_info=True)
+        from ..api.logging_config import get_logger
+        get_logger("lcp.pages").warning("conversations_history_failed",
+                                        exc_info=True)
         history = {"available": False, "error": str(exc), "conversations": [],
                    "total": 0,
                    "filter": {"per": "20", "page": 1, "pages": 1, "total": 0,

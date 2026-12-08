@@ -125,9 +125,9 @@ def ensure_store() -> None:
         from . import work_conversations
         work_conversations.ensure_schema()
     except Exception:  # noqa: BLE001 — rollup table is optional at write time
-        import logging
-        logging.getLogger(__name__).warning("conv_store_rollup_schema_failed",
-                                            exc_info=True)
+        from .logging_config import get_logger
+        get_logger("lcp.conv_store").warning("conv_store_rollup_schema_failed",
+                                             exc_info=True)
     _ensure_rollup_columns()
 
 
@@ -774,9 +774,9 @@ def capture_request(conversation_id: Optional[str], body: dict[str, Any],
             recount_conversation(conversation_id)
         return written
     except Exception:  # noqa: BLE001
-        import logging
-        logging.getLogger("lcp.conv_store").warning(
-            "capture_failed", extra={"conversation_id": conversation_id}, exc_info=True
+        from .logging_config import get_logger
+        get_logger("lcp.conv_store").warning(
+            "capture_failed", conversation_id=conversation_id, exc_info=True
         )
         return 0
 
