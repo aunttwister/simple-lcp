@@ -161,10 +161,51 @@ def test_a_chain_skipped_for_capability_is_never_reported_as_too_large():
     from src.api import request_pipeline
 
     src = inspect.getsource(request_pipeline.try_chain)
-    branch = src.split("size_refusals = sum(", 1)[1][:200]
-    assert "if attempted and" in branch, (
-        "the size branch no longer guards on a non-zero `attempted`, so a "
+    branch = src.split("size_refusals = sum(", 1)[1][:500]
+    assert "if rejected and" in branch, (
+        "the size branch no longer guards on a non-zero `rejected`, so a "
         "capability-gap chain is vacuously classified as too-large (CUR-414)")
+
+
+def test_the_size_check_is_keyed_on_rejected_not_attempted():
+    """The branch must fire on the incident's real counter shape.
+
+    Measured on the live chain: 6 steps over the wire, 4 body-rejections, all 4
+    size refusals (the other two hops were a drained funding lane and an auth
+    rejection). Keying on `attempted` made `size_refusals == attempted` False and
+    the request still ended as a 502 — the exact defect. Keying on `rejected`
+    captures "every provider that gave a verdict on the body said too big".
+    """
+    import inspect
+
+    from src.api import request_pipeline
+
+    src = inspect.getsource(request_pipeline.try_chain)
+    branch = src.split("size_refusals = sum(", 1)[1][:500]
+    assert "size_refusals == rejected" in branch, (
+        "the size branch is not keyed on `rejected`; the incident chain "
+        "(attempted=6, rejected=4) would slip through to a 502 again")
+
+    attempted, rejected, size_refusals = 6, 4, 4
+    assert size_refusals != attempted, "documents why attempted is the wrong counter"
+    assert size_refusals == rejected, "rejected is the counter that identifies it"
+
+
+def test_the_size_check_precedes_the_unsupported_shape_branch():
+    """Order matters: the 400 branch keys on the same `rejected` hops.
+
+    If the unsupported-shape branch ran first, an all-size chain with
+    attempted == rejected would be answered 400 instead of 413.
+    """
+    import inspect
+
+    from src.api import request_pipeline
+
+    src = inspect.getsource(request_pipeline.try_chain)
+    assert src.index("size_refusals == rejected") < src.index(
+        "all_providers_rejected_request"), (
+        "the unsupported-shape branch runs before the size check, so an all-size "
+        "chain can be answered 400 instead of 413")
 
 
 def test_mixed_failures_still_take_the_unsupported_path():

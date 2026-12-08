@@ -2535,35 +2535,52 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                 error=str(e),
             )
 
+    # Every provider that returned a VERDICT on the body said "too big" (CUR-414,
+    # part two). Must be decided BEFORE the unsupported-shape branch below, which
+    # raises a 400 for the same `rejected` hops and would otherwise swallow it.
+    #
+    # Keyed on ``rejected``, not ``attempted`` or ``chain_len``. Measured on the
+    # incident chain (8 MB body to l2): 6 steps went over the wire and 4 were
+    # body-rejections, all four of them size refusals — the other two were a drained
+    # funding lane and an auth rejection, which say nothing about the body. Requiring
+    # ``size_refusals == attempted`` left it a 502; requiring == chain_len could never
+    # fire, because breaker-open steps are skipped without a verdict.
+    #
+    # ``rejected`` must be non-zero: with attempted == 0 (every provider skipped for a
+    # capability gap) the sum is vacuously 0 == 0 and an unsupported ``response_format``
+    # would be answered 413. Caught by
+    # test_provider_capabilities::test_every_provider_unable_is_a_400_not_a_502.
+    size_refusals = sum(1 for e in errors if relay_refusal.is_size_prose(e))
+    logger.info(
+        "chain_summary_size_check",
+        profile=profile_name,
+        attempted=attempted,
+        rejected=rejected,
+        size_refusals=size_refusals,
+    )
+    if rejected and size_refusals == rejected:
+        logger.error(
+            "all_providers_request_too_large",
+            profile=profile_name,
+            attempts=attempted,
+            size_refusals=size_refusals,
+        )
+        raise RequestTooLargeError(
+            f"Request is too large for every provider in profile {profile_name} that "
+            f"returned a verdict on it; all {size_refusals} refused it on size: "
+            f"{'; '.join(errors)}",
+            provider=_attribute(failed_providers),
+        )
+
     if attempted == rejected and (attempted + unservable) > 0:
         # Every step either answered "this body is invalid" or was skipped because the provider
         # cannot serve this request shape at all. That is a client error, not an outage: 502
         # tells the caller to retry a request that will fail again.
         #
-        # CUR-414, part two: distinguish "too big" from "unsupported shape". The
-        # pre-flight now fails fast when NO lane can trim, but a chain that DOES
-        # hold a trim lane can still end here — the lane may itself be drained
-        # (measured: gemini-sub answered "Individual quota reached") while every
-        # HTTP hop refused on context length. A 502 sends the caller to retry a
-        # body that cannot fit, and hides the one actionable fact.
-        # `attempted` must be non-zero: when every provider was SKIPPED for a
-        # capability gap (attempted == 0) the sum is vacuously 0 == 0 and an
-        # unsupported response_format would be reported as "too large". Caught by
-        # test_provider_capabilities::test_every_provider_unable_is_a_400_not_a_502.
-        size_refusals = sum(1 for e in errors if relay_refusal.is_size_prose(e))
-        if attempted and size_refusals == attempted:
-            logger.error(
-                "all_providers_request_too_large",
-                profile=profile_name,
-                attempts=attempted,
-                size_refusals=size_refusals,
-            )
-            raise RequestTooLargeError(
-                f"Request is too large for every provider in profile "
-                f"{profile_name}; all {attempted} refused it on size: "
-                f"{'; '.join(errors)}",
-                provider=_attribute(failed_providers),
-            )
+        # The size-specific verdict (CUR-414) is NOT decided here: this branch needs
+        # `attempted == rejected`, which a chain holding a drained or unauthorized
+        # lane never satisfies (measured: 6 attempted, 4 rejected). It is decided
+        # above, keyed on `rejected` alone.
         logger.error(
             "all_providers_rejected_request",
             profile=profile_name,
