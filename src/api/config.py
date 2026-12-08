@@ -295,10 +295,26 @@ SEED_CONFIG: dict[str, Any] = {
         # not the model's, so it is declared as the model's context.
         "gemini-4-neon": {
             "context_window": 48000,
-            "max_output_tokens": 32768,
+            # MEASURED, deliberately not guessed (CUR-408). The ACP wire never
+            # sends a max-token parameter to agy — the binary decides when to
+            # stop and there is no field in the protocol carrying a caller
+            # ceiling (grep: no `max_tokens` in wire_agy_acp's request path).
+            # The 32,768 this used to say was an invented placeholder, and the
+            # request ledger shows the real distribution: 1,162 successful
+            # gemini-4-neon turns, longest 7,898 output tokens, none above
+            # 32,768. `None` means "not a control the caller has", which is
+            # true; a large number would invite callers to plan around a limit
+            # that does not exist.
+            "max_output_tokens": None,
+            # MEASURED, not assumed: `flatten_messages` splits an OpenAI body
+            # into (system_text, prompt_text) and the ACP prompt is a plain
+            # string, so an `image_url` part is DROPPED before agy sees it.
+            # Proven on a real multimodal body — a 7,622-byte data URL produced
+            # a 42-character prompt with no image bytes. `False` is correct and
+            # this wire cannot be changed to `True` without teaching ACP images.
             "supports_vision": False,
             "supports_thinking": True,
-            "description": "Gemini 4 Neon — agy ACP wire; context bounded by the binary's 191,587-byte prompt ceiling (~48k tokens)",
+            "description": "Gemini 4 Neon — agy ACP wire; context bounded by the binary's 191,587-byte prompt ceiling (~48k tokens). Text-only: the ACP prompt is a string, so image parts are dropped before the model sees them.",
         },
     },
     "database": {

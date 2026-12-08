@@ -1407,7 +1407,8 @@ def close_upstream_stream(reader: Any) -> None:
 
 
 def forward_request(provider_cfg: dict, body: dict, config, session_id: str | None = None,
-                    client_socket: Any = None, headers: Any = None):
+                    client_socket: Any = None, headers: Any = None,
+                    warning_sink: list | None = None):
     """Forward a request to a provider.
 
     If body['stream'] is True, returns (chunk_iterable, status_code) where
@@ -1476,7 +1477,8 @@ def forward_request(provider_cfg: dict, body: dict, config, session_id: str | No
         # interactive_only lives on the provider row, never on the step.
         acp_cfg = {**_provider_row(provider_cfg, config), **provider_cfg}
         return forward_agy_acp(acp_cfg, body, headers=headers,
-                               read_timeout=_upstream_read_timeout(provider_cfg, config))
+                               read_timeout=_upstream_read_timeout(provider_cfg, config),
+                               warning_sink=warning_sink)
 
     if anthropic_wire:
         # Anthropic Messages API: POST {base}/messages with x-api-key +
@@ -1866,6 +1868,11 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
         _forward_kwargs["client_socket"] = client_socket
     if headers is not None:
         _forward_kwargs["headers"] = headers
+    if warning_sink is not None:
+        # CUR-408: a wire that shrinks the prompt (agy_acp trims to its byte
+        # ceiling) reports it here, so the caller sees X-LCP-Context-Warning
+        # instead of a silently-reduced answer that looks like a full one.
+        _forward_kwargs["warning_sink"] = warning_sink
 
     cb = resolve_service("circuit_breaker", fallback=get_circuit_breaker)
     # Work on a COPY of the chain — a dynamic-router override must never mutate

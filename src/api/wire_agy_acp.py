@@ -745,6 +745,27 @@ def _log_prompt_trim(provider_name: str, stats: dict) -> None:
     )
 
 
+def _trim_notice(provider_name: str, stats: dict) -> str:
+    """The caller-facing sentence for a trimmed prompt (CUR-408).
+
+    Separate from `_log_prompt_trim` on purpose: the log line is for the
+    operator, this is for the client, and both must agree about the numbers. A
+    trimmed turn is not a fault — the model answered — but it did not answer
+    from the conversation the caller sent, so the caller is told which turns
+    are missing.
+    """
+    dropped = stats.get("messages_dropped") or 0
+    stripped = bool(stats.get("memory_context_stripped"))
+    return (
+        f"[lcp] provider {provider_name} trimmed this conversation: "
+        f"{dropped} older message(s) dropped"
+        + (", memory context stripped" if stripped else "")
+        + f" (prompt {stats.get('prompt_bytes')} of "
+          f"{stats.get('prompt_byte_limit')} bytes). Earlier turns are not in "
+          f"the model's context for this answer."
+    )
+
+
 def flatten_messages(messages: Iterable[dict]) -> tuple[str, str]:
     """Split OpenAI chat messages into (system_text, prompt_text) for ACP.
 
@@ -967,7 +988,8 @@ def _relay_tool_calls(requested: Iterable[dict], specs: list[dict]) -> tuple[lis
 
 def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
                      read_timeout: float,
-                     on_text: "Callable[[str], None] | None" = None) -> tuple[dict, "TurnResult", bool]:
+                     on_text: "Callable[[str], None] | None" = None,
+                     warning_sink: list | None = None) -> tuple[dict, "TurnResult", bool]:
     """Run ONE turn through the official agy binary over ACP.
 
     Returns ``(openai_response_dict, turn, model_param_accepted)``. Raises the
@@ -977,6 +999,11 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
     ``on_text`` (optional) is invoked with each ``agent_message_chunk`` piece as
     agy emits it — the channel the streaming caller uses to see real content
     before the whole turn completes (CUR-377). Non-streaming callers pass None.
+
+    ``warning_sink`` (optional) receives a human-readable line when the prompt had
+    to be trimmed to fit agy's byte ceiling (CUR-408). The model answered with
+    less context than the caller sent, and that must reach the caller rather than
+    existing only as a log line.
     """
     from .exceptions import (
         ProviderAuthError,
@@ -1090,6 +1117,13 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
         )
     if prompt_stats["messages_dropped"] or prompt_stats["memory_context_stripped"]:
         _log_prompt_trim(provider_name, prompt_stats)
+        # CUR-408: the trim is not only a log line. The model answered with less
+        # context than the caller sent, so the caller gets told — on the same
+        # X-LCP-Context-Warning channel that already carries near-limit notices.
+        # Without this the trim was invisible end to end: `lcp_agy` was written
+        # into the response body by the ACP wire and read by nothing.
+        if warning_sink is not None:
+            warning_sink.append(_trim_notice(provider_name, prompt_stats))
 
     wire_model = body.get("model") or provider_cfg.get("model") or ""
     if provider_identity and provider_cfg.get("identity_scoped", True):
@@ -1278,7 +1312,7 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
 
 
 def forward_agy_acp(provider_cfg: dict, body: dict, headers: dict | None = None,
-                    read_timeout: float = 300.0):
+                    read_timeout: float = 300.0, warning_sink: list | None = None):
     """Execute the agy_acp wire. Same return contract as ``forward_request``.
 
     Non-streaming returns ``(response_body_dict, 200)``. Streaming returns
@@ -1296,6 +1330,9 @@ def forward_agy_acp(provider_cfg: dict, body: dict, headers: dict | None = None,
     the first real token is streamed the caller is committed (as with every
     streaming provider); a *post*-content failure can only be surfaced as a
     terminal SSE error frame, not a failover.
+
+    ``warning_sink`` (optional) is threaded down to ``_agy_openai_body`` so a
+    trimmed prompt reaches the caller on ``X-LCP-Context-Warning`` (CUR-408).
     """
     import json as _json
     import queue as _queue
@@ -1307,7 +1344,8 @@ def forward_agy_acp(provider_cfg: dict, body: dict, headers: dict | None = None,
     provider_name = provider_cfg.get("provider") or "gemini"
 
     if not body.get("stream"):
-        resp, turn, _accepted = _agy_openai_body(provider_cfg, body, headers, read_timeout)
+        resp, turn, _accepted = _agy_openai_body(provider_cfg, body, headers, read_timeout,
+                                                 warning_sink=warning_sink)
         return resp, 200
 
     # ── streaming: run the turn in a worker, relay deltas as they arrive ──
@@ -1318,6 +1356,7 @@ def forward_agy_acp(provider_cfg: dict, body: dict, headers: dict | None = None,
             resp, turn, _acc = _agy_openai_body(
                 provider_cfg, body, headers, read_timeout,
                 on_text=lambda piece: q.put(("delta", piece)),
+                warning_sink=warning_sink,
             )
             q.put(("done", resp, turn))
         except BaseException as exc:  # hand the error to the consumer via the queue
