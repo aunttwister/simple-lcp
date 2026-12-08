@@ -142,20 +142,32 @@ class AlertManager:
         if current_sev < min_sev:
             return None
 
-        # Cooldown check
+        # Breach state, not a timer (CUR-412).
+        #
+        # This used to be a blind `now - last < 300` check, which conflated two
+        # different events: (a) the SAME breach being reported again, which must
+        # be suppressed or folded into the live row, and (b) a NEW breach after
+        # the alert was resolved, which must fire at once. Under the timer a
+        # provider that drained, was topped up, and drained again inside five
+        # minutes produced exactly one alert — the second, real transition was
+        # swallowed because 300 seconds had not elapsed. The state is what
+        # decides, so the timer is only kept as a diagnostic timestamp.
         if dedup_key:
             now = time.time()
-            last = self._last_fire.get(dedup_key, 0)
-            if now - last < self._cooldown_seconds:
-                # Still inside the cooldown. For a provider key this is not a
-                # duplicate to drop — it is another route tripping on an outage
-                # that is already open, so fold its profile into the live row.
+            if self._is_firing(dedup_key):
+                # Still breaching. For a provider key this is not a duplicate to
+                # drop — it is another route tripping on an outage that is
+                # already open, so fold its profile into the live row.
                 refreshed = self._refresh_existing(dedup_key, message, metadata)
                 if refreshed is not None:
                     return refreshed
-                logger.debug("alert_suppressed", rule=rule, dedup_key=dedup_key,
-                             cooldown_remaining=int(self._cooldown_seconds - (now - last)))
+                # In-memory-only manager (no engine): the row is already live
+                # under this key, so this re-raise is a duplicate, not a
+                # transition.
+                logger.debug("alert_suppressed", rule=rule, dedup_key=dedup_key)
                 return None
+            # Not firing (never fired, or resolved): a genuine transition. Fire
+            # immediately — no cooldown gate, because no alert is open.
             self._last_fire[dedup_key] = now
         else:
             refreshed = self._refresh_existing(
@@ -235,6 +247,35 @@ class AlertManager:
                 return False
         return found
 
+    def _is_firing(self, dedup_key: str) -> bool:
+        """Is an alert currently OPEN under ``dedup_key``?
+
+        This is the state the cooldown was standing in for. It reads the same
+        store `resolve()` writes, so a resolve is immediately observable and the
+        next breach fires without waiting out a timer (CUR-412).
+
+        Without an engine the in-memory `_active_alerts` map is authoritative;
+        with one, the DB is, because a restart repopulates the map lazily.
+        """
+        if dedup_key in self._active_alerts:
+            return True
+        if self._engine is None:
+            return False
+        try:
+            with get_session(self._engine) as session:
+                return (
+                    session.query(Alert)
+                    .filter(Alert.dedup_key == dedup_key)
+                    .filter(Alert.status == "firing")
+                    .first()
+                    is not None
+                )
+        except Exception as e:  # noqa: BLE001 — never break alerting on a read
+            logger.error("alert_state_read_failed", error=str(e), dedup_key=dedup_key)
+            # Fail closed: assume something IS open, so a broken read cannot
+            # spam a duplicate row on every pass.
+            return True
+
     def _refresh_existing(self, dedup_key: str, message: str,
                           metadata: dict | None) -> dict | None:
         """Merge a re-raise into the already-firing row for ``dedup_key``.
@@ -301,8 +342,29 @@ class AlertManager:
             logger.error("alert_persist_failed", error=str(e), dedup_key=alert.get("dedup_key"))
 
     def get_active_alerts(self) -> list[dict]:
-        """Get currently active (firing) alerts."""
-        return list(self._active_alerts.values())
+        """Currently firing alerts, newest first.
+
+        Read from the DB when an engine is bound. The in-memory map alone is not
+        the truth: it is empty after a restart until the next `fire()`, so a
+        consumer polling this (the L2 provider watch, the Alerts page) would read
+        "nothing firing" and call a live breach recovered. Where a store exists,
+        the store decides (CUR-412).
+        """
+        if self._engine is None:
+            return list(self._active_alerts.values())
+        try:
+            with get_session(self._engine) as session:
+                rows = (
+                    session.query(Alert)
+                    .filter(Alert.status == "firing")
+                    .order_by(Alert.timestamp.desc())
+                    .all()
+                )
+            out = [_alert_to_dict(row) for row in rows]
+            return out
+        except Exception as e:  # noqa: BLE001 — never fail a read for a caller
+            logger.error("active_alerts_read_failed", error=str(e))
+            return list(self._active_alerts.values())
 
     # ── Webhook Dispatch ──────────────────────────────────────────────────
 
