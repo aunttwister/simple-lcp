@@ -1220,6 +1220,37 @@ def _provider_row(provider_cfg: dict, config: Any = None) -> dict:
     return row if isinstance(row, dict) else {}
 
 
+def _chain_has_available_trim_lane(chain, body, config, cb, profile_name: str) -> bool:
+    """True when the chain holds an AVAILABLE trim-capable (ACP) lane.
+
+    A trim-capable lane is one that speaks the AGY ACP wire: wire_agy_acp
+    shrinks an oversized body down to ``AGY_PROMPT_BYTE_LIMIT`` and can serve a
+    conversation far larger than any static ``context_window``. The context
+    pre-flight uses this to decide whether an over-window request is genuinely
+    unserviceable (hard-413) or merely needs the trim lane to do its job
+    (warn-only). Availability is judged the same way ``try_chain`` does — the
+    lane only counts if the circuit breaker currently lets it serve, because a
+    breaker-open trim lane can't rescue the request and the body would just hit
+    the same 400 wall one hop later.
+    """
+    body = body or {}
+    for step in chain or []:
+        if not isinstance(step, dict):
+            continue
+        provider = step.get("provider") or ""
+        step_wire = _select_wire_format(step, body, config)
+        if step_wire != AGY_ACP_WIRE:
+            continue
+        base_url = step.get("base_url") or _provider_row(step, config).get("api_base", "")
+        model = step.get("model") or ""
+        try:
+            if cb is None or cb.is_available(provider, base_url, profile_name):
+                return True
+        except Exception:  # noqa: BLE001 — availability must never break routing
+            return True  # fail open: let the trim lane try
+    return False
+
+
 def _select_wire_format(provider_cfg: dict, body: dict, config: Any = None) -> str:
     """Pick the wire format for this hop.
 
@@ -1965,6 +1996,21 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                         f"[lcp] request {request_tokens} tokens is at/near the "
                         f"{max_ctx}-token context limit for profile '{profile_name}'; "
                         f"history may be truncated and the model may forget earlier turns"
+                    )
+                # CUR-414: a request whose token count exceeds the LARGEST context
+                # window in the chain could never be served by ANY step — every
+                # hop would 400 `context_length_exceeded`. Hard-fail (413) here
+                # instead of walking the whole chain into identical 400s and
+                # surfacing a misleading all_providers_failed (502/400). The one
+                # legitimate exception is a trim-capable ACP lane (gemini-sub):
+                # wire_agy_acp shrinks the body to AGY_PROMPT_BYTE_LIMIT and can
+                # serve near-any size, so when such a lane is AVAILABLE we keep
+                # the warning-only contract and let it trim.
+                if not _chain_has_available_trim_lane(chain, body, config, cb, profile_name):
+                    raise RequestTooLargeError(
+                        f"Request is {request_tokens} tokens (reserve "
+                        f"{_CTX_OUTPUT_RESERVE}); the largest context any model in "
+                        f"profile '{profile_name}' can routably serve is {max_ctx}."
                     )
     except RequestTooLargeError:
         raise

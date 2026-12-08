@@ -1186,15 +1186,17 @@ class TestTryChainErrorPaths:
         assert provider == "second"
         assert status == 200
 
-    def test_request_too_large_for_all_models_warns_near_limit(self, chain_config):
-        """When the request is near/over EVERY model's context window, try_chain
-        NO LONGER raises RequestTooLargeError — it logs a context_near_limit
-        warning and appends to the warning_sink (surfaced to the client as an
-        X-LCP-Context-Warning header) instead of failing the request before the
-        provider can respond. Acceptance: the agent gets a signal before
-        history is silently truncated, instead of a hard 413."""
-        from unittest.mock import MagicMock
-        # Both chain models have a small context; the request is huge.
+    def test_request_too_large_for_all_models_raises_413(self, chain_config):
+        """CUR-414: an over-window request whose chain has NO available trim lane
+        must raise RequestTooLargeError (413) BEFORE walking the chain — every
+        hop would 400 context_length_exceeded and the client would see a
+        misleading all_providers_failed (502/400) for a request no model could
+        ever serve. Previously this path only warned; the 2026-12-08 l2
+        failure (a 1.55M-token body walked all 8 steps into identical 400s)
+        proved warn-only is wrong when nothing in the chain can trim."""
+        from src.api.exceptions import RequestTooLargeError
+        # Both chain models have a small context; the request is huge. Neither
+        # speaks the AGY_ACP wire, so there is no trim lane to save it.
         chain_config.model_limits = {
             "m1": {"context_window": 4096},
             "m2": {"context_window": 8192},
@@ -1204,10 +1206,38 @@ class TestTryChainErrorPaths:
             "second": {"api_key_env": "KEY", "base_url": "https://second.com/v1", "models": ["m2"]},
         }
         big_body = {"messages": [{"role": "user", "content": "x" * 40000}]}
-        sink: list[str] = []
-        with patch("src.api.request_pipeline.forward_request") as mock_fwd:
+        with pytest.raises(RequestTooLargeError):
+            try_chain("l2", chain_config.profiles["l2"], big_body, chain_config)
+
+    def test_request_too_large_warns_only_when_trim_lane_available(self, chain_config):
+        """CUR-414: the warning-only contract is preserved when the chain holds
+        an AVAILABLE trim-capable (AGY_ACP wire) lane — wire_agy_acp shrinks the
+        body to AGY_PROMPT_BYTE_LIMIT and can serve near-any size. The client
+        gets the X-LCP-Context-Warning signal, not a hard 413, and the trim lane
+        is allowed to serve by shrinking."""
+        from unittest.mock import MagicMock
+        chain_config.model_limits = {
+            "m1": {"context_window": 4096},
+            "m2": {"context_window": 8192},
+        }
+        chain_config.providers = {
+            "first": {"api_key_env": "KEY", "base_url": "https://first.com/v1", "models": ["m1"],
+                      "wire": "agy_acp"},
+            "second": {"api_key_env": "KEY", "base_url": "https://second.com/v1", "models": ["m2"]},
+        }
+        # Gate the trim lane's breaker as available so the exemption applies.
+        # try_chain resolves the breaker itself via get_circuit_breaker
+        # (chain_config.circuit_breaker is only a thresholds dict, not the
+        # instance), so patch the live singleton's method.
+        from src.api import request_pipeline as rp
+        live_cb = rp.get_circuit_breaker()
+        with patch.object(live_cb, "is_available", return_value=True), \
+             patch("src.api.request_pipeline.forward_request") as mock_fwd:
             mock_fwd.return_value = ({"choices": [{"message": {"role": "assistant", "content": "ok"}}]}, 200)
-            try_chain("l2", chain_config.profiles["l2"], big_body, chain_config, warning_sink=sink)
+            sink: list[str] = []
+            try_chain("l2", chain_config.profiles["l2"],
+                      {"messages": [{"role": "user", "content": "x" * 40000}]},
+                      chain_config, warning_sink=sink)
         assert sink, "expected a context near-limit warning in the sink"
         assert "context limit" in sink[0]
 
