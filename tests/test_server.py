@@ -63,6 +63,24 @@ def _setup_handler_config(temp_db):
         "deepseek-v4-pro": {"context_window": 1000000, "max_output_tokens": 384000, "description": "pro model"},
         "deepseek-v4-flash": {"context_window": 1000000, "max_output_tokens": 384000, "description": "flash model"},
     }
+    def _ml(mid):
+        return cfg.model_limits.get(mid, {})
+    cfg.get_model_limits = _ml
+    # The real Config.chain_context_window: floor = smallest step context,
+    # ceiling = largest. Reproduced here so the mock honours the CUR-407 contract
+    # (the HTTP path must advertise the FLOOR, not the ceiling).
+    def _chain_window(chain):
+        floor, ceiling = None, 0
+        for step in chain or []:
+            entry = _ml(step.get("model") or "") or {}
+            try:
+                ctx = int(entry.get("context_window") or 128000)
+            except (TypeError, ValueError):
+                ctx = 128000
+            ceiling = max(ceiling, ctx)
+            floor = ctx if floor is None else min(floor, ctx)
+        return {"floor": floor or 0, "ceiling": ceiling}
+    cfg.chain_context_window = _chain_window
     cfg.get_profile = lambda name: cfg.profiles.get(name)
     cfg.get_pricing = lambda provider, model: next((p for p in cfg.pricing if p["provider"] == provider and p["model"] == model), cfg.pricing[0])
     cfg.get_provider_key = lambda name: "test-key"

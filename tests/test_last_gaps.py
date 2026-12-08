@@ -47,6 +47,22 @@ def _setup_handler_config(temp_db):
     cfg.circuit_breaker = {"failures_dead": 5, "dead_cooldown_seconds": 300, "failures_degraded": 3, "degraded_cooldown_seconds": 60}
     cfg.database = {"path": "/tmp/test.db", "wal_mode": True}
     cfg.model_limits = {}
+    def _ml(mid):
+        return cfg.model_limits.get(mid, {})
+    cfg.get_model_limits = _ml
+    # CUR-407: /v1/models advertises a chain's context FLOOR, not its ceiling.
+    def _chain_window(chain):
+        floor, ceiling = None, 0
+        for step in chain or []:
+            entry = _ml(step.get("model") or "") or {}
+            try:
+                ctx = int(entry.get("context_window") or 128000)
+            except (TypeError, ValueError):
+                ctx = 128000
+            ceiling = max(ceiling, ctx)
+            floor = ctx if floor is None else min(floor, ctx)
+        return {"floor": floor or 0, "ceiling": ceiling}
+    cfg.chain_context_window = _chain_window
     cfg.get_profile = lambda name: cfg.profiles.get(name)
     cfg.get_pricing = lambda provider, model: cfg.pricing[0]
     cfg.get_provider_key = lambda name: "test-key"
