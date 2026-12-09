@@ -44,7 +44,7 @@ Everything in the app is either **that**, or a view over what happened.
 |---|---|
 | `chain` | the ordered `(provider, model)` steps this profile may use — the order is the static fallback order |
 | `routing` | `static` (walk this chain in order) or `dynamic` (let the router score it); absent means inherit the gateway switch. See [Routing](#routing) |
-| routing mode | the Smart Routing mode for this profile — `static` or `auto_tier` (Turn-1 effort classification). Set on **Chain & Routing** |
+| routing mode | the Smart Routing mode for this profile — `static`, `auto_tier` (Turn-1 effort classification), or `auto_intent` (Turn-1 ranked user-defined intents). Set on **Chain & Routing** |
 | `breaker` | circuit-breaker thresholds applied to this profile's own pool |
 | `permissions` | per-profile tool policy, applied on the request path |
 | `budget` / `alerts` | per-profile and global spend caps and webhook alerts |
@@ -612,7 +612,7 @@ suite on Python 3.11 and 3.12 — see `.github/workflows/ci.yml`, which also val
 | **[DEPLOY.md](DEPLOY.md)** | Operators | Docker Quickstart, Native/systemd, Estate bind-mounts, OIDC SSO, SSRF allowlisting, pre-042 migration/backup/rollback, failure-mode table |
 | **[docs/AGENT_SETUP_GUIDE.md](docs/AGENT_SETUP_GUIDE.md)** | AI agents setting up for owners | Preflight discovery, safe secret generation, HTTP API provisioning, client wiring, verification checklist, hard security guardrails |
 | **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Engineers | Entity model, request lifecycle, wire translation, 14-table SQLite schema, `src/server/api/` module map, security boundaries |
-| **[docs/SMART_ROUTING.md](docs/SMART_ROUTING.md)** | Operators | Deep guide to `Static` and `Auto Tier`, global classifier setup, Turn-1 caching, and troubleshooting |
+| **[docs/SMART_ROUTING.md](docs/SMART_ROUTING.md)** | Operators | Deep guide to `Static`, `Auto Tier`, and `Auto Intent`, global classifier setup, Turn-1 caching, and troubleshooting |
 | **[docs/API_REFERENCE.md](docs/API_REFERENCE.md)** | Integrators | Proxy endpoints (`/<profile>/v1/...`), admin APIs, Smart Routing APIs, and `GET /api/status/bar` for Quickshell/Waybar widgets |
 | **[docs/OUTLOOK_AND_ROADMAP.md](docs/OUTLOOK_AND_ROADMAP.md)** | Maintainers & users | Positioning, distribution tracks, Linux/Omarchy desktop integration vision, and roadmap |
 | **[docs/component-runtime.md](docs/component-runtime.md)** | Contributors | Declarative topological Component Runtime contract |

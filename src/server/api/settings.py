@@ -529,13 +529,31 @@ class SettingsEndpoints:
                 profile=profile,
                 mode=body.get("mode", "static"),
                 tiers=body.get("tiers"),
+                intents=body.get("intents"),
+                default=body.get("default"),
+                margin_gate=body.get("margin_gate"),
             )
         except ValueError as exc:
             self._send_json({"error": str(exc)}, 400)
             return
         self._audit("routing.smart_profile", profile=profile, mode=saved["mode"],
-                    tiers=saved["tiers"])
+                    tiers=saved["tiers"], intents=saved.get("intents"),
+                    default=saved.get("default"), margin_gate=saved.get("margin_gate"))
         self._send_json({"ok": True, "profile": profile, "smart": saved})
+
+    def _serve_smart_routing_intent_proposals_api(self):
+        """GET /api/routing/smart/intent-proposals?profile=NAME
+
+        Most→least proposed intents for a profile (auto_intent), each with the
+        model it is currently routed to — the data behind the \"Recommended
+        rules\" panel. ``profile`` comes from the query string.
+        """
+        from ...api.router import intent_proposals
+        from urllib.parse import parse_qs, urlparse
+        qs = parse_qs(urlparse(self.path or "").query)
+        profile = (qs.get("profile") or [""])[0].strip()
+        proposals = intent_proposals(self.config, profile=profile, limit=10) if profile else []
+        self._send_json({"profile": profile, "proposals": proposals})
 
     def _serve_routing_rules_api(self):
         """POST /api/routing/rules {rules: [...], profile?} — validate + persist.

@@ -13,6 +13,16 @@
   var RULES_SCOPE = ROUTING.rules_scope || 'shared';
 
   var currentMode = (SMART.profile && SMART.profile.mode) || 'static';
+  // auto_intent state: ordered [{label, model}], default label, margin gate.
+  var INTENTS = [];
+  (function seedIntents() {
+    var src = (SMART.profile && SMART.profile.intents) || {};
+    Object.keys(src).forEach(function (lbl) {
+      INTENTS.push({ label: lbl, model: src[lbl] || '' });
+    });
+  })();
+  var INTENT_DEFAULT = (SMART.profile && SMART.profile.default) || '';
+  var POOL_MODELS = (SMART.pool_models || []).slice();
   var chain = (POOL.chain || []).map(function (s) {
     return { provider: s.provider, model: s.model, enabled: s.enabled !== false };
   });
@@ -41,8 +51,13 @@
     document.querySelectorAll('.sc-mode-opt').forEach(function (btn) {
       btn.classList.toggle('active', btn.getAttribute('data-mode') === mode);
     });
-    var panel = el('scAutoTierPanel');
-    if (panel) panel.style.display = (mode === 'auto_tier') ? '' : 'none';
+    var tierPanel = el('scAutoTierPanel');
+    if (tierPanel) tierPanel.style.display = (mode === 'auto_tier') ? '' : 'none';
+    var intentPanel = el('scAutoIntentPanel');
+    if (intentPanel) intentPanel.style.display = (mode === 'auto_intent') ? '' : 'none';
+    var rec = el('scIntentRecommend');
+    if (rec) rec.style.display = (mode === 'auto_intent') ? '' : 'none';
+    if (mode === 'auto_intent') loadProposals();
     say(el('scModeStatus'), 'Unsaved change — click Save routing mode.', true);
   };
 
@@ -54,20 +69,41 @@
       standard: el('scTierStandard') ? el('scTierStandard').value : '',
       complex: el('scTierComplex') ? el('scTierComplex').value : ''
     };
+    // Fold the intent table's current model selections back in before saving.
+    INTENTS = INTENTS.filter(function (it) { return it.label; });
+    var intentsObj = {};
+    INTENTS.forEach(function (it) {
+      var sel = el('scIntentModel_' + it.label);
+      var model = sel ? sel.value : it.model;
+      it.model = model;
+      if (model) intentsObj[it.label] = model;
+    });
+    var defSel = el('scIntentDefault');
+    var def = defSel ? defSel.value : INTENT_DEFAULT;
+    var gateEl = el('scIntentGate');
+    var gate = gateEl && gateEl.value !== '' ? parseFloat(gateEl.value) : 0;
+    if (isNaN(gate)) gate = 0;
     if (btn) btn.disabled = true;
     say(st, 'Saving…', true);
-    api('POST', '/api/routing/smart/profile', {
+    var payload = {
       profile: PROFILE,
       mode: currentMode,
-      tiers: tiers
-    }).then(function (d) {
+      tiers: tiers,
+      intents: intentsObj,
+      default: def,
+      margin_gate: gate
+    };
+    api('POST', '/api/routing/smart/profile', payload).then(function (d) {
       if (d && d.ok) {
         var pill = el('scModePill');
         if (pill) {
-          pill.textContent = currentMode === 'auto_tier' ? 'Auto Tier (AI)' : 'Static Fallback';
+          pill.textContent = currentMode === 'auto_tier' ? 'Auto Tier (AI)'
+            : (currentMode === 'auto_intent' ? 'Auto Intent (AI)' : 'Static Fallback');
           pill.classList.toggle('on', currentMode !== 'static');
         }
+        INTENT_DEFAULT = def;
         say(st, 'Saved — applies to new requests immediately.', true);
+        if (currentMode === 'auto_intent') loadProposals();
       } else {
         say(st, (d && d.error) || 'Save failed.', false);
       }
@@ -76,6 +112,123 @@
     }).finally(function () {
       if (btn) btn.disabled = false;
     });
+  };
+
+  // ── Auto Intent table ──
+  function modelOptions(selected) {
+    var html = '<option value="">— pick a model —</option>';
+    POOL_MODELS.forEach(function (m) {
+      html += '<option value="' + esc(m) + '"' + (m === selected ? ' selected' : '') + '>' + esc(m) + '</option>';
+    });
+    return html;
+  }
+
+  function renderIntents() {
+    var box = el('scIntentRows');
+    if (!box) return;
+    var html = '<table><thead><tr>' +
+      '<th scope="col">Intent</th><th scope="col">Routes to model</th><th scope="col" style="width:3rem"></th>' +
+      '</tr></thead><tbody>';
+    if (!INTENTS.length) {
+      html += '<tr><td colspan="3" class="empty">No intents yet. Add one below — e.g. <code>code</code> → <code>' +
+        esc(POOL_MODELS[0] || 'a model') + '</code>.</td></tr>';
+    }
+    INTENTS.forEach(function (it) {
+      html += '<tr>' +
+        '<td class="mono"><b>' + esc(it.label) + '</b></td>' +
+        '<td><select id="scIntentModel_' + esc(it.label) + '">' + modelOptions(it.model) + '</select></td>' +
+        '<td style="text-align:right"><button type="button" class="btn-sm" aria-label="Remove intent" onclick="scRemoveIntent(' + JSON.stringify(it.label).replace(/"/g, '&quot;') + ')">✕</button></td>' +
+        '</tr>';
+    });
+    html += '</tbody></table>';
+    box.innerHTML = html;
+    syncDefaultSelect();
+  }
+
+  function syncDefaultSelect() {
+    var sel = el('scIntentDefault');
+    if (!sel) return;
+    var html = '<option value="">— none, fall back to static head —</option>';
+    INTENTS.forEach(function (it) {
+      html += '<option value="' + esc(it.label) + '"' + (it.label === INTENT_DEFAULT ? ' selected' : '') + '>' + esc(it.label) + '</option>';
+    });
+    sel.innerHTML = html;
+  }
+
+  window.scAddIntent = function () {
+    var inp = el('scIntentNewLabel');
+    var raw = (inp ? inp.value : '').trim().toLowerCase();
+    if (!raw) return;
+    var label = raw.replace(/\s+/g, '_').replace(/[^a-z0-9_-]/g, '');
+    if (!label) { say(el('scIntentStatus'), 'Intent label must be letters/numbers/_/-', false); return; }
+    if (INTENTS.some(function (it) { return it.label === label; })) {
+      say(el('scIntentStatus'), 'That intent already exists.', false); return;
+    }
+    INTENTS.push({ label: label, model: POOL_MODELS[0] || '' });
+    if (inp) inp.value = '';
+    say(el('scIntentStatus'), 'Added — pick a model, then Save routing mode.', true);
+    renderIntents();
+  };
+
+  window.scRemoveIntent = function (label) {
+    INTENTS = INTENTS.filter(function (it) { return it.label !== label; });
+    if (INTENT_DEFAULT === label) INTENT_DEFAULT = '';
+    renderIntents();
+    say(el('scIntentStatus'), 'Removed — click Save routing mode to apply.', true);
+  };
+
+  // ── Recommended rules (most→least proposed intents) ──
+  function loadProposals() {
+    var box = el('scIntentProposals');
+    if (!box) return;
+    api('GET', '/api/routing/smart/intent-proposals?profile=' + encodeURIComponent(PROFILE), null)
+      .then(function (d) {
+        renderProposals((d && d.proposals) || []);
+      }).catch(function () { renderProposals([]); });
+  }
+
+  function renderProposals(rows) {
+    var box = el('scIntentProposals');
+    var cnt = el('scProposalCount');
+    if (cnt) cnt.textContent = rows.length + ' intent' + (rows.length === 1 ? '' : 's');
+    if (!box) return;
+    var html = '<table><thead><tr>' +
+      '<th scope="col">Proposed intent</th><th scope="col">Times proposed</th>' +
+      '<th scope="col">Routes to</th><th scope="col" style="width:9rem"></th>' +
+      '</tr></thead><tbody>';
+    if (!rows.length) {
+      html += '<tr><td colspan="4" class="empty">No proposals recorded yet — they appear after this profile handles requests in Auto Intent mode.</td></tr>';
+    }
+    rows.forEach(function (r, i) {
+      html += '<tr>' +
+        '<td class="mono"><b>' + esc(r.intent) + '</b></td>' +
+        '<td class="mono">' + esc(r.count) + '</td>' +
+        '<td class="mono">' + esc(r.model || '—') + '</td>' +
+        '<td style="text-align:right"><button type="button" class="btn-sm btn-primary" onclick="scAddProposalRule(' +
+          JSON.stringify(r.intent).replace(/"/g, '&quot;') + ',' +
+          JSON.stringify(r.model || '').replace(/"/g, '&quot;') + ')">+ Add rule</button></td>' +
+        '</tr>';
+    });
+    html += '</tbody></table>';
+    box.innerHTML = html;
+  }
+
+  window.scAddProposalRule = function (intent, model) {
+    var st = el('scProposalStatus');
+    var rules = ROUTING.rules || [];
+    if (rules.some(function (r) { return r.task === intent && r.action === 'prefer'; })) {
+      say(st, 'A prefer rule for this intent already exists.', false); return;
+    }
+    rules.push({ task: intent, action: 'prefer', provider: '*', model: model || null, profile: PROFILE });
+    ROUTING.rules = rules;
+    var body = { rules: rules };
+    if (RULES_SCOPE === 'profile') body.profile = PROFILE;
+    say(st, 'Adding rule…', true);
+    api('POST', '/api/routing/rules', body).then(function (d) {
+      if (d && d.error) { say(st, d.error, false); return; }
+      say(st, 'Rule added — ' + intent + ' now routes deterministically.', true);
+      if (typeof renderRules === 'function') renderRules();
+    }).catch(function () { say(st, 'Save failed.', false); });
   };
 
   // Sync Auto Tier dropdown options whenever the pool changes
@@ -246,6 +399,8 @@
   renderModels();
   renderChain();
   renderRules();
+  renderIntents();
+  if (currentMode === 'auto_intent') loadProposals();
 })();
 </script>
 {% endif %}

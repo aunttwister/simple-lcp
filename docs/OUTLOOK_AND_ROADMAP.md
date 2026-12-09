@@ -76,6 +76,7 @@ Modern AI-first developer Linux distributions (such as **Omarchy** and Hyprland-
 ### Shipped (Phases 1–3 — `v0.6.0`)
 - [x] Entity-first 6-page UI overhaul (`Overview`, `Traffic`, `Spend & Alerts`, `Profiles`, `Providers`, `Settings`) with Geist typography and sticky status topbar
 - [x] 2-mode Smart Routing (`Static` · `Auto Tier` with Turn-1 conversation caching and global Settings classifier)
+- [x] 3rd mode Auto Intent (`Auto Intent` — user-defined intents ranked by the Turn-1 classifier, with persisted proposals and one-click rule recommendations)
 - [x] Retired 22 legacy benchmark/LMArena/MDM modules, dropped `duckdb`, simplified schema to 14 tables (`alembic 042`)
 - [x] Generalized `provider_types` for OpenAI, Anthropic, DeepSeek, OpenRouter, Google, Ollama, vLLM, and custom slugs
 - [x] Entity-owned endpoint modules under `src/server/api/` and `GET /api/status/bar`

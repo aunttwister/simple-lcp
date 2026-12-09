@@ -495,3 +495,45 @@ class TestPluginEndpointsCacheRead:
         assert _status(h) == 200
         # Cache for opencode was invalidated; the refresh was requested.
         assert cache.get("opencode", "subscription") is None
+
+
+class TestSmartRoutingEndpoints:
+    """auto_intent reaches the HTTP surface: profile save + proposals read."""
+
+    def test_profile_post_saves_intents_and_gate(self, engine, mock_config):
+        h = TestHandler(path="/api/routing/smart/profile", method="POST", engine=engine,
+                        body=json.dumps({
+                            "profile": "l2", "mode": "auto_intent",
+                            "intents": {"code": "test-model"},
+                            "default": "code", "margin_gate": 0.12,
+                        }))
+        h.config = mock_config
+        h.do_POST()
+        assert _status(h) == 200
+        body = _json_body(h)
+        assert body["ok"] is True
+        assert body["smart"]["mode"] == "auto_intent"
+        assert body["smart"]["intents"] == {"code": "test-model"}
+        assert body["smart"]["default"] == "code"
+        assert body["smart"]["margin_gate"] == 0.12
+
+    def test_profile_post_rejects_model_outside_pool(self, engine, mock_config):
+        h = TestHandler(path="/api/routing/smart/profile", method="POST", engine=engine,
+                        body=json.dumps({
+                            "profile": "l2", "mode": "auto_intent",
+                            "intents": {"code": "not-a-real-model"},
+                        }))
+        h.config = mock_config
+        h.do_POST()
+        assert _status(h) == 400
+        assert "routing pool" in _json_body(h)["error"]
+
+    def test_intent_proposals_get_returns_shape(self, engine, mock_config):
+        h = TestHandler(path="/api/routing/smart/intent-proposals?profile=l2",
+                        engine=engine)
+        h.config = mock_config
+        h.do_GET()
+        assert _status(h) == 200
+        body = _json_body(h)
+        assert body["profile"] == "l2"
+        assert isinstance(body["proposals"], list)

@@ -202,7 +202,7 @@ class CapabilityRouter:
             try:
                 from .smart_routing import get_profile_smart_config
                 sc = get_profile_smart_config(config, profile)
-                if sc.get("mode") == "auto_tier":
+                if sc.get("mode") in ("auto_tier", "auto_intent"):
                     return True
             except Exception:  # noqa: BLE001
                 pass
@@ -286,6 +286,49 @@ class CapabilityRouter:
         except Exception:  # noqa: BLE001 — fall back to in-memory buffer
             pass
         return list(reversed(self._decisions[-limit:]))
+
+    def intent_proposals(self, profile: str, limit: int = 10) -> list[dict]:
+        """Aggregate proposed intents for *profile*, most→least proposed.
+
+        Reads ``RoutingDecision`` rows written by ``auto_intent`` and counts
+        ``base_intent`` occurrences, also reporting the model the profile's
+        intent map currently assigns to each (for the one-click rule prefill).
+        Only rows where the classifier actually produced a ranked proposal are
+        counted (``path`` in ``auto_intent`` / ``auto_intent_margin_gate``); the
+        Turn-1 cache path is excluded so a long conversation cannot inflate a
+        single proposal into dozens of counts.
+        Never raises — a broken read returns ``[]``.
+        """
+        from collections import Counter
+        out: list[dict] = []
+        try:
+            from .models import RoutingDecision, get_engine as _get_engine, get_session
+            with get_session(_get_engine(self.db_path)) as session:
+                rows = (
+                    session.query(RoutingDecision)
+                    .filter(RoutingDecision.profile == profile)
+                    .filter(RoutingDecision.policy == "auto_intent")
+                    .filter(RoutingDecision.base_intent.isnot(None))
+                    .filter(RoutingDecision.path.in_(
+                        ("auto_intent", "auto_intent_margin_gate")))
+                    .all()
+                )
+            counts = Counter()
+            models: dict[str, Counter] = {}
+            for r in rows:
+                bi = (r.base_intent or "").strip().lower()
+                if not bi:
+                    continue
+                counts[bi] += 1
+                if r.model:
+                    models.setdefault(bi, Counter())[r.model] += 1
+            for intent, cnt in counts.most_common(limit):
+                mc = models.get(intent)
+                top_model = mc.most_common(1)[0][0] if mc else ""
+                out.append({"intent": intent, "count": cnt, "model": top_model})
+        except Exception:  # noqa: BLE001 — recommendation surface must never break
+            return []
+        return out
 
     # ── Provider availability & context window guards ────────────────────────
 
@@ -611,7 +654,7 @@ def _status_for_profile(router: CapabilityRouter, config: Optional[object],
         except Exception:  # noqa: BLE001
             pass
     return {
-        "enabled": mode == "auto_tier",
+        "enabled": mode in ("auto_tier", "auto_intent"),
         "mode": mode,
         "policy": mode,
         "min_score": 0.0,
@@ -619,6 +662,9 @@ def _status_for_profile(router: CapabilityRouter, config: Optional[object],
         "route_by_effective": mode,
         "route_by_note": "",
         "tiers": smart_cfg.get("tiers") or {},
+        "intents": smart_cfg.get("intents") or {},
+        "default": smart_cfg.get("default") or "",
+        "margin_gate": smart_cfg.get("margin_gate") or 0.0,
         "rules": [],
         "has_override": mode != "static",
     }
@@ -649,3 +695,15 @@ def routing_status(config: Optional[object] = None) -> dict:
         "providers": providers,
         "recent_decisions": router.recent_decisions(limit=25),
     }
+
+
+def intent_proposals(config: Optional[object] = None, profile: Optional[str] = None,
+                     limit: int = 10) -> list[dict]:
+    """Most→least proposed intents for *profile* (auto_intent), for rule recommendations."""
+    if not profile:
+        return []
+    try:
+        router = get_dynamic_router()
+        return router.intent_proposals(profile, limit=limit)
+    except Exception:  # noqa: BLE001
+        return []

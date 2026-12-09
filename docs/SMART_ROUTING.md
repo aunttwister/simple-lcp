@@ -1,10 +1,10 @@
 # Smart Routing Guide
 
-`simple-lcp` replaces brittle benchmark tables and local embedding models with a transparent **2-mode Smart Routing** system configured per profile.
+`simple-lcp` replaces brittle benchmark tables and local embedding models with a transparent **3-mode Smart Routing** system configured per profile.
 
 ---
 
-## 1. The Two Modes
+## 1. The Three Modes
 
 Choose a mode per profile on **Profiles → `<profile>` → Chain & Routing**:
 
@@ -12,6 +12,7 @@ Choose a mode per profile on **Profiles → `<profile>` → Chain & Routing**:
 |---|---|---|---|
 | **Static** | None | Follows your ordered chain from step #1 down, failing over on errors/timeouts. | Deterministic workloads, single-model lanes, strict compliance |
 | **Auto Tier** | 1 tiny call on Turn 1 | Classifies the prompt's effort level (`trivial` · `standard` · `complex`) via your global classifier model, caches the tier for the conversation, and routes to the model mapped to that tier. | Cost optimization across mixed daily chat, coding, and deep reasoning |
+| **Auto Intent** | 1 ranked call on Turn 1 | Sends **your own intents** to the classifier, which returns a percentage ranking plus a *proposed* intent; routes to the model mapped to the proposed intent, caches it for the conversation, and recommends rules for the intents proposed most often. | Profiles whose work splits into a few well-defined task types you want to route by name |
 
 > Every mode respects the **circuit breaker**, **context-window pre-flight checks**, and **automatic chain failover**. Even if a classifier fails or times out, routing fails open to `standard` (or step #1) — never breaking inference.
 
@@ -28,6 +29,18 @@ Choose a mode per profile on **Profiles → `<profile>` → Chain & Routing**:
    - **Strict validation & fail-open:** The classifier prompt (~40 input tokens, `max_tokens: 10`, `temperature: 0`, strict timeout default `1500 ms`, SSRF-checked) requires a single label from that exact list. Any unrecognized output, timeout, or error fails open cleanly to `standard` (or step #1 of the chain).
 4. **Tier → Model → Healthy Provider:** LCP looks up the model you mapped to that tier on the profile's **Chain & Routing** tab, places healthy providers serving that model first (cheapest healthy first), and keeps the rest of the pool behind it as automatic failover.
 5. **Auditability:** Every routing decision is persisted to `routing_decisions` and visible in **Traffic → Decisions** (showing mode, tier, classifier latency, cache hit vs live call, and chosen vs default step).
+
+### How `Auto Intent` differs
+
+`Auto Intent` reuses the same Turn-1 classifier call, cache, SSRF guard, and fail-open path as `Auto Tier`. Three things change:
+
+1. **The label set is yours.** Instead of the fixed `trivial · standard · complex` vocabulary, the closed set is the `{intent: model}` map you define on the profile. Each intent routes to the model you pick for it.
+2. **The reply is a ranking, not one word.** The classifier returns a percentage for *every* intent (e.g. `code: 60`, `qa: 30`, `docs: 10`) plus a `proposed:` line. LCP acts on the argmax (`proposed`) and persists both the proposed intent (`routing_decisions.base_intent`) and the full ranking (`semantic_json`).
+3. **It recommends rules.** The **Recommended rules** panel aggregates the proposed intents most → least and offers a one-click `prefer` rule for each. A rule makes that intent route deterministically *before* the classifier runs — so a recurring misclassification becomes a hard rule instead of a per-request guess. Rules are only ever added when you click.
+
+Two safety valves:
+- **Default intent:** if the classifier errors or returns nothing usable, routing falls back to this intent's model (then the static chain head).
+- **Margin gate** (`0` = off): if the top two intents are within this fraction (e.g. `0.15`), the request is treated as a coin flip and the **static chain head stands** rather than reordering. This is the honest guard against a low-confidence ranked pick.
 
 ---
 
@@ -49,6 +62,15 @@ Choose a mode per profile on **Profiles → `<profile>` → Chain & Routing**:
    - **Standard** → balanced daily driver (feature implementation, debugging, Q&A)
    - **Complex** → top reasoning/frontier model (architecture, multi-file refactors, hard proofs)
 4. Click **Save routing**.
+
+### Auto Intent setup (same 2 minutes)
+
+Prerequisite: configure the global classifier in **Settings** exactly as above — Auto Intent uses the same one.
+
+1. Select **Auto Intent** in the **Routing Mode** selector.
+2. Add one row per intent: a lowercase label (`code`, `qa`, `docs`, …) and the model it routes to. Only models already in the profile's **Fallback Pool** are selectable.
+3. Pick a **Default intent** (the no-match fallback) and, optionally, a **Margin gate** (`0.15` is a reasonable start; `0` disables it).
+4. Click **Save routing mode**. After a few real requests, open **Recommended rules** and click **+ Add rule** on any intent the classifier keeps proposing — that converts it into a deterministic rule.
 
 ---
 
@@ -84,6 +106,22 @@ curl -s -X POST http://localhost:8734/api/routing/smart/profile \
       "complex": "claude-sonnet-5"
     }
   }'
+
+# 5. Configure a profile for Auto Intent (intent -> model, default, margin gate)
+curl -s -X POST http://localhost:8734/api/routing/smart/profile \
+  -H "Authorization: Bearer $LCP_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "profile": "coder",
+    "mode": "auto_intent",
+    "intents": {"code": "deepseek-v4-pro", "qa": "deepseek-v4-flash", "docs": "deepseek-v4-flash"},
+    "default": "code",
+    "margin_gate": 0.15
+  }'
+
+# 6. Most->least proposed intents (feeds the Recommended rules panel)
+curl -s "http://localhost:8734/api/routing/smart/intent-proposals?profile=coder" \
+  -H "Authorization: Bearer $LCP_ADMIN_TOKEN"
 ```
 
 ---
@@ -96,3 +134,5 @@ curl -s -X POST http://localhost:8734/api/routing/smart/profile \
 | Classifier fails with SSRF error | Classifier points at a LAN/localhost model server not in `LCP_SSRF_ALLOWLIST` | Add the server's CIDR (e.g. `192.168.1.0/24`) to `LCP_SSRF_ALLOWLIST` in `.env` and restart. |
 | Tier mapped model wasn't selected | The mapped model isn't in the profile's active fallback pool or its provider is tripped/dead | Add the `(provider, model)` step to the profile's **Fallback Pool** or check **Providers → Health & Failovers**. |
 | Turn 2 didn't re-classify | Intentional Turn-1 caching for the conversation | Start a new conversation (new session ID) when switching to a completely different task complexity. |
+| Auto Intent always takes the static head | Margin gate is suppressing, no intent maps to a pool model, or the classifier errored | Check the `note` in **Traffic → Decisions** (`auto_intent_margin_gate` / `auto_intent_skipped` / `auto_intent_fallback`); lower the gate, confirm each intent maps to a model in the pool, and run **Test classifier**. |
+| Recommended rules is empty | No requests routed through Auto Intent yet, or the DB was cleared | Send a few real requests in Auto Intent mode; proposals are read from `routing_decisions.base_intent`. |

@@ -1,5 +1,5 @@
 {#- Unified Chain & Smart Routing tab:
-    2 crystal-clear modes (Static · Auto Tier), ordered fallback
+    3 crystal-clear modes (Static · Auto Tier · Auto Intent), ordered fallback
     pool, deterministic prefer/block rules, and recent routing decisions. -#}
 {% if tab == 'chain' %}
 {% set sp = smart.profile %}
@@ -20,7 +20,7 @@
     <div class="sc-card-head">
       <h3 class="sc-card-title">Routing Mode</h3>
       <span class="sc-pill {% if sp.mode != 'static' %}on{% endif %}" id="scModePill">
-        {% if sp.mode == 'auto_tier' %}Auto Tier (AI){% else %}Static Fallback{% endif %}
+        {% if sp.mode == 'auto_tier' %}Auto Tier (AI){% elif sp.mode == 'auto_intent' %}Auto Intent (AI){% else %}Static Fallback{% endif %}
       </span>
     </div>
 
@@ -32,6 +32,10 @@
       <button type="button" class="sc-mode-opt{% if sp.mode == 'auto_tier' %} active{% endif %}" data-mode="auto_tier" onclick="scSelectMode('auto_tier')">
         <span class="sc-mode-name">Auto Tier</span>
         <span class="sc-mode-desc">Turn-1 classifier labels effort (<code>trivial</code> / <code>standard</code> / <code>complex</code>) and maps to your 3 models below.</span>
+      </button>
+      <button type="button" class="sc-mode-opt{% if sp.mode == 'auto_intent' %} active{% endif %}" data-mode="auto_intent" onclick="scSelectMode('auto_intent')">
+        <span class="sc-mode-name">Auto Intent</span>
+        <span class="sc-mode-desc">Turn-1 classifier ranks <b>your own intents</b> and routes to the proposed intent's model.</span>
       </button>
     </div>
 
@@ -78,11 +82,63 @@
       </div>
     </div>
 
+    {# ── Auto Intent mapping (revealed when mode == auto_intent) ── #}
+    <div id="scAutoIntentPanel" class="sc-tier-panel" {% if sp.mode != 'auto_intent' %}style="display:none"{% endif %}>
+      <div class="sc-tier-banner">
+        {% if clf.configured %}
+        <span>Global classifier: <code class="mono">{{ clf.provider }} / {{ clf.model }}</code> <span class="muted">({{ clf.timeout_ms }} ms · Turn-1 cached)</span></span>
+        <a href="/settings" class="btn-sm">Change in Settings</a>
+        {% else %}
+        <span style="color:hsl(var(--amber-fg))">No classifier model configured yet — Auto Intent will fall back to your <b>default</b> intent until you pick one.</span>
+        <a href="/settings" class="btn-sm btn-primary">Configure in Settings →</a>
+        {% endif %}
+      </div>
+      <p class="sc-help" style="margin:0.25rem 0 0.75rem">
+        Define intents and the model each one routes to. On Turn&nbsp;1 the classifier ranks <b>every</b> intent; the proposed (top) intent picks its model, cached for the conversation.
+      </p>
+      <div class="table-wrap" style="margin-bottom:0.6rem">
+        <div id="scIntentRows"></div>
+      </div>
+      <div class="sc-form-row">
+        <input id="scIntentNewLabel" placeholder="intent label (e.g. code, qa, docs)" style="min-width:13rem" maxlength="64">
+        <button type="button" class="btn-sm btn-primary" onclick="scAddIntent()">+ Add intent</button>
+        <span class="muted" id="scIntentStatus" style="font-size:0.76rem" role="status" aria-live="polite"></span>
+      </div>
+      <div class="sc-form-grid" style="margin-top:0.75rem">
+        <div class="sc-field">
+          <label for="scIntentDefault">Default intent (no-match fallback)</label>
+          <select id="scIntentDefault"></select>
+        </div>
+        <div class="sc-field">
+          <label for="scIntentGate">Margin gate <span class="muted">(0 = off; do not reorder when the top two are within this)</span></label>
+          <input id="scIntentGate" type="number" min="0" max="1" step="0.01" value="{{ '%.2f'|format(sp.margin_gate or 0) }}">
+        </div>
+      </div>
+    </div>
+
     <div class="sc-form-row" style="margin-top:0.85rem">
       <button type="button" class="btn btn-primary btn-sm" id="scSaveModeBtn" onclick="scSaveMode()">Save routing mode</button>
       <span class="muted" id="scModeStatus" style="font-size:0.76rem" role="status" aria-live="polite"></span>
     </div>
   </div>
+
+  {# ── 1b. Recommended rules (auto_intent) — most→least proposed intents ── #}
+  <details class="prou-sect" id="scIntentRecommend" {% if sp.mode != 'auto_intent' %}style="display:none"{% endif %}>
+    <summary>
+      <span class="prou-sect-title">Recommended rules</span>
+      <span class="prou-sect-note-note">most-proposed intents — one click makes them deterministic</span>
+      <span class="chip prou-chip" id="scProposalCount">—</span>
+    </summary>
+    <div class="prou-sect-body">
+      <p class="sc-help">
+        Intents the classifier proposes most often for <b>{{ profile.name }}</b>, sorted most → least. Adding a rule routes that intent deterministically, <i>before</i> the classifier runs, so it becomes a hard rule instead of a per-request guess.
+      </p>
+      <div class="table-wrap" style="margin-bottom:0.5rem">
+        <div id="scIntentProposals"></div>
+      </div>
+      <p class="muted" id="scProposalStatus" style="font-size:0.76rem" role="status" aria-live="polite"></p>
+    </div>
+  </details>
 
   {# ── 2. Ordered Fallback Chain (Pool) ── #}
   <div class="sc-card" style="margin-bottom:1.1rem">
