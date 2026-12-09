@@ -1,6 +1,6 @@
 [project]
 name = "lcp"
-version = "0.6.3"
+version = "0.7.0"
 description = "LCP — self-hosted LLM gateway: route, enforce tool permissions, track costs, manage API keys"
 requires-python = ">=3.11"
 readme = "README.md"

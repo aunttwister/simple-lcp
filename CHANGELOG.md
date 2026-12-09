@@ -5,17 +5,57 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.0] — Auto Intent: ranked user intents as a third Smart Routing mode
+
+### Added
+- **`auto_intent`, a third per-profile Smart Routing mode** (`static` / `auto_tier` /
+  `auto_intent`). The profile supplies its own closed label set as an `intent → model`
+  map plus a `default` intent and an optional `margin_gate` (0 = off). On Turn 1 the
+  shared classifier call returns a percentage for every intent plus a proposed winner;
+  LCP routes to the proposed intent's model and caches the intent per conversation
+  (`x-opencode-session`), mirroring auto_tier stickiness. Classifier failure falls back
+  to the default intent; a near-tie inside the margin gate keeps the static head.
+  Implemented in `dd34d4a`.
+- **Proposal persistence and rule recommendations.** The proposed intent is persisted to
+  `routing_decisions.base_intent` (full ranking in `semantic_json`); cached turns and
+  fallbacks are excluded from counting so one long conversation cannot inflate a
+  proposal. `GET /api/routing/smart/intent-proposals?profile=` returns the most→least
+  proposed intents for one-click `prefer` rules — recommendations only, never auto-added.
+- **`POST /api/routing/smart/intent-test`** — live ranked-intent classification for one
+  profile (`{profile, message}` → proposed intent + full percentage ranking + classifier
+  latency + provider token usage). Read-only; requires the profile to have intents
+  configured. The label set is derived from the profile's own intent map.
+- **Provider token usage on classifier results.** `IntentResult` carries the provider's
+  `usage` block, so per-classification cost is attributable instead of estimated.
+- Chain & Routing tab: third mode card, intent table, default + margin-gate inputs and a
+  Recommended rules panel. Docs: SMART_ROUTING/ARCHITECTURE/API_REFERENCE/README/
+  AGENT_SETUP_GUIDE/OUTLOOK updated to three modes; refreshed routing screenshot.
+- 21 new tests (intent mode, cache/fallback exclusion, endpoint contract); full suite
+  3,639 passed.
+
+### Fixed
+- **Classifier calls sent no `User-Agent`**, and Cloudflare-fronted providers
+  (commandcode*) answer urllib's default `Python-urllib/x.y` with `403 / error 1010`
+  before evaluating auth. All classifier calls now send `simple-lcp/0.7`.
+- **The intent-classifier completion budget starved reasoning models.** The live study
+  against `commandcode2::deepseek/deepseek-v4-flash` measured ~280 reasoning tokens per
+  call (up to 410) against a `40+18n` budget — 6/100 endpoint calls and 7/12 real short
+  requests returned empty content and failed open. Budget is now `250 + 60n` (cap 1000).
+
 ### Changed
-- **Retired the `Smart Provider` routing mode.** Smart Routing now has exactly two
-  per-profile modes: `static` and `auto_tier`. `smart_provider` was a third,
-  weakest-value option (keep step 1's model, pick the cheapest healthy provider)
-  that duplicated what the ordered pool already does via failover. `MODES` is now
-  `("static", "auto_tier")`; `set_profile_smart_config` rejects any other value
-  with `ValueError`, the Chain & Routing tab renders two cards instead of three,
-  and `router.is_enabled` / `routing_status[enabled]` / the profile badge key off
-  `auto_tier` alone. A stored `smart_provider` value from an older build is
-  coerced to `static` on read (fail-safe, no migration needed) — no live profile
-  used it.
+- **Retired the `Smart Provider` routing mode** (`d23bf81`). Smart Routing modes are now
+  the three above; `smart_provider` (keep step 1's model, pick the cheapest healthy
+  provider) duplicated what the ordered pool already does via failover. A stored
+  `smart_provider` value from an older build is coerced to `static` on read — no live
+  profile used it.
+
+### Live verification (100× `commandcode2::deepseek/deepseek-v4-flash`)
+- 8 intents, all mapped to the deepseek-v4-flash intent model on the `l1` profile.
+- 94/100 classified; 92/94 (97.9%) matched the intended label; the 2 misses went to
+  `agentic_multi_step` (defensible). 6/100 failed open (reasoning truncation, fixed above).
+- Latency p50 3.2 s / p95 5.5 s; 284 prompt + 339 completion tokens per call on average;
+  **$0.0246 for the full 100 calls ($0.00025 per classification)** at deepseek-v4-flash
+  rates ($0.15/M in, $0.60/M out, zero cache hits).
 
 ## [0.6.3] — the ACP child's scratch cwd no longer assumes /app
 
