@@ -4,6 +4,10 @@ services:
       context: .
       args:
         WITH_MEMORY: ${WITH_MEMORY:-0}
+        # `cut_prod.py` exports GIT_SHA so the image can name its own commit;
+        # empty on an ordinary `docker compose build`, which only makes the
+        # revision label absent, never the build fail.
+        GIT_SHA: ${GIT_SHA:-}
     container_name: lcp
     restart: unless-stopped
     ports:

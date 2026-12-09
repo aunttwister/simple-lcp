@@ -3,6 +3,14 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
+# ── Which commit is this? ───────────────────────────────────────────────────
+# Inert by default. `cut_prod.py` passes GIT_SHA=<target sha> to the build so a
+# deployed image can answer "what am I?" without asking git — which it cannot
+# do, because the image has no git executable. Without this, a cut can only
+# identify its base by image id, and image ids are not comparable across hosts.
+ARG GIT_SHA=""
+LABEL org.opencontainers.image.revision=$GIT_SHA
+
 # ── curl — required by Google's Antigravity CLI installer, which only runs
 # when the operator switches the Gemini plugin on (src/api/tools/agy_cli.py).
 # The binary itself is NOT baked in: it lands under /app/data/tools/bin.

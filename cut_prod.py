@@ -407,10 +407,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     # ---- 1. BUILD while the old container keeps serving ------------------- #
+    # GIT_SHA makes the image able to name its own commit, which is what lets a
+    # FUTURE cut assert its base. Image ids are not comparable across hosts; a
+    # revision label is.
     log(ctx, "building (old container keeps serving)...")
     b = run(
         ctx,
-        f"docker compose -p {shlex.quote(a.project)} "
+        f"GIT_SHA={shlex.quote(full_sha)} docker compose -p {shlex.quote(a.project)} "
         f"--env-file {shlex.quote(a.env_file)} build",
         timeout=a.build_timeout,
     )
@@ -425,6 +428,25 @@ def main(argv: list[str] | None = None) -> int:
         ctx.receipt["verdict"] = "ABORTED"
         log(ctx, "nothing to cut: the tree already builds to the running image")
         return 1
+
+    # A labelled-but-wrong image is a real defect and blocks the cut. An
+    # unlabelled one is just an older tree whose Dockerfile predates the label,
+    # so it is evidence, not a verdict.
+    label = run(
+        ctx,
+        f"docker image inspect {shlex.quote(a.compose_tag)} --format "
+        f"'{{{{index .Config.Labels \"org.opencontainers.image.revision\"}}}}'",
+    ).stdout.strip()
+    ctx.receipt["built_revision_label"] = label or "(unlabelled)"
+    if label and label != full_sha:
+        if not step(ctx, "built image names the commit being cut", False,
+                    f"label={label[:12]} target={full_sha[:12]}"):
+            ctx.receipt["verdict"] = "ABORTED"
+            return 1
+    elif not label:
+        log(ctx, "note: image carries no revision label (Dockerfile predates GIT_SHA)")
+    else:
+        step(ctx, "built image names the commit being cut", True, label[:12])
 
     if not a.go:
         ctx.receipt["verdict"] = "REHEARSED"
