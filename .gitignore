@@ -66,6 +66,7 @@ qa/*.log
 
 # agent scratch dir — never publish
 work/
+.cut/
 .cut-receipt-*.json
 cut-receipt.json
 cut.log

@@ -298,6 +298,40 @@ facts rather than inventing:
 - **Rebuilding does not require `down`.** `up -d --build` recreates in place; on a deployment that
   is also serving your own inference, `down` is the difference between a few seconds and an outage.
 
+### Cutting a commit into production: `cut_prod.py`
+
+`up -d --build` is the mechanism; `cut_prod.py` is the wrapper that decides whether the new container
+is actually the thing you meant to ship, and puts the old one back when it is not. It is worth using
+when the deployment you are cutting is the one your own agent traffic runs through, because a broken
+recreate takes the tooling that would fix it down with it.
+
+```bash
+# rehearsal: every gate plus a build, no recreate, no traffic change. This is the default.
+./cut_prod.py --target HEAD --marker src/api/refusal.py=is_queueable
+
+# a real cut: add --go
+./cut_prod.py --target HEAD \
+    --marker src/api/refusal.py=is_queueable \
+    --probe ./probe.py --go
+```
+
+It asserts, in this order: clean tree → tree at `--target` → a rollback tag that actually resolves to
+the running image → the build produced a *new* image → health 200 → the **running** container's image
+id matches that build (§14d: compose can recreate from a stale tag) → the required bind mount is the
+production directory (§14f: `/health` cannot see a wrong database) → the shipped bytes contain your
+`--marker` tokens → `--probe` exits 0 → a real completion comes back through the gateway. Any failure
+after the recreate retags the pre-cut image and recreates back, then records the verdict in
+`.cut/CUT-RECEIPT.json`.
+
+Three things it deliberately does NOT do, each of which cost a rolled-back deploy once: `docker stop`
+or `down` (build first, recreate in place), pass a probe through `python3 -c` (multi-line programs get
+mangled — probes are piped on stdin), or trust a rollback tag it did not create itself.
+
+The base commit is read from the **running image**, not from a constant in the script, so a cut aimed
+at a tree that has already moved is refused rather than deploying one thing and recording another.
+`--record-dir` defaults to `<repo>/.cut/`, which is gitignored: the receipt is a local record, not
+something to publish.
+
 ---
 
 ## 8. Licence
