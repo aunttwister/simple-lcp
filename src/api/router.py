@@ -1,9 +1,8 @@
-"""Model routing runtime — 3-mode Smart Routing + health/context checks + decision log.
+"""Model routing runtime — 2-mode Smart Routing + health/context checks + decision log.
 
 Routing modes (configured per profile in ``src/api/smart_routing.py``):
-  1. ``static``         — follow the profile's fallback chain in exact order
-  2. ``smart_provider`` — keep the chain's primary model, pick the healthiest/cheapest provider
-  3. ``auto_tier``      — classify effort once per conversation (low/medium/high) and pick the tier's model
+  1. ``static``    — follow the profile's fallback chain in exact order
+  2. ``auto_tier`` — classify effort once per conversation (low/medium/high) and pick the tier's model
 
 This module exposes the ``CapabilityRouter`` facade, runtime ``RouterComponent``,
 model-id normalization helpers, context-window pre-flight checks, and persisted
@@ -198,12 +197,12 @@ class CapabilityRouter:
 
     def is_enabled(self, config: Optional[object] = None,
                    profile: Optional[str] = None) -> bool:
-        """True when Smart Routing is active (``smart_provider`` or ``auto_tier``) for *profile*."""
+        """True when Smart Routing is active (``auto_tier``) for *profile*."""
         if config is not None and profile:
             try:
                 from .smart_routing import get_profile_smart_config
                 sc = get_profile_smart_config(config, profile)
-                if sc.get("mode") in ("smart_provider", "auto_tier"):
+                if sc.get("mode") == "auto_tier":
                     return True
             except Exception:  # noqa: BLE001
                 pass
@@ -612,7 +611,7 @@ def _status_for_profile(router: CapabilityRouter, config: Optional[object],
         except Exception:  # noqa: BLE001
             pass
     return {
-        "enabled": mode in ("smart_provider", "auto_tier"),
+        "enabled": mode == "auto_tier",
         "mode": mode,
         "policy": mode,
         "min_score": 0.0,

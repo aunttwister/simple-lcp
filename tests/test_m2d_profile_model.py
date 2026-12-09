@@ -312,7 +312,7 @@ def test_the_routing_tab_carries_this_profiles_settings_and_scope(cfg, profiles_
     from src.ui import pages
     html = pages.render_profile_detail_page(cfg, engine, "l2", {"tab": "chain"})
     assert 'data-mode="static"' in html
-    assert 'data-mode="smart_provider"' in html
+    assert 'data-mode="smart_provider"' not in html
     assert 'data-mode="auto_tier"' in html
 
 
@@ -768,10 +768,10 @@ def test_the_card_badge_reads_the_router_not_the_field(cfg, profiles_root):
     two = {"chain": [{"provider": "p", "model": "a"}, {"provider": "p", "model": "b"}]}
 
     on = pages._profile_card(cfg, "l2", two, {}, kind="profile", routing_on=True)
-    assert on["routing_label"] in ("dynamic", "smart provider", "auto tier")
+    assert on["routing_label"] == "auto tier"
     off = pages._profile_card(cfg, "l2", two, {}, kind="profile", routing_on=False)
     assert off["routing_label"] == "static"
 
     single = {"chain": [{"provider": "p", "model": "a"}]}
     only = pages._profile_card(cfg, "l2", single, {}, kind="profile", routing_on=True)
-    assert only["routing_label"] in ("static", "dynamic", "smart provider", "auto tier")
+    assert only["routing_label"] == "static"

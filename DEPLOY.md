@@ -294,7 +294,7 @@ facts rather than inventing:
   then `git pull && docker compose -f … up -d --build`. Migrations run on start. Alembic `042` is
   one-way (it drops 23 retired benchmark/MDM tables and generalizes `provider_types`), so keep the
   pre-upgrade backup for rollback. Profiles that used legacy Arena/Intent routing safely default to
-  `static` until you select `Smart Provider` or `Auto Tier` in the UI.
+  `static` until you select `Auto Tier` in the UI.
 - **Rebuilding does not require `down`.** `up -d --build` recreates in place; on a deployment that
   is also serving your own inference, `down` is the difference between a few seconds and an outage.
 

@@ -78,7 +78,7 @@ Optional client headers:
 | `GET` | `/api/routing/smart` | Global classifier config, per-profile 3-mode configs, and selectable `(provider, model)` list. |
 | `POST` | `/api/routing/smart/classifier` | Save global classifier (`provider`, `model`, `timeout_ms`). |
 | `POST` | `/api/routing/smart/test` | Live-test the global classifier on a sample prompt (`{"prompt": "..."}`). |
-| `POST` | `/api/routing/smart/profile` | Set a profile's mode (`static` / `smart_provider` / `auto_tier`) and tier map. |
+| `POST` | `/api/routing/smart/profile` | Set a profile's mode (`static` / `auto_tier`) and tier map. |
 | `GET` | `/api/routing/status` | Routing snapshot including `per_profile` modes and recent `routing_decisions`. |
 | `POST` | `/api/routing/rules` | Save deterministic `prefer` / `block` rules. |
 | `GET` / `POST` | `/api/settings` | Read or update gateway runtime settings (cost-cache TTL, stream admission limits). |

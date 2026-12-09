@@ -1,17 +1,16 @@
 # Smart Routing Guide
 
-`simple-lcp` replaces brittle benchmark tables and local embedding models with a transparent **3-mode Smart Routing** system configured per profile.
+`simple-lcp` replaces brittle benchmark tables and local embedding models with a transparent **2-mode Smart Routing** system configured per profile.
 
 ---
 
-## 1. The Three Modes
+## 1. The Two Modes
 
 Choose a mode per profile on **Profiles → `<profile>` → Chain & Routing**:
 
 | Mode | Extra AI Call? | How it picks the step | Best for |
 |---|---|---|---|
 | **Static** | None | Follows your ordered chain from step #1 down, failing over on errors/timeouts. | Deterministic workloads, single-model lanes, strict compliance |
-| **Smart Provider** | None | Keeps step #1's **model**, skips unhealthy/tripped providers, applies deterministic `prefer`/`block` rules, and picks the healthiest & cheapest provider serving that model. | Multi-provider redundancy (e.g., Direct API + OpenRouter + local mirror) |
 | **Auto Tier** | 1 tiny call on Turn 1 | Classifies the prompt's effort level (`trivial` · `standard` · `complex`) via your global classifier model, caches the tier for the conversation, and routes to the model mapped to that tier. | Cost optimization across mixed daily chat, coding, and deep reasoning |
 
 > Every mode respects the **circuit breaker**, **context-window pre-flight checks**, and **automatic chain failover**. Even if a classifier fails or times out, routing fails open to `standard` (or step #1) — never breaking inference.

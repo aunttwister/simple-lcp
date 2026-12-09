@@ -102,14 +102,12 @@ def _profile_card(config, name, pcfg, budgets, agent="", kind="profile",
             smart_mode = ""
         if smart_mode == "auto_tier":
             routing_effective = "auto tier"
-        elif smart_mode == "smart_provider":
-            routing_effective = "smart provider"
         elif smart_mode == "static":
             routing_effective = "static"
         elif len(chain) <= 1:
             routing_effective = "static"
         elif routing_on is not None:
-            routing_effective = "smart provider" if routing_on else "static"
+            routing_effective = "auto tier" if routing_on else "static"
         elif routing:
             routing_effective = routing
         else:

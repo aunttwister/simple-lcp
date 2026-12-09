@@ -64,8 +64,7 @@
       if (d && d.ok) {
         var pill = el('scModePill');
         if (pill) {
-          pill.textContent = currentMode === 'auto_tier' ? 'Auto Tier (AI)'
-            : (currentMode === 'smart_provider' ? 'Smart Provider' : 'Static Fallback');
+          pill.textContent = currentMode === 'auto_tier' ? 'Auto Tier (AI)' : 'Static Fallback';
           pill.classList.toggle('on', currentMode !== 'static');
         }
         say(st, 'Saved — applies to new requests immediately.', true);

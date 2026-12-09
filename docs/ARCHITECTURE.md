@@ -46,9 +46,8 @@ flowchart LR
 1. **Authentication (`src/api/key_manager.py`):** When `auth_required` is enabled on a profile, the bearer key (`lcp-...`) is SHA-256 matched against `api_keys`, checked for expiry/revocation, profile allowlist, and per-key spend limit. Admin session cookies never authorize proxy calls.
 2. **Budget enforcement (`src/server/handler.py`):** Active budgets with `action="block"` matching the profile, key, or global scope reject over-cap requests with HTTP `429` before any upstream call is made.
 3. **Tool policy enforcement (`src/api/request_pipeline.py`):** Any tool named in the profile's `forbidden_tools` list is stripped from the outbound `tools` array and recorded on the request row (`tools_blocked`).
-4. **3-Mode Smart Routing (`src/api/router.py`, `src/api/smart_routing.py`):**
+4. **2-Mode Smart Routing (`src/api/router.py`, `src/api/smart_routing.py`):**
    - `static`: walks the profile's chain in exact configured order.
-   - `smart_provider`: keeps step #1's model, filters out tripped/dead providers via the circuit breaker, applies deterministic `prefer`/`block` rules, and ranks healthy providers by health then unit price.
    - `auto_tier`: classifies Turn 1 effort (`trivial` / `standard` / `complex`) via the global classifier configured in **Settings**, caches the tier per `(profile, conversation_id)` in a bounded LRU cache, and routes to the model mapped to that tier (with full chain failover behind it).
 5. **Context pre-flight (`src/api/router.py`):** Counts tokens (using cached `tiktoken` vocabularies) and checks against `config.model_limits[model].context_window` minus an 8,192-token output reserve.
 6. **Wire translation (`src/api/wire_anthropic.py`):** Automatically translates OpenAI chat-completions bodies and SSE streams to/from the Anthropic Messages API (`/messages`) when targeting Claude models, while streaming OpenAI-compatible providers natively.

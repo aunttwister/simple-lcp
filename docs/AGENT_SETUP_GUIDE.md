@@ -19,7 +19,7 @@ Before running any commands, confirm these four facts with your owner (infer def
    - Local inference servers (Ollama, vLLM, llama.cpp) — note the host IP/CIDR (e.g. `192.168.1.50:11434` → `192.168.1.0/24`) because the SSRF guard blocks private ranges unless explicitly allowlisted.
 3. **Desired profiles & routing style:**
    - Default suggestion: `main` (daily driver), `coder` (coding + Auto Tier), and `fast` (cheap/local utility lane).
-   - Confirm whether the owner wants **Static**, **Smart Provider**, or **Auto Tier** routing and whether any profile needs a **monthly hard budget cap (429)** or **forbidden tools list**.
+   - Confirm whether the owner wants **Static** or **Auto Tier** routing and whether any profile needs a **monthly hard budget cap (429)** or **forbidden tools list**.
 4. **Access & SSO:**
    - Local break-glass admin token only *(default)*, or per-instance OIDC SSO (requires all 5 OIDC variables in `.env.prod-oidc` / `.env.staging-oidc`).
 
@@ -188,7 +188,7 @@ curl -sf -X POST "$BASE/api/routing/smart/test" \
   -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"prompt": "Design a zero-downtime SQLite schema migration strategy"}'
 
-# Step C: Enable Auto Tier (or smart_provider) on the profile
+# Step C: Enable Auto Tier on the profile
 curl -sf -X POST "$BASE/api/routing/smart/profile" \
   -H "$AUTH" -H "Content-Type: application/json" \
   -d '{
@@ -273,7 +273,7 @@ Finish your setup with a concise handoff message containing:
 
 1. **Dashboard URL:** `http://localhost:8734` (log in at `/admin` using `LCP_ADMIN_TOKEN` stored in `<path-to-.env>`).
 2. **Configured Providers:** table of provider name, type, models, and live test status.
-3. **Configured Profiles:** table of profile name, endpoint URL (`/<profile>/v1`), routing mode (`Static` / `Smart Provider` / `Auto Tier`), budget cap, and client key prefix.
+3. **Configured Profiles:** table of profile name, endpoint URL (`/<profile>/v1`), routing mode (`Static` / `Auto Tier`), budget cap, and client key prefix.
 4. **Backup Reminder:** remind the owner that `/app/data` (specifically `costs.db`) plus `LCP_SECRET_KEY` in `.env` are the entire state to back up.
 
 ---

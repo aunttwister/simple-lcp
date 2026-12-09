@@ -1,5 +1,5 @@
 {#- Unified Chain & Smart Routing tab:
-    3 crystal-clear modes (Static · Smart Provider · Auto Tier), ordered fallback
+    2 crystal-clear modes (Static · Auto Tier), ordered fallback
     pool, deterministic prefer/block rules, and recent routing decisions. -#}
 {% if tab == 'chain' %}
 {% set sp = smart.profile %}
@@ -20,7 +20,7 @@
     <div class="sc-card-head">
       <h3 class="sc-card-title">Routing Mode</h3>
       <span class="sc-pill {% if sp.mode != 'static' %}on{% endif %}" id="scModePill">
-        {% if sp.mode == 'auto_tier' %}Auto Tier (AI){% elif sp.mode == 'smart_provider' %}Smart Provider{% else %}Static Fallback{% endif %}
+        {% if sp.mode == 'auto_tier' %}Auto Tier (AI){% else %}Static Fallback{% endif %}
       </span>
     </div>
 
@@ -28,10 +28,6 @@
       <button type="button" class="sc-mode-opt{% if sp.mode == 'static' %} active{% endif %}" data-mode="static" onclick="scSelectMode('static')">
         <span class="sc-mode-name">Static</span>
         <span class="sc-mode-desc">Strict top-to-bottom pool order. Automatic failover on errors or timeouts.</span>
-      </button>
-      <button type="button" class="sc-mode-opt{% if sp.mode == 'smart_provider' %} active{% endif %}" data-mode="smart_provider" onclick="scSelectMode('smart_provider')">
-        <span class="sc-mode-name">Smart Provider</span>
-        <span class="sc-mode-desc">Keep step #1's model, pick the cheapest healthy provider + apply deterministic rules. Zero AI calls.</span>
       </button>
       <button type="button" class="sc-mode-opt{% if sp.mode == 'auto_tier' %} active{% endif %}" data-mode="auto_tier" onclick="scSelectMode('auto_tier')">
         <span class="sc-mode-name">Auto Tier</span>

@@ -418,7 +418,7 @@ class SettingsEndpoints:
             route_by = (body.get("route_by") or "").strip().lower()
             if route_by not in settings.ROUTE_BY_ALL_ACCEPTED:
                 self._send_json(
-                    {"error": "route_by must be static | smart_provider | auto_tier"}, 400)
+                    {"error": "route_by must be static | intent | arena | rules"}, 400)
                 return
             settings.set_route_by(route_by, profile=profile)
         if "enabled" in body:

@@ -44,7 +44,7 @@ Everything in the app is either **that**, or a view over what happened.
 |---|---|
 | `chain` | the ordered `(provider, model)` steps this profile may use — the order is the static fallback order |
 | `routing` | `static` (walk this chain in order) or `dynamic` (let the router score it); absent means inherit the gateway switch. See [Routing](#routing) |
-| routing mode | the Smart Routing mode for this profile — `static`, `smart_provider` (cheapest healthy provider serving the step-1 model), or `auto_tier` (Turn-1 effort classification). Set on **Chain & Routing** |
+| routing mode | the Smart Routing mode for this profile — `static` or `auto_tier` (Turn-1 effort classification). Set on **Chain & Routing** |
 | `breaker` | circuit-breaker thresholds applied to this profile's own pool |
 | `permissions` | per-profile tool policy, applied on the request path |
 | `budget` / `alerts` | per-profile and global spend caps and webhook alerts |
@@ -195,10 +195,9 @@ utilisation. **Configure** opens the profile's three tabs.
 
 ![Profile — Chain & Routing](docs/screenshots/10-profile-routing.png)
 
-- **Routing mode** — three cards, one per mode: **Static** (strict top-to-bottom order, fail on
-  error), **Smart Provider** (keep step 1's model, pick the cheapest healthy provider that serves
-  it, apply deterministic rules — zero AI calls), **Auto Tier** (a Turn-1 classifier labels the
-  effort `trivial` / `standard` / `complex` and maps it onto the pool).
+- **Routing mode** — two cards, one per mode: **Static** (strict top-to-bottom order, fail on
+  error) and **Auto Tier** (a Turn-1 classifier labels the effort `trivial` / `standard` /
+  `complex` and maps it onto the pool).
 - **Ordered model pool** — the fallback chain as a table, with move up/down and remove, and an
   add-step form listing the models each provider declares. Order is priority; everything below the
   active step is failover.
@@ -314,10 +313,9 @@ auth -> strip tools -> cache check -> smart routing -> provider chain -> calcula
 
 ## Routing
 
-Three modes, chosen per profile on **Profiles → `<name>` → Chain & Routing**.
+Two modes, chosen per profile on **Profiles → `<name>` → Chain & Routing**.
 
 - **Static** — walk the profile's chain in exact order, falling back on errors or timeouts.
-- **Smart Provider** — keep the chain's primary model, automatically pick the healthiest/cheapest provider serving it, and apply any deterministic prefer/block rules. Zero extra AI calls.
 - **Auto Tier** — classify request effort (`trivial` · `standard` · `complex`) once on Turn 1 using the global **Routing classifier** configured in **Settings**, cache the tier for the conversation, and route to the model mapped to that tier.
 
 Circuit-breaker state and context-window pre-flight checks apply throughout — degraded providers are probed, dead ones are skipped.
@@ -614,7 +612,7 @@ suite on Python 3.11 and 3.12 — see `.github/workflows/ci.yml`, which also val
 | **[DEPLOY.md](DEPLOY.md)** | Operators | Docker Quickstart, Native/systemd, Estate bind-mounts, OIDC SSO, SSRF allowlisting, pre-042 migration/backup/rollback, failure-mode table |
 | **[docs/AGENT_SETUP_GUIDE.md](docs/AGENT_SETUP_GUIDE.md)** | AI agents setting up for owners | Preflight discovery, safe secret generation, HTTP API provisioning, client wiring, verification checklist, hard security guardrails |
 | **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Engineers | Entity model, request lifecycle, wire translation, 14-table SQLite schema, `src/server/api/` module map, security boundaries |
-| **[docs/SMART_ROUTING.md](docs/SMART_ROUTING.md)** | Operators | Deep guide to `Static`, `Smart Provider`, and `Auto Tier`, global classifier setup, Turn-1 caching, and troubleshooting |
+| **[docs/SMART_ROUTING.md](docs/SMART_ROUTING.md)** | Operators | Deep guide to `Static` and `Auto Tier`, global classifier setup, Turn-1 caching, and troubleshooting |
 | **[docs/API_REFERENCE.md](docs/API_REFERENCE.md)** | Integrators | Proxy endpoints (`/<profile>/v1/...`), admin APIs, Smart Routing APIs, and `GET /api/status/bar` for Quickshell/Waybar widgets |
 | **[docs/OUTLOOK_AND_ROADMAP.md](docs/OUTLOOK_AND_ROADMAP.md)** | Maintainers & users | Positioning, distribution tracks, Linux/Omarchy desktop integration vision, and roadmap |
 | **[docs/component-runtime.md](docs/component-runtime.md)** | Contributors | Declarative topological Component Runtime contract |

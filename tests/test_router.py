@@ -66,7 +66,7 @@ def test_is_enabled_and_select_step_static_vs_smart(tmp_path):
         raw={
             "dynamic_routing": {
                 "smart_profiles": {
-                    "smart_prof": {"mode": "smart_provider"},
+                    "smart_prof": {"mode": "auto_tier"},
                 }
             }
         },
@@ -77,7 +77,7 @@ def test_is_enabled_and_select_step_static_vs_smart(tmp_path):
     assert router.is_enabled(cfg, "static_prof") is False
     assert router.is_enabled(cfg, "smart_prof") is True
 
-    # Simulate p1 unhealthy -> smart_provider promotes p2
+    # Simulate p1 unhealthy -> auto_tier (single distinct model) promotes p2
     router._provider_available = lambda step, profile=None, config=None: step["provider"] == "p2"
     chain = list(cfg.profiles["smart_prof"]["chain"])
     reordered = router.select_step(
@@ -94,5 +94,5 @@ def test_is_enabled_and_select_step_static_vs_smart(tmp_path):
 
     status = routing_status(cfg)
     assert status["enabled"] is True
-    assert status["per_profile"]["smart_prof"]["mode"] == "smart_provider"
+    assert status["per_profile"]["smart_prof"]["mode"] == "auto_tier"
     assert status["per_profile"]["static_prof"]["mode"] == "static"

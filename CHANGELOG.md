@@ -3,6 +3,20 @@
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+- **Retired the `Smart Provider` routing mode.** Smart Routing now has exactly two
+  per-profile modes: `static` and `auto_tier`. `smart_provider` was a third,
+  weakest-value option (keep step 1's model, pick the cheapest healthy provider)
+  that duplicated what the ordered pool already does via failover. `MODES` is now
+  `("static", "auto_tier")`; `set_profile_smart_config` rejects any other value
+  with `ValueError`, the Chain & Routing tab renders two cards instead of three,
+  and `router.is_enabled` / `routing_status[enabled]` / the profile badge key off
+  `auto_tier` alone. A stored `smart_provider` value from an older build is
+  coerced to `static` on read (fail-safe, no migration needed) — no live profile
+  used it.
+
 ## [0.6.3] — the ACP child's scratch cwd no longer assumes /app
 
 Second half of the same CI breakage: 20 agy tests still failed with
@@ -92,7 +106,7 @@ image production has been running — and with the README's own UI-tour screensh
 ### Added
 - **3-mode Smart Routing (`src/api/smart_routing.py`)** replacing legacy benchmark/LMArena/embedding routing:
   - **Static** — strict ordered fallback chain.
-  - **Smart Provider** — keeps step #1's model, picks the healthiest & cheapest provider, and applies deterministic prefer/block rules with zero extra AI calls.
+  - **~~Smart Provider~~** *(retired — Smart Routing is now two modes, `static` + `auto_tier`; see [Unreleased])* — kept step #1's model, picked the healthiest & cheapest provider, and applied deterministic prefer/block rules with zero extra AI calls.
   - **Auto Tier** — classifies Turn 1 effort (`trivial` / `standard` / `complex`) using a single global classifier configured in **Settings** (with SSRF check, live Test UI, and bounded Turn-1 per-conversation LRU cache) and routes to the model mapped per tier on the profile.
   - Endpoints: `GET /api/routing/smart`, `POST /api/routing/smart/classifier`, `POST /api/routing/smart/test`, `POST /api/routing/smart/profile`.
 - **Entity-first 6-page UI & design system overhaul:**
@@ -112,7 +126,7 @@ image production has been running — and with the README's own UI-tour screensh
 ### Removed / Breaking (Migration Notes)
 - **Alembic `042` (one-way):** Drops 23 obsolete tables (`arena_*`, `model_ratings`, `rating_*`, `taxonomy_map`, `intent_taxonomies`, `mi_*`, `model_capabilities`, `routing_judgments`, `setup_state`, `users`, `teams`) and rebuilds `audit_logs` cleanly without dangling FKs. **Take an online SQLite `.backup` before upgrading from pre-`042`.**
 - Deleted 22 retired benchmark/LMArena/LiveBench/MDM/old-classifier Python modules, 24 dead templates, and 16 obsolete scripts.
-- Profiles that previously used legacy `arena` or `intent` routing safely default to `static` on cutover until `Smart Provider` or `Auto Tier` is selected in the UI.
+- Profiles that previously used legacy `arena` or `intent` routing safely default to `static` on cutover until `Auto Tier` is selected in the UI.
 
 ---
 

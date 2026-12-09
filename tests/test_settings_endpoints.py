@@ -201,14 +201,14 @@ class TestSettingsApi:
     def test_routing_status_api(self, engine, mock_config):
         init_settings(engine)
         mock_config.raw["dynamic_routing"] = {
-            "smart_profiles": {"l2": {"mode": "smart_provider"}}
+            "smart_profiles": {"l2": {"mode": "auto_tier"}}
         }
         h = TestHandler(path="/api/routing/status", engine=engine)
         h.config = mock_config
         h.do_GET()
         body = _json_body(h)
         assert body["enabled"] is True
-        assert body["per_profile"]["l2"]["mode"] == "smart_provider"
+        assert body["per_profile"]["l2"]["mode"] == "auto_tier"
         assert "classifier" in body
         assert "recent_decisions" in body
 
@@ -360,7 +360,7 @@ class TestSettingsApi:
     def test_routing_status_per_profile(self, engine, mock_config):
         init_settings(engine)
         mock_config.raw["dynamic_routing"] = {
-            "smart_profiles": {"l2": {"mode": "smart_provider"}}
+            "smart_profiles": {"l2": {"mode": "auto_tier"}}
         }
         h = TestHandler(path="/api/routing/status?profile=l2", engine=engine)
         h.config = mock_config
@@ -368,7 +368,7 @@ class TestSettingsApi:
         body = _json_body(h)
         assert body["profile"] == "l2"
         assert body["enabled"] is True
-        assert body["mode"] == "smart_provider"
+        assert body["mode"] == "auto_tier"
         assert "rules" in body
 
     def test_routing_status_has_per_profile_map(self, engine, mock_config):

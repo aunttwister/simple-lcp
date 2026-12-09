@@ -1,4 +1,4 @@
-"""Unit tests for 3-mode Smart Routing (Static · Smart Provider · Auto Tier)."""
+"""Unit tests for 2-mode Smart Routing (Static · Auto Tier)."""
 
 from unittest.mock import MagicMock, patch
 
@@ -116,13 +116,10 @@ def test_resolve_smart_chain_modes_and_turn1_cache(tmp_path):
     handled, res = sr.resolve_smart_chain(router, chain, [{"role": "user", "content": "hi"}], None, "l2", cfg)
     assert handled is True and res is None
 
-    # 2. Smart Provider mode -> keeps step #1 model, zero classifier calls
-    sr.set_profile_smart_config(cfg, "l2", "smart_provider")
-    with patch("src.api.smart_routing.classify_effort") as mock_clf:
-        handled, res = sr.resolve_smart_chain(router, chain, [{"role": "user", "content": "hi"}], None, "l2", cfg)
-        assert handled is True
-        assert res[0]["model"] == "deepseek-v4-pro"
-        mock_clf.assert_not_called()
+    # 2. The retired `smart_provider` mode must be rejected outright.
+    import pytest
+    with pytest.raises(ValueError):
+        sr.set_profile_smart_config(cfg, "l2", "smart_provider")
 
     # 3. Auto Tier mode -> calls classifier ONCE on Turn 1, reuses cache on Turn 2
     sr.set_profile_smart_config(
@@ -161,8 +158,9 @@ def test_ui_renders_settings_classifier_and_profile_3_modes(tmp_path):
     assert "scTestPrompt" in settings_html
 
     profile_html = pages.render_profile_detail_page(cfg, engine, "l2", {"tab": "chain"})
-    assert "Smart Provider" in profile_html
+    assert "Static" in profile_html
     assert "Auto Tier" in profile_html
+    assert "Smart Provider" not in profile_html
     assert "scTierTrivial" in profile_html
     assert "scTierComplex" in profile_html
 

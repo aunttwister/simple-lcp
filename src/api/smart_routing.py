@@ -1,17 +1,14 @@
-"""Smart Routing — 3-mode Deterministic Smart Chains + Turn-1 Effort Classifier.
+"""Smart Routing — 2-mode Deterministic Smart Chains + Turn-1 Effort Classifier.
 
-Three clean, mutually exclusive routing modes per profile:
-  * ``static``         — walk the profile's ordered pool strictly top-to-bottom.
-  * ``smart_provider`` — keep the target model (step #1 or a matching deterministic
-                         prefer rule), and pick the cheapest healthy provider in
-                         the pool that serves it. Zero extra AI calls.
-  * ``auto_tier``      — on Turn 1 of a conversation, send one tiny non-streaming
-                         chat.completions call to a configured fast/cheap provider
-                         already registered in LCP to classify effort into
-                         ``trivial | standard | complex``, cache that tier for the
-                         conversation (protecting prompt-cache hits), map it to
-                         the profile's chosen model for that tier, and pick the
-                         cheapest healthy provider serving it.
+Two clean, mutually exclusive routing modes per profile:
+  * ``static``    — walk the profile's ordered pool strictly top-to-bottom.
+  * ``auto_tier`` — on Turn 1 of a conversation, send one tiny non-streaming
+                    chat.completions call to a configured fast/cheap provider
+                    already registered in LCP to classify effort into
+                    ``trivial | standard | complex``, cache that tier for the
+                    conversation (protecting prompt-cache hits), map it to
+                    the profile's chosen model for that tier, and pick the
+                    cheapest healthy provider serving it.
 
 Configuration lives in ``config.raw["dynamic_routing"]`` (already persisted by
 ``config.save()`` in the DB-backed ``settings`` table), so no new migration is
@@ -48,7 +45,7 @@ from .message_norm import _content_text, _extract_intent_text
 
 logger = get_logger("lcp.smart_routing")
 
-MODES = ("static", "smart_provider", "auto_tier")
+MODES = ("static", "auto_tier")
 TIERS = ("trivial", "standard", "complex")
 DEFAULT_TIMEOUT_MS = 1500
 MIN_TIMEOUT_MS = 200
@@ -514,7 +511,7 @@ def resolve_smart_chain(
     conversation_id: Optional[str] = None,
     engine: Any = None,
 ) -> tuple[bool, Optional[list[dict]]]:
-    """Handle ``static`` / ``smart_provider`` / ``auto_tier`` when explicitly configured.
+    """Handle ``static`` / ``auto_tier`` when explicitly configured.
 
     Returns ``(handled, reordered_chain)``. When ``handled`` is False, the profile
     has no explicit Smart Routing config yet and the caller may fall through to
@@ -621,10 +618,6 @@ def resolve_smart_chain(
                         target_model = avail[0]["model"]
                         if mapped:
                             note += f"; mapped model {mapped!r} not in active pool, using {target_model}"
-        else:
-            # smart_provider: keep step #1's model, optimize which healthy provider serves it.
-            target_model = avail[0]["model"]
-            note = f"Smart provider optimization for {target_model}"
     else:
         note = f"Matched deterministic rule ({signal_tag}) -> {target_model}"
 

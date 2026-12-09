@@ -106,11 +106,11 @@ def test_smart_routing_http_endpoints_roundtrip(tmp_path):
     first_prof = next(iter(cfg.profiles.keys()))
     h3 = _Handler("/api/routing/smart/profile", "POST", engine=engine, config=cfg, body={
         "profile": first_prof,
-        "mode": "smart_provider",
+        "mode": "auto_tier",
     })
     h3.do_POST()
     assert _status_of(h3) == 200
-    assert _json_of(h3)["smart"]["mode"] == "smart_provider"
+    assert _json_of(h3)["smart"]["mode"] == "auto_tier"
 
 
 def test_generalized_provider_types_and_clean_boot_tables(tmp_path):
