@@ -106,6 +106,8 @@
 <!-- ── Detail panel (column 3): a permanent lane. Clicks in column 2 swap its
      content; it never closes on its own and column 2 never re-flows. ── -->
 <aside class="detail-panel" id="detailPanel" aria-label="Detail panel">
+  <div class="dp-resizer" id="dpResizer" role="separator" aria-orientation="vertical"
+       aria-label="Resize detail panel" title="Drag to resize — double-click to reset"></div>
   <div class="dp-header">
     <span class="dp-title" id="dpTitle">Details</span>
     <button class="modal-close dialog-close" onclick="closeDetail()" aria-label="Clear detail panel">✕</button>

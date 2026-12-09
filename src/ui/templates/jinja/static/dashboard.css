@@ -3489,6 +3489,41 @@ body.dp-resizing { user-select: none; cursor: col-resize; }
   font-variant-numeric: tabular-nums; vertical-align: top;
 }
 .dp-table td:last-child, .dp-table th:last-child { text-align: right; }
+/* ── A breakdown table fits the lane at EVERY width it can be dragged to ──
+   Measured before this rule: the By-provider table rendered 547px wide inside
+   a 336px body (211px past the lane, Prompt column off-screen) because ONE cell
+   held a comma-joined chain of six provider ids, and five padded columns with
+   nowrap headers cannot fit a 380px lane at all. Cells wrap, numeric columns
+   right-align, and below ~290px of content width the table restacks as
+   labelled blocks from each cell's data-label (emitted by _table()). */
+#detailPanel .dp-body { container-type: inline-size; }
+.dp-table th, .dp-table td { padding: 0.3rem 0.35rem; }
+.dp-table th:first-child, .dp-table td:first-child { padding-left: 0; }
+.dp-table td { overflow-wrap: anywhere; }
+.dp-table .dp-num { text-align: right; }
+.dp-table th:last-child, .dp-table td:last-child { padding-right: 0; }
+.dp-more { color: hsl(var(--muted-foreground)); white-space: nowrap; }
+@container (max-width: 290px) {
+  .dp-table thead { display: none; }
+  .dp-table, .dp-table tbody, .dp-table tr, .dp-table td { display: block; width: auto; }
+  .dp-table tr {
+    border: 1px solid hsl(var(--card-border)); border-radius: var(--radius);
+    padding: 0.35rem 0.45rem; margin-bottom: 0.35rem;
+    background: hsl(var(--secondary) / 0.25);
+  }
+  .dp-table td {
+    border: none; padding: 0.1rem 0; display: flex;
+    justify-content: space-between; gap: 0.5rem; text-align: right;
+    overflow-wrap: anywhere;
+  }
+  .dp-table td::before {
+    content: attr(data-label); flex: 0 0 auto; text-align: left;
+    color: hsl(var(--muted-foreground)); font-size: 0.625rem;
+    text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .dp-table td.dp-empty { display: block; text-align: center; }
+  .dp-table td.dp-empty::before { content: none; }
+}
 .dp-empty { color: hsl(var(--muted-foreground)); text-align: center; padding: 0.75rem 0.5rem; }
 .dp-flag {
   font-size: 0.5625rem; font-weight: 600; color: hsl(var(--amber-fg));

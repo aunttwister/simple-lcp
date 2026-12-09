@@ -63,19 +63,101 @@ function closeDetail() {
   }
 }
 
-function _table(headers, rows) {
+/* One table shape for every breakdown, with the lane's constraints built in:
+   - every cell carries data-label, so the table can restack as labelled blocks
+     when the panel is dragged narrow (see the @container rule on .dp-table);
+   - columns from `numFrom` on are NUMERIC: right-aligned header and cells
+     (house rule — numeric columns right-align, headers included);
+   - wrapping is allowed inside name cells, so a long identifier can never
+     dictate a table wider than the lane. */
+/* ── Column-3 drag handle (file-explorer splitter) ────────────────────────
+   The lane is the SAME component the conversations and models pages use, so it
+   takes the same handle: pull the inner edge to resize, double-click to reset.
+   The dragged width rides --dp-width on <body> (CSS: var(--dp-width,
+   var(--detail-width))) and is stored under ONE key shared by every page that
+   shows the lane — a width chosen here is the width the other panels open with.
+   Clamped to 280..760px AND <= 60% of the viewport so a drag can never collapse
+   the lane to nothing or cover column 2. Below 1100px the lane is a slide-over
+   and the handle does nothing. */
+(function dpResizer() {
+  var handle = document.getElementById('dpResizer');
+  if (!handle) return;
+  var KEY = 'lcp-detail-width';
+  var MIN_W = 280, MAX_W = 760;
+  var desktop = window.matchMedia('(min-width: 1100px)');
+  var dragging = false;
+
+  function clamp(px) {
+    return Math.max(MIN_W, Math.min(px, Math.min(window.innerWidth * 0.6, MAX_W)));
+  }
+  function setWidth(px, persist) {
+    var w = clamp(px);
+    document.body.style.setProperty('--dp-width', w + 'px');
+    if (persist) { try { localStorage.setItem(KEY, String(w)); } catch (e) { /* private mode */ } }
+  }
+  try {
+    var saved = parseInt(localStorage.getItem(KEY) || '', 10);
+    if (saved && desktop.matches) setWidth(saved, false);
+  } catch (e) { /* private mode */ }
+
+  handle.addEventListener('pointerdown', function(ev) {
+    if (!desktop.matches) return;   /* slide-over below 1100px: no drag */
+    dragging = true;
+    handle.classList.add('dragging');
+    handle.setPointerCapture(ev.pointerId);
+    document.body.classList.add('dp-resizing');
+  });
+  handle.addEventListener('pointermove', function(ev) {
+    if (dragging) setWidth(window.innerWidth - ev.clientX, false);
+  });
+  handle.addEventListener('pointerup', function(ev) {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove('dragging');
+    try { handle.releasePointerCapture(ev.pointerId); } catch (e) { /* already released */ }
+    document.body.classList.remove('dp-resizing');
+    setWidth(window.innerWidth - ev.clientX, true);
+  });
+  handle.addEventListener('dblclick', function() {
+    document.body.style.removeProperty('--dp-width');
+    try { localStorage.removeItem(KEY); } catch (e) { /* private mode */ }
+  });
+})();
+
+function _table(headers, rows, numFrom) {
+  var numericFrom = (typeof numFrom === 'number') ? numFrom : headers.length;
+  function cls(i) { return i >= numericFrom ? ' class="dp-num"' : ''; }
   var h = '<table class="dp-table"><thead><tr>';
-  headers.forEach(function(x) { h += '<th>' + esc(x) + '</th>'; });
+  headers.forEach(function(x, i) {
+    h += '<th' + cls(i) + ' data-label="' + esc(x) + '">' + esc(x) + '</th>';
+  });
   h += '</tr></thead><tbody>';
   if (!rows.length) {
-    h += '<tr><td colspan="' + headers.length + '" class="dp-empty">No data in this period</td></tr>';
+    h += '<tr><td colspan="' + headers.length + '" class="dp-empty" data-label="">No data in this period</td></tr>';
   }
   rows.forEach(function(r) {
     h += '<tr>';
-    r.forEach(function(c) { h += '<td>' + c + '</td>'; });
+    r.forEach(function(c, i) {
+      var label = headers[i] == null ? '' : headers[i];
+      h += '<td' + cls(i) + ' data-label="' + esc(label) + '">' + c + '</td>';
+    });
     h += '</tr>';
   });
   return h + '</tbody></table>';
+}
+
+/* A provider cell is normally one name. On a handful of ledger rows the
+   provider column holds a whole comma-joined chain
+   ("commandcode2,commandcode,opencode,deepseek", 45 chars) — printed raw it
+   forced its column to 284px and pushed the By-provider table 211px past a
+   380px lane, so the Prompt column sat off-screen. Show the first two names
+   plus a count; the full list stays in the title. */
+function _provCell(name) {
+  var raw = (name == null) ? '' : String(name);
+  var parts = raw.split(',').map(function(s) { return s.trim(); }).filter(Boolean);
+  if (parts.length <= 2) return '<span class="dp-name" title="' + esc(raw) + '">' + esc(raw) + '</span>';
+  return '<span class="dp-name" title="' + esc(raw) + '">' + esc(parts.slice(0, 2).join(', '))
+       + ' <span class="dp-more">+' + (parts.length - 2) + ' more</span></span>';
 }
 
 function _costHtml() {
@@ -89,18 +171,18 @@ function _costHtml() {
     ['Subscription (est. value)', fmtMoney(t.subs), (t.total > 0 ? (t.subs/t.total*100).toFixed(1) : '0.0') + '%'],
     ['Local (synthetic)', fmtMoney(t.local), (t.total > 0 ? (t.local/t.total*100).toFixed(1) : '0.0') + '%'],
     ['<strong>Total</strong>', '<strong>' + fmtMoney(t.total) + '</strong>', '100%']
-  ]);
+  ], 1);
   h += '<div class="dp-subhead">By provider</div>';
   h += _table(['Provider', 'Model', 'Requests', 'Cost'],
     breakdown.cost.providers.map(function(p) {
-      return [esc(p.provider), esc(FAMILY_LABEL[p.family] || p.family),
+      return [_provCell(p.provider), esc(FAMILY_LABEL[p.family] || p.family),
               fmtTok(p.reqs), fmtMoney(p.cost)];
-    }));
+    }), 2);
   h += '<div class="dp-subhead">By profile</div>';
   h += _table(['Profile', 'Requests', 'Cost'],
     breakdown.cost.profiles.map(function(p) {
       return [esc(p.profile), fmtTok(p.reqs), fmtMoney(p.cost)];
-    }));
+    }), 1);
   return h;
 }
 
@@ -116,12 +198,12 @@ function _requestsHtml() {
     ['Successful', fmtTok(t.ok)],
     ['Off-primary', fmtTok(t.fallbacks) + ' (' + t.fb_pct + '%)'],
     ['Errors', fmtTok(t.errors)]
-  ]);
+  ], 1);
   h += '<div class="dp-subhead">By profile</div>';
   h += _table(['Profile', 'Total', 'OK', 'Off-primary', 'Errors'],
     breakdown.requests.profiles.map(function(p) {
       return [esc(p.profile), fmtTok(p.reqs), fmtTok(p.ok), fmtTok(p.fallbacks), fmtTok(p.err)];
-    }));
+    }), 1);
   return h;
 }
 
@@ -134,17 +216,17 @@ function _cacheHtml() {
   h += _table(['Scope', 'Hit tok', 'Miss tok', 'Ratio', 'Saved'], [
     ['All reporting providers', fmtTok(t.hit), fmtTok(t.miss),
      t.ratio + '%', fmtMoney(t.saved)]
-  ]);
+  ], 1);
   h += '<div class="dp-subhead">By provider</div>';
   h += _table(['Provider', 'Model', 'Hit tok', 'Miss tok', 'Ratio', 'Saved'],
     breakdown.cache.providers.map(function(p) {
       var rel = p.family === 'local'
         ? ' <span class="dp-flag">partial telemetry</span>' : '';
-      return [esc(p.provider) + rel, esc(FAMILY_LABEL[p.family] || p.family),
+      return [_provCell(p.provider) + rel, esc(FAMILY_LABEL[p.family] || p.family),
               fmtTok(p.hit), fmtTok(p.miss),
               p.cache_ratio == null ? '—' : p.cache_ratio.toFixed(1) + '%',
               fmtMoney(p.saved || 0)];
-    }));
+    }), 2);
   return h;
 }
 
@@ -155,18 +237,18 @@ function _tokensHtml() {
         + 'higher than what routed through LCP.</div>';
   h += _table(['Scope', 'Generated tok', 'Prompt tok'], [
     ['All providers', fmtTok(t.completion), fmtTok(t.prompt)]
-  ]);
+  ], 1);
   h += '<div class="dp-subhead">By provider</div>';
   h += _table(['Provider', 'Model', 'Requests', 'Generated', 'Prompt'],
     breakdown.tokens.providers.map(function(p) {
-      return [esc(p.provider), esc(FAMILY_LABEL[p.family] || p.family),
+      return [_provCell(p.provider), esc(FAMILY_LABEL[p.family] || p.family),
               fmtTok(p.reqs), fmtTok(p.completion), fmtTok(p.prompt)];
-    }));
+    }), 2);
   h += '<div class="dp-subhead">By model</div>';
   h += _table(['Model', 'Requests', 'Generated', 'Prompt'],
     breakdown.tokens.models.map(function(m) {
       return [esc(m.model), fmtTok(m.reqs), fmtTok(m.completion), fmtTok(m.prompt)];
-    }));
+    }), 1);
   return h;
 }
 
@@ -181,14 +263,14 @@ function _dayHtml(date) {
   h += '<div class="dp-subhead">By provider</div>';
   h += _table(['Provider', 'Model', 'Requests', 'Generated tok', 'Cost'],
     (day.providers || []).map(function(p) {
-      return [esc(p.provider), esc(FAMILY_LABEL[p.family] || p.family),
+      return [_provCell(p.provider), esc(FAMILY_LABEL[p.family] || p.family),
               fmtTok(p.reqs), fmtTok(p.completion), fmtMoney(p.cost)];
-    }));
+    }), 2);
   h += '<div class="dp-subhead">By profile</div>';
   h += _table(['Profile', 'Requests', 'Generated tok', 'Cost'],
     (day.profiles || []).map(function(p) {
       return [esc(p.profile), fmtTok(p.reqs), fmtTok(p.completion), fmtMoney(p.cost)];
-    }));
+    }), 1);
   return h;
 }
 

@@ -80,11 +80,11 @@ function mpClose() {
     px = Math.max(MIN_W, Math.min(px, Math.min(window.innerWidth * 0.6, MAX_W)));
     document.body.style.setProperty('--dp-width', px + 'px');
     if (persist) {
-      try { localStorage.setItem('models-panel-width', String(px)); } catch (e) { /* private mode */ }
+      try { localStorage.setItem('lcp-detail-width', String(px)); } catch (e) { /* private mode */ }
     }
   }
   try {
-    const saved = parseInt(localStorage.getItem('models-panel-width') || '', 10);
+    const saved = parseInt(localStorage.getItem('lcp-detail-width') || '', 10);
     if (saved) setWidth(saved, false);
   } catch (e) { /* private mode */ }
 
@@ -107,7 +107,7 @@ function mpClose() {
   });
   handle.addEventListener('dblclick', () => {
     document.body.style.removeProperty('--dp-width');
-    try { localStorage.removeItem('models-panel-width'); } catch (e) { /* private mode */ }
+    try { localStorage.removeItem('lcp-detail-width'); } catch (e) { /* private mode */ }
   });
 })();
 
