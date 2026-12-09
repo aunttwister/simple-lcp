@@ -501,7 +501,10 @@ def _resolve_provider_api_key(provider_name: str, pdata: dict, engine: Any = Non
 def _post_chat_completions(url: str, payload: dict, api_key: Optional[str],
                            timeout_s: float) -> tuple[int, str]:
     data = json.dumps(payload).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
+    # Cloudflare-fronted providers (commandcode*) block the default
+    # "Python-urllib/x.y" User-Agent with 403 / error 1010 before auth is even
+    # evaluated — always send a product UA instead.
+    headers = {"Content-Type": "application/json", "User-Agent": "simple-lcp/0.7"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
