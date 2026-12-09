@@ -651,6 +651,26 @@ class TestDashboardTemplate:
         assert 'id="detailPanel"' in html
         assert "Generated" in html
 
+    def test_detail_lane_has_a_drag_handle(self, mock_config):
+        """The third column is one component on overview/conversations/models and
+        takes the same drag handle everywhere. The overview was the only page
+        that shipped the .dp-resizer CSS with no element, so a breakdown wider
+        than 380px had no way to be read."""
+        html = self._render(mock_config)
+        assert 'class="dp-resizer" id="dpResizer"' in html
+        assert 'aria-label="Resize detail panel"' in html
+
+    def test_breakdown_tables_are_labelled_and_numeric(self, mock_config):
+        """_table() emits data-label on every cell (the @container stack below
+        290px reads them) and marks numeric columns, which right-align and never
+        break mid-figure."""
+        from page_js import static_js
+        src = static_js("/static/js/overview.js")
+        assert "data-label=" in src
+        assert "dp-num" in src
+        assert "_provCell" in src and "more</span>" in src
+        assert "lcp-detail-width" in src   # one width, shared with the models lane
+
     def test_dashboard_summary_cards_render(self, mock_config):
         html = self._render(mock_config)
         assert "$1.23" in html             # Usage value, 2 decimals (item 2)

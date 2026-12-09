@@ -63,6 +63,14 @@ function closeDetail() {
   }
 }
 
+/* The billing-family label is a closed vocabulary (Metered / Subscription /
+   Local / Unclassified): keep it on one line and let the provider name wrap
+   instead — a 55px column was splitting "Subscription" across two lines. */
+function _famCell(family) {
+  var label = FAMILY_LABEL[family] || family || '';
+  return '<span class="dp-tag" title="' + esc(label) + '">' + esc(label) + '</span>';
+}
+
 /* One table shape for every breakdown, with the lane's constraints built in:
    - every cell carries data-label, so the table can restack as labelled blocks
      when the panel is dragged narrow (see the @container rule on .dp-table);
@@ -85,7 +93,7 @@ function closeDetail() {
   var KEY = 'lcp-detail-width';
   var MIN_W = 280, MAX_W = 760;
   var desktop = window.matchMedia('(min-width: 1100px)');
-  var dragging = false;
+  var dragging = false, moved = false, startX = 0, startW = 0;
 
   function clamp(px) {
     return Math.max(MIN_W, Math.min(px, Math.min(window.innerWidth * 0.6, MAX_W)));
@@ -103,12 +111,21 @@ function closeDetail() {
   handle.addEventListener('pointerdown', function(ev) {
     if (!desktop.matches) return;   /* slide-over below 1100px: no drag */
     dragging = true;
+    moved = false;
+    startX = ev.clientX;
+    /* measured, not derived from innerWidth: the lane is anchored to the right
+       edge minus the scrollbar, so innerWidth - clientX is a few px off and a
+       plain click would creep the lane wider on every press. */
+    startW = document.getElementById('detailPanel').getBoundingClientRect().width;
     handle.classList.add('dragging');
-    handle.setPointerCapture(ev.pointerId);
+    try { handle.setPointerCapture(ev.pointerId); } catch (e) { /* not capturable */ }
     document.body.classList.add('dp-resizing');
   });
   handle.addEventListener('pointermove', function(ev) {
-    if (dragging) setWidth(window.innerWidth - ev.clientX, false);
+    if (!dragging) return;
+    var dx = startX - ev.clientX;
+    if (Math.abs(dx) > 2) moved = true;
+    setWidth(startW + dx, false);
   });
   handle.addEventListener('pointerup', function(ev) {
     if (!dragging) return;
@@ -116,7 +133,8 @@ function closeDetail() {
     handle.classList.remove('dragging');
     try { handle.releasePointerCapture(ev.pointerId); } catch (e) { /* already released */ }
     document.body.classList.remove('dp-resizing');
-    setWidth(window.innerWidth - ev.clientX, true);
+    /* a click that never moved must not change (or persist) anything */
+    if (moved) setWidth(startW + (startX - ev.clientX), true);
   });
   handle.addEventListener('dblclick', function() {
     document.body.style.removeProperty('--dp-width');
@@ -175,7 +193,7 @@ function _costHtml() {
   h += '<div class="dp-subhead">By provider</div>';
   h += _table(['Provider', 'Model', 'Requests', 'Cost'],
     breakdown.cost.providers.map(function(p) {
-      return [_provCell(p.provider), esc(FAMILY_LABEL[p.family] || p.family),
+      return [_provCell(p.provider), _famCell(p.family),
               fmtTok(p.reqs), fmtMoney(p.cost)];
     }), 2);
   h += '<div class="dp-subhead">By profile</div>';
@@ -222,7 +240,7 @@ function _cacheHtml() {
     breakdown.cache.providers.map(function(p) {
       var rel = p.family === 'local'
         ? ' <span class="dp-flag">partial telemetry</span>' : '';
-      return [_provCell(p.provider) + rel, esc(FAMILY_LABEL[p.family] || p.family),
+      return [_provCell(p.provider) + rel, _famCell(p.family),
               fmtTok(p.hit), fmtTok(p.miss),
               p.cache_ratio == null ? '—' : p.cache_ratio.toFixed(1) + '%',
               fmtMoney(p.saved || 0)];
@@ -241,7 +259,7 @@ function _tokensHtml() {
   h += '<div class="dp-subhead">By provider</div>';
   h += _table(['Provider', 'Model', 'Requests', 'Generated', 'Prompt'],
     breakdown.tokens.providers.map(function(p) {
-      return [_provCell(p.provider), esc(FAMILY_LABEL[p.family] || p.family),
+      return [_provCell(p.provider), _famCell(p.family),
               fmtTok(p.reqs), fmtTok(p.completion), fmtTok(p.prompt)];
     }), 2);
   h += '<div class="dp-subhead">By model</div>';
@@ -263,7 +281,7 @@ function _dayHtml(date) {
   h += '<div class="dp-subhead">By provider</div>';
   h += _table(['Provider', 'Model', 'Requests', 'Generated tok', 'Cost'],
     (day.providers || []).map(function(p) {
-      return [_provCell(p.provider), esc(FAMILY_LABEL[p.family] || p.family),
+      return [_provCell(p.provider), _famCell(p.family),
               fmtTok(p.reqs), fmtTok(p.completion), fmtMoney(p.cost)];
     }), 2);
   h += '<div class="dp-subhead">By profile</div>';

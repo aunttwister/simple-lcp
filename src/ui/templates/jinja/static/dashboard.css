@@ -3499,10 +3499,14 @@ body.dp-resizing { user-select: none; cursor: col-resize; }
 #detailPanel .dp-body { container-type: inline-size; }
 .dp-table th, .dp-table td { padding: 0.3rem 0.35rem; }
 .dp-table th:first-child, .dp-table td:first-child { padding-left: 0; }
-.dp-table td { overflow-wrap: anywhere; }
-.dp-table .dp-num { text-align: right; }
+.dp-table td:not(.dp-num) { overflow-wrap: anywhere; }
+/* a number must never break mid-token ("433.4 / M" read as two values): numeric
+   cells keep their figure on one line, which also stops the table from giving
+   them a 44px column. */
+.dp-table .dp-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .dp-table th:last-child, .dp-table td:last-child { padding-right: 0; }
 .dp-more { color: hsl(var(--muted-foreground)); white-space: nowrap; }
+.dp-tag { white-space: nowrap; }
 @container (max-width: 290px) {
   .dp-table thead { display: none; }
   .dp-table, .dp-table tbody, .dp-table tr, .dp-table td { display: block; width: auto; }
