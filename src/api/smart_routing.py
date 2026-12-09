@@ -757,9 +757,11 @@ def classify_intent(
     api_key = _resolve_provider_api_key(prov, pdata, engine=engine)
     url = api_base if api_base.endswith("/chat/completions") else (api_base + "/chat/completions")
     # Reasoning-capable classifiers can spend several hundred tokens thinking
-    # before writing the ranking (commandcode2 deepseek-v4-flash burned ~300);
-    # the old 40+18n floor starved them into empty content.
-    max_tokens = min(1000, 250 + 20 * len(labels))
+    # before writing the ranking (commandcode2 deepseek-v4-flash burned ~300 on
+    # the 100-call live study, up to 410; the old 40+18n floor starved them
+    # into empty content). 250 + 60n leaves reasoning headroom; a larger cap
+    # costs nothing — completion tokens are billed as used, not as capped.
+    max_tokens = min(1000, 250 + 60 * len(labels))
     payload = {
         "model": mod,
         "messages": [{"role": "user", "content": _build_intent_prompt(text, labels, descriptions)}],
