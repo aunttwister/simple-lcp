@@ -13,6 +13,7 @@ The paths worth pinning are the ones that cost a rolled-back deploy:
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -233,3 +234,53 @@ def test_rollback_recognises_the_pre_cut_image_from_a_short_id(tmp_path, monkeyp
         f"expected the rollback to be recognised as successful, got "
         f"{receipt_ctx.receipt['verdict']}"
     )
+
+
+# --------------------------------------------------------------------------- #
+# the §14f mount check — read JSON, never a one-line Go-template listing
+# --------------------------------------------------------------------------- #
+def _bare_ctx(tmp_path, require_mount="/app/data"):
+    """A context with only the fields data_mount() reads."""
+    import argparse
+
+    ns = argparse.Namespace(
+        target="HEAD", go=False, repo=str(tmp_path), record_dir=str(tmp_path),
+        container="lcp", require_mount=require_mount,
+    )
+    return cut_prod.Ctx(ns)
+
+
+def test_data_mount_finds_the_destination_in_json(tmp_path, monkeypatch):
+    """A present mount must be FOUND.
+
+    The old parser asked docker for a newline-separated listing, but the escape
+    never reached docker (Python and the shell both consumed it), so every mount
+    arrived on ONE line and this check reported a missing mount for a healthy
+    container — rolling back a correct cut.
+    """
+    payload = json.dumps(
+        [
+            {"Source": "/root/hermes-work/shared-skills", "Destination": "/root/hermes-work/shared-skills"},
+            {"Source": "/your/data/app/lcp/data", "Destination": "/app/data"},
+        ]
+    )
+    seen = {}
+
+    def fake_run(ctx, cmd, timeout=900):
+        seen["cmd"] = cmd
+        return _done(payload)
+
+    monkeypatch.setattr(cut_prod, "run", fake_run)
+    assert cut_prod.data_mount(_bare_ctx(tmp_path)) == "/your/data/app/lcp/data"
+    assert "json .Mounts" in seen["cmd"], "the mount listing must be parsed as JSON"
+
+
+def test_data_mount_reports_a_genuinely_missing_mount(tmp_path, monkeypatch):
+    payload = json.dumps([{"Source": "/somewhere/else", "Destination": "/app/other"}])
+    monkeypatch.setattr(cut_prod, "run", lambda ctx, cmd, timeout=900: _done(payload))
+    assert cut_prod.data_mount(_bare_ctx(tmp_path)) == ""
+
+
+def test_data_mount_survives_unparseable_output(tmp_path, monkeypatch):
+    monkeypatch.setattr(cut_prod, "run", lambda ctx, cmd, timeout=900: _done("no such container"))
+    assert cut_prod.data_mount(_bare_ctx(tmp_path)) == ""

@@ -173,16 +173,27 @@ def health(ctx: Ctx, timeout_s: int = 180) -> tuple[str, int]:
 
 
 def data_mount(ctx: Ctx) -> str:
+    """Host source of the mount that lands on --require-mount, or "".
+
+    Parsed as JSON, not as a Go-template line listing. The line version put a
+    literal backslash-n between entries (the escape was consumed by Python
+    and then by the shell, never by docker), so every mount arrived on ONE line,
+    `len(parts) == 2` was never true, and a present mount read as missing —
+    this check rolled back a healthy cut because of its own parser.
+    """
     p = run(
         ctx,
-        f"docker inspect {shlex.quote(ctx.a.container)} --format "
-        f"'{{{{range .Mounts}}}}{{{{.Source}}}} {{{{.Destination}}}}\\n{{{{end}}}}'",
+        f"docker inspect {shlex.quote(ctx.a.container)} --format '{{{{json .Mounts}}}}'",
     )
-    want = ctx.a.require_mount
-    for line in p.stdout.splitlines():
-        parts = line.split()
-        if len(parts) == 2 and parts[1] == want:
-            return parts[0]
+    try:
+        mounts = json.loads(p.stdout or "[]")
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(mounts, list):
+        return ""
+    for m in mounts:
+        if isinstance(m, dict) and m.get("Destination") == ctx.a.require_mount:
+            return str(m.get("Source") or "")
     return ""
 
 
