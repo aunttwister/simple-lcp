@@ -562,6 +562,7 @@ class SettingsEndpoints:
             "latency_ms": res.latency_ms,
             "provider": res.provider,
             "model": res.model,
+            "usage": res.usage if isinstance(res.usage, dict) else {},
             "raw": res.raw,
             "error": res.error,
         })

@@ -45,7 +45,7 @@ import threading
 import time
 import urllib.request
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .logging_config import get_logger
@@ -102,6 +102,7 @@ class IntentResult:
     latency_ms: int = 0
     provider: str = ""
     model: str = ""
+    usage: dict = field(default_factory=dict)  # provider token usage for the classification call (cost attribution)
     raw: str = ""
     error: str = ""
     cached: bool = False
@@ -788,13 +789,16 @@ def classify_intent(
     proposed, ranking = _parse_intent_ranks(content or "", labels)
     if proposed is None:
         return IntentResult(proposed=None, latency_ms=lat, provider=prov, model=mod,
+                            usage=doc.get("usage") if isinstance(doc, dict) else {},
                             raw=str(content)[:240],
                             error=f"Intent classifier returned no usable ranking (labels={labels}): {str(content)[:80]!r}")
 
     logger.info("smart_intent_classifier_ok", provider=prov, model=mod,
                 proposed=proposed, labels=len(ranking), latency_ms=lat)
     return IntentResult(proposed=proposed, ranking=ranking, latency_ms=lat,
-                        provider=prov, model=mod, raw=str(content)[:240])
+                        provider=prov, model=mod,
+                        usage=doc.get("usage") if isinstance(doc, dict) else {},
+                        raw=str(content)[:240])
 
 
 

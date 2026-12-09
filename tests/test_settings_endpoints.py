@@ -562,6 +562,7 @@ class TestSmartRoutingEndpoints:
         fake = IntentResult(proposed="qa",
                             ranking=[("qa", 0.62), ("code", 0.38)],
                             latency_ms=123, provider="prov", model="mdl",
+                            usage={"prompt_tokens": 210, "completion_tokens": 18},
                             raw="qa: 62%\ncode: 38%")
         with patch("src.api.smart_routing.classify_intent", return_value=fake) as clf:
             h = TestHandler(path="/api/routing/smart/intent-test", method="POST", engine=engine,
@@ -577,6 +578,7 @@ class TestSmartRoutingEndpoints:
                                    {"intent": "code", "fraction": 0.38}]
         assert body["latency_ms"] == 123
         assert body["provider"] == "prov" and body["model"] == "mdl"
+        assert body["usage"] == {"prompt_tokens": 210, "completion_tokens": 18}
         # the endpoint derives the label set from the profile's own intent map
         kwargs = clf.call_args.kwargs
         assert sorted(kwargs["allowed_labels"]) == ["code", "qa"]
