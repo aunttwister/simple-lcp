@@ -497,9 +497,13 @@ def main(argv: list[str] | None = None) -> int:
 
     # ---- 2. RECREATE (never down/stop) ----------------------------------- #
     log(ctx, "recreating...")
+    # GIT_SHA must ride on THIS command too: `up -d --build` rebuilds, and a
+    # rebuild without the label produces a different image id than the build we
+    # just verified — the "running image is the NEW build" gate then fails on a
+    # correct deploy.
     up = run(
         ctx,
-        f"docker compose -p {shlex.quote(a.project)} "
+        f"GIT_SHA={shlex.quote(full_sha)} docker compose -p {shlex.quote(a.project)} "
         f"--env-file {shlex.quote(a.env_file)} up -d --build",
         timeout=900,
     )
@@ -518,7 +522,7 @@ def main(argv: list[str] | None = None) -> int:
         log(ctx, "stale image after up -d; retrying the recreate once")
         run(
             ctx,
-            f"docker compose -p {shlex.quote(a.project)} "
+            f"GIT_SHA={shlex.quote(full_sha)} docker compose -p {shlex.quote(a.project)} "
             f"--env-file {shlex.quote(a.env_file)} up -d --build",
             timeout=900,
         )

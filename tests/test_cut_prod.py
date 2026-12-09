@@ -284,3 +284,38 @@ def test_data_mount_reports_a_genuinely_missing_mount(tmp_path, monkeypatch):
 def test_data_mount_survives_unparseable_output(tmp_path, monkeypatch):
     monkeypatch.setattr(cut_prod, "run", lambda ctx, cmd, timeout=900: _done("no such container"))
     assert cut_prod.data_mount(_bare_ctx(tmp_path)) == ""
+
+
+def test_recreate_carries_the_commit_label(tmp_path, monkeypatch):
+    """`up -d --build` REBUILDS — without GIT_SHA it stamps no revision label.
+
+    Then the rebuilt image id differs from the one the tool just verified and
+    "running image is the NEW build" fails on a correct deploy. Two cuts were
+    spent on this; the recreate command must carry the same GIT_SHA as the build.
+    """
+    host = FakeHost()
+
+    def recording(ctx, cmd, timeout=900):
+        return host(ctx, cmd, timeout=timeout)
+
+    monkeypatch.setattr(cut_prod, "run", recording)
+    # stop the run at the recreate: health comes back red, so the tool rolls back
+    # and returns — the assertion is about the command that was ISSUED.
+    monkeypatch.setattr(cut_prod, "health", lambda ctx, secs=0: (0, 0.0))
+    cut_prod.main(_argv(tmp_path, "--go"))
+
+    # --build only: the rollback's `up -d --no-build` must NOT carry a label,
+    # it re-runs the pre-cut image and must never rebuild anything.
+    recreate = [c for c in host.calls if " up -d" in c and "--build" in c]
+    assert recreate, "no rebuilding recreate was issued"
+    assert all("GIT_SHA=" in c for c in recreate), recreate
+
+
+def test_build_carries_the_commit_label(tmp_path, monkeypatch):
+    host = FakeHost()
+    monkeypatch.setattr(cut_prod, "run", host)
+    monkeypatch.setattr(cut_prod, "health", lambda ctx, secs=0: (0, 0.0))
+    cut_prod.main(_argv(tmp_path, "--go"))
+
+    builds = [c for c in host.calls if " compose " in c and " build" in c]
+    assert builds and all("GIT_SHA=" in c for c in builds), builds
