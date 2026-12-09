@@ -31,6 +31,7 @@ Design:
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
@@ -70,7 +71,14 @@ def record(action: str, actor: str = "anonymous", detail: Any = None,
         "detail": _redact(detail) if detail is not None else {},
     }
     try:
-        conn = sqlite3.connect(f"file:{data_dir}/costs.db", timeout=5)
+        # A plain path, not a `file:` URI. `sqlite3.connect("file:...")` without
+        # uri=True is not a URI at all — it is the literal filename "file:/dir/
+        # costs.db". SQLite <=3.4x tolerated that by accident; 3.53 (the
+        # interpreter wheel newer Pythons ship) rejects it with "unable to open
+        # database file", which silently turned every audit write into a
+        # warning on Python 3.12. Measured on 3.11/SQLite 3.40 (works) vs
+        # 3.12/SQLite 3.53 (fails); the failures surfaced in CI's 3.12 leg.
+        conn = sqlite3.connect(os.path.join(data_dir, "costs.db"), timeout=5)
         try:
             conn.execute(
                 "INSERT INTO audit_logs (timestamp, user_id, team_id, action,"
