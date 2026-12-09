@@ -116,19 +116,33 @@ def step(ctx: Ctx, name: str, ok: bool, detail: str = "") -> bool:
 # --------------------------------------------------------------------------- #
 # docker / git probes
 # --------------------------------------------------------------------------- #
-_HEX64 = re.compile(r"([0-9a-f]{64})")
+_HEX_ID = re.compile(r"([0-9a-f]{12,64})")
 
 
 def norm_image_id(value: str) -> str:
-    """Reduce any docker image id form to bare 64 hex.
+    """Reduce any docker image id form to bare lowercase hex.
 
-    `docker inspect .Image` answers `sha256:<64hex>`; `docker image inspect .Id`
-    answers the same; `docker images --format {{.ID}}` answers 12 hex. Comparing
+    `docker inspect .Image` and `docker image inspect --format {{.Id}}` answer
+    `sha256:<64hex>`; `docker images --format {{.ID}}` answers 12 hex. Comparing
     two of those raw strings is always unequal, which once rolled back a deploy
-    that was perfectly healthy.
+    that was perfectly healthy. Either form is returned as-is; use
+    `images_match` to decide whether two of them are the same image.
     """
-    m = _HEX64.search(value or "")
+    m = _HEX_ID.search((value or "").lower())
     return m.group(1) if m else ""
+
+
+def images_match(a: str, b: str) -> bool:
+    """Same image? Docker's own canonical identity is the 12-char prefix.
+
+    Unknown on either side is NOT a match: a missing id must fail the check, not
+    silently pass it.
+    """
+    na, nb = norm_image_id(a), norm_image_id(b)
+    if not na or not nb:
+        return False
+    n = min(len(na), len(nb), 12)
+    return na[:n] == nb[:n]
 
 
 def image_id_of(ctx: Ctx, ref: str) -> str:
@@ -295,7 +309,7 @@ def rollback(ctx: Ctx, reason: str) -> int:
     )
     code, secs = health(ctx)
     after = running_image(ctx)
-    restored = bool(after) and after == ctx.pre_image
+    restored = images_match(after, ctx.pre_image)
     step(ctx, "rollback recreated the pre-cut image", restored,
          f"image={after[:19] or '?'} health={code} {secs}s")
     ok = restored and code == "200"
@@ -401,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
     ctx.receipt["rollback_tag"] = ctx.rollback_tag
     run(ctx, f"docker tag {ctx.pre_image} {shlex.quote(ctx.rollback_tag)}", timeout=60)
     tagged = image_id_of(ctx, ctx.rollback_tag)
-    if not step(ctx, "gate: rollback image tagged", tagged == ctx.pre_image,
+    if not step(ctx, "gate: rollback image tagged", images_match(tagged, ctx.pre_image),
                 f"{ctx.rollback_tag} -> {tagged[:19] or 'MISSING'}"):
         ctx.receipt["verdict"] = "ABORTED"
         return 1
@@ -423,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ctx.new_image = image_id_of(ctx, a.compose_tag)
     ctx.receipt["new_image"] = ctx.new_image
-    if not step(ctx, "build produced a NEW image", bool(ctx.new_image) and ctx.new_image != ctx.pre_image,
+    if not step(ctx, "build produced a NEW image", bool(ctx.new_image) and not images_match(ctx.new_image, ctx.pre_image),
                 f"{ctx.new_image[:19] or '?'} vs {ctx.pre_image[:19]}"):
         ctx.receipt["verdict"] = "ABORTED"
         log(ctx, "nothing to cut: the tree already builds to the running image")
@@ -453,6 +467,23 @@ def main(argv: list[str] | None = None) -> int:
         log(ctx, "=== REHEARSAL OK — every gate passed; re-run with --go to cut ===")
         return 0
 
+    # ---- 1b. the tree must not have moved while we built ------------------ #
+    # The worktree is shared: another agent session, an editor, or a cron can
+    # commit between the gate above and this line. Building code you did not
+    # verify is the whole failure mode this tool exists to prevent, so re-assert
+    # the tree immediately before touching production. Measured 2026-12-09: a
+    # second session committed to this worktree mid-run.
+    head_now = run(ctx, "git rev-parse --short HEAD").stdout.strip()
+    dirty_now = run(ctx, "git status --porcelain").stdout.strip()
+    if head_now != target_sha or dirty_now:
+        step(ctx, "gate: tree unchanged since the gate", False,
+             f"HEAD {head_now}, {len(dirty_now.splitlines()) if dirty_now else 0} dirty path(s)")
+        ctx.receipt["verdict"] = "ABORTED"
+        log(ctx, "the worktree moved during the build — refusing to recreate from "
+                 "bytes that were not verified")
+        return 1
+    step(ctx, "gate: tree unchanged since the gate", True, head_now)
+
     # ---- 2. RECREATE (never down/stop) ----------------------------------- #
     log(ctx, "recreating...")
     up = run(
@@ -470,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
         return rollback(ctx, f"health {code} after recreate")
 
     after = running_image(ctx)
-    if not step(ctx, "running image is the NEW build", after == ctx.new_image,
+    if not step(ctx, "running image is the NEW build", images_match(after, ctx.new_image),
                 f"{after[:19]} vs {ctx.new_image[:19]}"):
         # mechanical first response (§14d), then diagnose
         log(ctx, "stale image after up -d; retrying the recreate once")
@@ -482,7 +513,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         code, secs = health(ctx, a.health_timeout)
         after = running_image(ctx)
-        if not step(ctx, "running image is the NEW build (retry)", after == ctx.new_image,
+        if not step(ctx, "running image is the NEW build (retry)", images_match(after, ctx.new_image),
                     f"{after[:19]} health={code}"):
             return rollback(ctx, "image still stale after retry")
 
