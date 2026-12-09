@@ -73,11 +73,16 @@ def record(action: str, actor: str = "anonymous", detail: Any = None,
     try:
         # A plain path, not a `file:` URI. `sqlite3.connect("file:...")` without
         # uri=True is not a URI at all — it is the literal filename "file:/dir/
-        # costs.db". SQLite <=3.4x tolerated that by accident; 3.53 (the
-        # interpreter wheel newer Pythons ship) rejects it with "unable to open
-        # database file", which silently turned every audit write into a
-        # warning on Python 3.12. Measured on 3.11/SQLite 3.40 (works) vs
-        # 3.12/SQLite 3.53 (fails); the failures surfaced in CI's 3.12 leg.
+        # costs.db". SQLite <=3.4x opens that by accident; newer builds reject
+        # it with "unable to open database file", which turns every audit write
+        # into a swallowed warning instead of a row.
+        #
+        # Measured, same call, same host: 3.11.2/SQLite 3.40.1 opens it,
+        # 3.12.15/SQLite 3.53.1 raises OperationalError. GitHub's 3.12 image
+        # links an older SQLite and still opens it, so CI was green — this is a
+        # latent dependency on a lenient SQLite, not a live CI failure. It goes
+        # live the day a runner ships a newer SQLite, and the symptom is silent
+        # (a warning, not an exception), so fix it before then.
         conn = sqlite3.connect(os.path.join(data_dir, "costs.db"), timeout=5)
         try:
             conn.execute(
