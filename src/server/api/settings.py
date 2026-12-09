@@ -508,6 +508,64 @@ class SettingsEndpoints:
             "error": res.error,
         })
 
+    def _serve_smart_routing_intent_test_api(self):
+        """POST /api/routing/smart/intent-test {profile, message, provider?, model?, timeout_ms?}.
+
+        Live ranked-intent classification for one profile: ranks *message* over
+        the profile's configured intents and returns the proposed winner plus
+        the full percentage ranking. Read-only — nothing is persisted and no
+        routing decision is recorded.
+        """
+        from ...api import smart_routing as sr
+        try:
+            body = self._read_body()
+        except Exception:
+            self._send_json({"error": "invalid JSON body"}, 400)
+            return
+        if not isinstance(body, dict):
+            self._send_json({"error": "body must be a JSON object"}, 400)
+            return
+        profile = str(body.get("profile") or "").strip()
+        msg = str(body.get("message") or "").strip()
+        if not profile:
+            self._send_json({"ok": False, "error": "Enter a profile to classify for."}, 400)
+            return
+        if not msg:
+            self._send_json({"ok": False, "error": "Enter a sample message to classify."}, 400)
+            return
+        smart = sr.get_profile_smart_config(self.config, profile)
+        intents = smart.get("intents") if isinstance(smart, dict) else None
+        labels = [str(lbl) for lbl in (intents or {}).keys() if str(lbl).strip()] if isinstance(intents, dict) else []
+        if not labels:
+            self._send_json({
+                "ok": False,
+                "error": (f"Profile {profile!r} has no intents configured — set mode "
+                          f"'auto_intent' with an intent map on /profiles/{profile} first."),
+            }, 400)
+            return
+        res = sr.classify_intent(
+            msg,
+            self.config,
+            engine=self.engine,
+            provider_override=body.get("provider") if "provider" in body else None,
+            model_override=body.get("model") if "model" in body else None,
+            timeout_ms_override=body.get("timeout_ms") if "timeout_ms" in body else None,
+            allowed_labels=labels,
+            descriptions=sr._intent_descriptions(intents, labels),
+        )
+        self._audit("routing.smart_intent_test", profile=profile, proposed=res.proposed)
+        self._send_json({
+            "ok": res.proposed is not None,
+            "profile": profile,
+            "proposed": res.proposed,
+            "ranking": [{"intent": lbl, "fraction": frac} for lbl, frac in (res.ranking or [])],
+            "latency_ms": res.latency_ms,
+            "provider": res.provider,
+            "model": res.model,
+            "raw": res.raw,
+            "error": res.error,
+        })
+
     def _serve_smart_routing_profile_api(self):
         """POST /api/routing/smart/profile {profile, mode, tiers?} — save 3-mode profile config."""
         from ...api import smart_routing as sr

@@ -537,3 +537,46 @@ class TestSmartRoutingEndpoints:
         body = _json_body(h)
         assert body["profile"] == "l2"
         assert isinstance(body["proposals"], list)
+
+    def test_intent_test_requires_configured_intents(self, engine, mock_config):
+        h = TestHandler(path="/api/routing/smart/intent-test", method="POST", engine=engine,
+                        body=json.dumps({"profile": "l2", "message": "fix the login bug"}))
+        h.config = mock_config
+        h.do_POST()
+        assert _status(h) == 400
+        assert "no intents configured" in _json_body(h)["error"]
+
+    def test_intent_test_returns_proposed_and_ranking(self, engine, mock_config):
+        from unittest.mock import patch
+        from src.api.smart_routing import IntentResult
+        save = TestHandler(path="/api/routing/smart/profile", method="POST", engine=engine,
+                           body=json.dumps({
+                               "profile": "l2", "mode": "auto_intent",
+                               "intents": {"code": "test-model", "qa": "test-model"},
+                               "default": "code", "margin_gate": 0.1,
+                           }))
+        save.config = mock_config
+        save.do_POST()
+        assert _status(save) == 200
+
+        fake = IntentResult(proposed="qa",
+                            ranking=[("qa", 0.62), ("code", 0.38)],
+                            latency_ms=123, provider="prov", model="mdl",
+                            raw="qa: 62%\ncode: 38%")
+        with patch("src.api.smart_routing.classify_intent", return_value=fake) as clf:
+            h = TestHandler(path="/api/routing/smart/intent-test", method="POST", engine=engine,
+                            body=json.dumps({"profile": "l2", "message": "write me a test"}))
+            h.config = mock_config
+            h.do_POST()
+        assert _status(h) == 200
+        body = _json_body(h)
+        assert body["ok"] is True
+        assert body["profile"] == "l2"
+        assert body["proposed"] == "qa"
+        assert body["ranking"] == [{"intent": "qa", "fraction": 0.62},
+                                   {"intent": "code", "fraction": 0.38}]
+        assert body["latency_ms"] == 123
+        assert body["provider"] == "prov" and body["model"] == "mdl"
+        # the endpoint derives the label set from the profile's own intent map
+        kwargs = clf.call_args.kwargs
+        assert sorted(kwargs["allowed_labels"]) == ["code", "qa"]

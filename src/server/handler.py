@@ -1900,6 +1900,8 @@ def _build_routes() -> RouteTable:
            lambda h, p: h._serve_smart_routing_classifier_api())
     t.post("api.routing.smart.test", exact("/api/routing/smart/test"),
            lambda h, p: h._serve_smart_routing_test_api())
+    t.post("api.routing.smart.intent_test", exact("/api/routing/smart/intent-test"),
+           lambda h, p: h._serve_smart_routing_intent_test_api())
     t.post("api.routing.smart.profile", exact("/api/routing/smart/profile"),
            lambda h, p: h._serve_smart_routing_profile_api())
 

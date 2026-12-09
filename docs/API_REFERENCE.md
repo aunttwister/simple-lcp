@@ -80,6 +80,7 @@ Optional client headers:
 | `POST` | `/api/routing/smart/test` | Live-test the global classifier on a sample prompt (`{"prompt": "..."}`). |
 | `POST` | `/api/routing/smart/profile` | Set a profile's mode (`static` / `auto_tier` / `auto_intent`), tier map, and (auto_intent) intent→model map + default + margin gate. |
 | `GET` | `/api/routing/smart/intent-proposals?profile=` | Most→least proposed intents for a profile (auto_intent), for rule recommendations. |
+| `POST` | `/api/routing/smart/intent-test` | Live ranked-intent classification: `{profile, message}` → proposed intent + full percentage ranking. Read-only; requires the profile to have intents configured. |
 | `GET` | `/api/routing/status` | Routing snapshot including `per_profile` modes and recent `routing_decisions`. |
 | `POST` | `/api/routing/rules` | Save deterministic `prefer` / `block` rules. |
 | `GET` / `POST` | `/api/settings` | Read or update gateway runtime settings (cost-cache TTL, stream admission limits). |
