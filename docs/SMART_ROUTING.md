@@ -44,6 +44,69 @@ Two safety valves:
 
 ---
 
+## 2b. Mode flow diagrams
+
+### Static — deterministic chain walk
+
+```mermaid
+flowchart TD
+    A[Request arrives] --> B{Deterministic rules?<br/>block / prefer}
+    B -- prefer matches --> C[Rule model placed first]
+    B -- no match --> D[Ordered chain<br/>step 1, 2, 3 ...]
+    C --> D
+    D --> E{Step healthy?<br/>circuit breaker + context pre-flight}
+    E -- yes --> F[Serve from this step]
+    E -- no / timeout / 5xx --> G[Fail over to next step]
+    G --> E
+    G -. exhausted .-> H[Request fails upstream-clean]
+```
+
+No classifier, no cache, no extra AI call: the same request always walks the same chain. `routing_decisions.path` = `static`.
+
+### Auto Tier — Turn-1 effort classification
+
+```mermaid
+flowchart TD
+    A[Request arrives] --> B{Structural signals<br/>vision / tools / short follow-up}
+    B --> C{Conversation cached?<br/>x-opencode-session}
+    C -- Turn 2+ --> D[Reuse cached tier<br/>0 ms, 0 tokens]
+    C -- Turn 1 --> E[Build closed label set<br/>mapped tiers + custom rule labels]
+    E --> F[Global classifier call<br/>~40 tok in · max_tokens 10 · temp 0 · 1500 ms]
+    F --> G{Single valid label?}
+    G -- yes --> H[Tier: trivial / standard / complex]
+    G -- timeout / error / unknown --> I[Fail open to standard<br/>or chain step 1]
+    H --> J[Place tier's model first<br/>cheapest healthy provider]
+    D --> J
+    I --> J
+    J --> K[Serve + record path:<br/>auto_tier / auto_tier_cached / auto_tier_fallback]
+```
+
+One tiny call per conversation, then 0 ms for every later turn.
+
+### Auto Intent — Turn-1 ranked intents
+
+```mermaid
+flowchart TD
+    A[Request arrives] --> B{Conversation cached?<br/>x-opencode-session}
+    B -- Turn 2+ --> C[Reuse cached intent<br/>0 ms, 0 tokens]
+    B -- Turn 1 --> D[Build prompt:<br/>profile's intents + % ranking + proposed line]
+    D --> E[Global classifier call<br/>max_tokens 250+60xlabels · temp 0]
+    E --> F{finish_reason stop<br/>and parseable content?}
+    F -- no: reasoning ate the budget --> G[Fail open to DEFAULT intent<br/>path auto_intent_fallback]
+    F -- yes --> H[Parse ranking + proposed winner]
+    H --> I{Top two within margin_gate?}
+    I -- yes, gate > 0 --> J[Static chain head stands]
+    I -- no --> K[Route to proposed intent's model<br/>path auto_intent]
+    C --> K
+    J --> K
+    K --> L[Persist proposal:<br/>base_intent + semantic_json ranking<br/>cached + fallback turns excluded]
+    L --> M[Recommended rules panel<br/>one-click prefer rule - never auto-added]
+```
+
+The full wire reference — exact prompt, request envelope, verbatim response — is in [AUTO_INTENT.md](AUTO_INTENT.md).
+
+---
+
 ## 3. Setting Up `Auto Tier` in 2 Minutes
 
 ### Step 1 — Configure the global classifier (`/settings`)
