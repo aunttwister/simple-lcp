@@ -613,6 +613,7 @@ suite on Python 3.11 and 3.12 — see `.github/workflows/ci.yml`, which also val
 | **[docs/AGENT_SETUP_GUIDE.md](docs/AGENT_SETUP_GUIDE.md)** | AI agents setting up for owners | Preflight discovery, safe secret generation, HTTP API provisioning, client wiring, verification checklist, hard security guardrails |
 | **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Engineers | Entity model, request lifecycle, wire translation, 14-table SQLite schema, `src/server/api/` module map, security boundaries |
 | **[docs/SMART_ROUTING.md](docs/SMART_ROUTING.md)** | Operators | Deep guide to `Static`, `Auto Tier`, and `Auto Intent`, global classifier setup, Turn-1 caching, and troubleshooting |
+| **[docs/AUTO_INTENT.md](docs/AUTO_INTENT.md)** | Developers | Auto Intent wire reference: classification prompt, request/response shapes, parsing contract, fail-open behavior, measured cost |
 | **[docs/API_REFERENCE.md](docs/API_REFERENCE.md)** | Integrators | Proxy endpoints (`/<profile>/v1/...`), admin APIs, Smart Routing APIs, and `GET /api/status/bar` for Quickshell/Waybar widgets |
 | **[docs/OUTLOOK_AND_ROADMAP.md](docs/OUTLOOK_AND_ROADMAP.md)** | Maintainers & users | Positioning, distribution tracks, Linux/Omarchy desktop integration vision, and roadmap |
 | **[docs/component-runtime.md](docs/component-runtime.md)** | Contributors | Declarative topological Component Runtime contract |
