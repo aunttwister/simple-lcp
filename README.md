@@ -195,9 +195,13 @@ utilisation. **Configure** opens the profile's three tabs.
 
 ![Profile — Chain & Routing](docs/screenshots/10-profile-routing.png)
 
-- **Routing mode** — two cards, one per mode: **Static** (strict top-to-bottom order, fail on
-  error) and **Auto Tier** (a Turn-1 classifier labels the effort `trivial` / `standard` /
-  `complex` and maps it onto the pool).
+- **Routing mode** — three cards, one per mode: **Static** (strict top-to-bottom order, fail on
+  error), **Auto Tier** (a Turn-1 classifier labels the effort `trivial` / `standard` / `complex`
+  and maps it onto the pool), and **Auto Intent** (the classifier ranks the request against the
+  profile's own intents and routes to the winning intent's model). Auto Intent exposes the intent
+  map, the default intent used when classification fails, the margin gate, and a **Recommended
+  rules** panel: fresh classifications aggregate per intent, and one click turns a recurring winner
+  into a deterministic prefer-rule. Proposals are never applied on their own.
 - **Ordered model pool** — the fallback chain as a table, with move up/down and remove, and an
   add-step form listing the models each provider declares. Order is priority; everything below the
   active step is failover.
@@ -288,10 +292,14 @@ The gateway-wide defaults, in four sections.
 
 ![Settings](docs/screenshots/16-settings.png)
 
-- **Routing classifier** — the one fast, cheap model that classifies Turn-1 effort into
-  trivial/standard/complex for profiles on Auto Tier, plus its timeout. Classification is cached per
-  conversation so prompt-cache hits stay intact, and it **fails open to `standard`** on timeout or
-  error. There is a sample-prompt test box below the selector.
+- **Routing classifier** — the one fast, cheap model that serves both dynamic modes: Turn-1 effort
+  classification (`trivial` / `standard` / `complex`) for Auto Tier, and ranked intent classification
+  for Auto Intent, plus its timeout. Classification is cached per conversation so prompt-cache hits
+  stay intact, and it **fails open** on timeout or error — to `standard` for Auto Tier, to the
+  profile's default intent for Auto Intent. The test box below the selector runs a sample prompt
+  through the effort classifier and shows the tier, latency and model that produced it; Auto Intent
+  classifications can be exercised against a profile with
+  `POST /api/routing/smart/intent-test` (see [docs/AUTO_INTENT.md](docs/AUTO_INTENT.md)).
 - **Gateway runtime** — the upstream silence timeout (how long the relay waits with no bytes at all
   before abandoning a step; per-provider overrides live under Providers), the usage scrape interval,
   and **Refresh cache now** / **Clear cache** for the provider balance/quota cache.
@@ -313,10 +321,13 @@ auth -> strip tools -> cache check -> smart routing -> provider chain -> calcula
 
 ## Routing
 
-Two modes, chosen per profile on **Profiles → `<name>` → Chain & Routing**.
+Three modes, chosen per profile on **Profiles → `<name>` → Chain & Routing**.
 
 - **Static** — walk the profile's chain in exact order, falling back on errors or timeouts.
 - **Auto Tier** — classify request effort (`trivial` · `standard` · `complex`) once on Turn 1 using the global **Routing classifier** configured in **Settings**, cache the tier for the conversation, and route to the model mapped to that tier.
+- **Auto Intent** — classify the request against the profile's own intents (each mapped to a model) once on Turn 1; the top-ranked intent's model takes the turn and the choice is cached for the conversation. A full percentage ranking is stored with the decision, the default intent catches classifier failure, and the margin gate keeps the chain head when the top two intents are too close. Repeated winners surface as one-click rule proposals.
+
+Per-mode flow diagrams live in [docs/SMART_ROUTING.md](docs/SMART_ROUTING.md#mode-flow-diagrams); the Auto Intent wire format is in [docs/AUTO_INTENT.md](docs/AUTO_INTENT.md).
 
 Circuit-breaker state and context-window pre-flight checks apply throughout — degraded providers are probed, dead ones are skipped.
 
