@@ -42,15 +42,31 @@ _SUPPORTED_MODELS = [
     "gemini-3.8-flash",
 ]
 
-# Per-1M-token rates, USD. Gemini prices input in two tiers (<=200k and >200k
-# prompt tokens); the paid tier is the one modelled, and ``cache_hit`` is the
-# implicit-cache read rate. Kept EMPTY on purpose: a rate that is not sourced
-# from the published price list must not be invented here, because a wrong
-# number silently corrupts the Spend page rather than failing loudly. Populate
-# per model when the list has been read and cited; until then
-# ``get_pricing`` returns None and the Spend page shows the provider's usage
-# WITHOUT a cost figure, which is the honest answer.
-_PRICING: dict[str, dict[str, float]] = {}
+# Per-1M-token rates, USD, per-1M as the vendor publishes them. ``cache_hit`` is
+# the implicit-cache read rate (Gemini exposes no explicit-cache path on these
+# models), ``cache_miss`` the uncached input rate, ``output`` includes thinking
+# tokens.
+#
+# Source: https://ai.google.dev/gemini-api/docs/pricing — read and transcribed
+# 2026-12-05, Standard (paid) tier. Nothing here may be added without re-reading
+# that page: a wrong rate silently corrupts the Spend page instead of failing
+# loudly, which is why this table was empty until the list was actually cited.
+#
+# Gemini prices some models in two input tiers (>200k prompt tokens costs more).
+# These five are single-tier at this date, so one rate is the whole truth; a
+# model that gains a second tier must not be squeezed into this shape.
+#
+# ``gemini-3.8-flash`` carries a promotional rate through 2026-12-31 that DOUBLES
+# on 2027-01-01 (1.50 in / 7.50 out / 0.15 cache). The promotional rate is what
+# bills today, so it is what is recorded — revisit this row at the turn of the
+# year rather than letting the cost model drift 2x low.
+_PRICING: dict[str, dict[str, float]] = {
+    "gemini-4-neon": {"cache_hit": 0.15, "cache_miss": 3.00, "output": 15.00},
+    "gemini-4-carbon": {"cache_hit": 0.20, "cache_miss": 4.00, "output": 20.00},
+    "gemini-4-argon": {"cache_hit": 0.20, "cache_miss": 4.00, "output": 20.00},
+    "gemini-4-hydrogen": {"cache_hit": 0.075, "cache_miss": 1.50, "output": 7.50},
+    "gemini-3.8-flash": {"cache_hit": 0.075, "cache_miss": 0.75, "output": 3.75},
+}
 
 
 class GeminiApiCostPlugin(CostPlugin):
