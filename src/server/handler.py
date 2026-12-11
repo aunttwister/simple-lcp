@@ -14,6 +14,7 @@ from urllib.parse import quote, unquote
 from ..api.logging_config import get_logger
 from ..api.request_pipeline import (
     strip_forbidden_tools,
+    delivered_turn_is_empty,
     calculate_cost,
     try_chain,
     record_cost,
@@ -1021,6 +1022,10 @@ class LCPHandler(
                 except Exception:
                     pass
                 last_chunk = extract_last_sse_chunk(full_sse)
+                # What actually reached the client. Computed once: the ledger's
+                # success verdict and the conversation capture both need it.
+                delivered_text = extract_sse_text(full_sse)
+                delivered_tool_calls = extract_sse_tool_calls(full_sse)
                 # Cost accounting is bookkeeping that runs AFTER the stream has
                 # gone out. A failure in it — an unpriceable model, a DB hiccup —
                 # must never surface as a 500 on a response the client already
@@ -1053,7 +1058,25 @@ class LCPHandler(
                             "cost": estimation["estimated_total_cost"],
                             "latency_ms": latency_ms,
                         }
-                    record_cost(self.engine, profile, model, provider, cost_info, True, None, blocked_tools,
+                    # 2026-12-11: a stream can finish with HTTP 200 and still have
+                    # delivered nothing. That turn is NOT a success: recording it
+                    # as one is what kept a dead lane first in the chain for 9.5 h
+                    # (79 rows, success=1, completion_tokens=0) and kept the
+                    # breaker from ever tripping. Same predicate the pipeline's
+                    # post-handover audit uses — no assistant text, no tool call,
+                    # no billed output.
+                    empty_turn = delivered_turn_is_empty(
+                        delivered_text, delivered_tool_calls,
+                        cost_info.get("completion_tokens"),
+                    )
+                    if empty_turn:
+                        logger.warning("stream_empty_turn_delivered", profile=profile,
+                                       provider=provider, model=model,
+                                       latency_ms=latency_ms, bytes=len(full_sse))
+                    record_cost(self.engine, profile, model, provider, cost_info,
+                                (not empty_turn),
+                                ("ProviderEmptyResponseError" if empty_turn else None),
+                                blocked_tools,
                                 conversation_id=conversation_id,
                                 agent_generated=agent_generated,
                                 agent_identity=agent_identity,
@@ -1081,8 +1104,8 @@ class LCPHandler(
                 # response the client already received.
                 conv_store.capture_request(
                     conversation_id, body,
-                    reply=extract_sse_text(full_sse),
-                    reply_tool_calls=extract_sse_tool_calls(full_sse),
+                    reply=delivered_text,
+                    reply_tool_calls=delivered_tool_calls,
                     profile=profile, model=model,
                     agent_generated=agent_generated,
                     agent_identity=agent_identity,

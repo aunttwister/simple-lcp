@@ -789,6 +789,33 @@ def is_empty_completion(resp) -> bool:
     return True
 
 
+def delivered_turn_is_empty(text, tool_calls, completion_tokens) -> bool:
+    """True when a STREAM that already reached the client carried no turn.
+
+    The post-handover counterpart of ``is_empty_completion``. Both the pipeline
+    audit (breaker + counter) and the handler's ledger row must agree on what
+    "nothing happened" means, so the predicate lives here once.
+
+    2026-12-11: a TP=2 engine deadlocked, held three requests for 601 s each,
+    then EOF'd with no bytes at all. The peek had already handed the stream over
+    (verdict ``unknown``), so nothing raised, ``try_chain`` called
+    ``record_success``, and the ledger wrote ``success=1, completion_tokens=0``
+    — 79 rows, 686 minutes of client wall clock, breaker never tripped, lane
+    stayed first in the chain for 9.5 h.
+    """
+    if (text or "").strip():
+        return False
+    if tool_calls:
+        return False
+    try:
+        if int(completion_tokens or 0) > 0:
+            return False
+    except (TypeError, ValueError):
+        # An unparseable token count is not evidence of an empty turn.
+        return False
+    return True
+
+
 def capture_reasoning_from_response(response_body: dict) -> None:
     """Capture reasoning_content from a non-streaming provider response.
 
@@ -1360,7 +1387,8 @@ def _monitored_stream(reader: Any, head: Any, plugin, provider_name: str,
                 yield chunk
         finally:
             try:
-                reason = streamed_quota_banner(plugin, b"".join(buf))
+                payload = b"".join(buf)
+                reason = streamed_quota_banner(plugin, payload)
                 if reason:
                     try:
                         cb.record_failure(provider_name, base_url, profile_name,
@@ -1374,6 +1402,39 @@ def _monitored_stream(reader: Any, head: Any, plugin, provider_name: str,
                         provider=provider_name,
                         reason=reason,
                     )
+                else:
+                    # The peek only judges the HEAD. A wire that emits a role
+                    # delta (or keepalives) and then goes quiet for the whole
+                    # relay ceiling reaches the client, so the peek's verdict is
+                    # "unknown" — and on 2026-12-11 a TP=2 engine that had
+                    # deadlocked returned exactly that: HTTP 200, no bytes for
+                    # 601 s, then EOF. The turn was recorded success=1 with
+                    # completion_tokens=0, so the breaker never tripped, the
+                    # lane stayed first in the chain and every client burned its
+                    # full read timeout before failing over. Audit the WHOLE
+                    # stream here: if it produced no assistant output at all, it
+                    # is the same FACT as the CUR-397 empty turn (the reader
+                    # ended with nothing), so it is counted as `stream_exhausted`
+                    # and the pair is marked broken for the NEXT request.
+                    has_output, _ = _stream_chunk_signals(payload)
+                    if not has_output:
+                        empty_output.note(provider_name, "stream_exhausted")
+                        try:
+                            cb.record_failure(
+                                provider_name, base_url, profile_name,
+                                error_type="ProviderEmptyResponseError",
+                                error_reason=("stream ended after handover with no "
+                                              "assistant content or tool call"),
+                            )
+                        except Exception:  # noqa: BLE001 — breaker is not the response path
+                            pass
+                        logger.warning(
+                            "chain_stream_empty_after_handover",
+                            profile=profile_name,
+                            provider=provider_name,
+                            model=None,
+                            bytes=len(payload),
+                        )
             except Exception:  # noqa: BLE001 — an audit must never break the stream
                 pass
 
