@@ -130,24 +130,12 @@ class TestForwardRequestExposesRawReader:
 
 # ── admission control ────────────────────────────────────────────────────────
 
-class TestStreamLimit:
+class TestStreamsActive:
     def setup_method(self):
         in_flight.clear()
 
     def teardown_method(self):
         in_flight.clear()
-
-    def test_default_cap(self, monkeypatch):
-        monkeypatch.delenv("LCP_MAX_STREAMS_PER_PROFILE", raising=False)
-        assert in_flight.stream_limit() == 4
-
-    def test_env_override_and_bad_value(self, monkeypatch):
-        monkeypatch.setenv("LCP_MAX_STREAMS_PER_PROFILE", "7")
-        assert in_flight.stream_limit() == 7
-        monkeypatch.setenv("LCP_MAX_STREAMS_PER_PROFILE", "nonsense")
-        assert in_flight.stream_limit() == 4
-        monkeypatch.setenv("LCP_MAX_STREAMS_PER_PROFILE", "0")
-        assert in_flight.stream_limit() == 0   # 0 disables the guard
 
     def test_streams_active_counts_only_streams_of_that_profile(self):
         in_flight.begin("l2", "m", "p", stream=True)
@@ -266,6 +254,14 @@ class TestHandlerDisconnectClosesUpstream:
 
 
 class TestHandlerAdmissionControl:
+    """The profile-wide admission gate is gone: the handler never 503s a request on
+    profile stream count. It forwards every request to the chain, which owns the
+    capacity decision per provider. See TestHandlerAtCapacityContract in
+    test_provider_capacity.py for the all-steps-at-capacity 503 — that is the only
+    legitimate capacity rejection, and it comes from ProviderAtCapacityError, not
+    from a handler-side count.
+    """
+
     def setup_method(self):
         in_flight.clear()
         self._old = None
@@ -273,29 +269,13 @@ class TestHandlerAdmissionControl:
     def teardown_method(self):
         in_flight.clear()
 
-    def test_profile_at_cap_gets_fast_503(self, temp_db):
-        for _ in range(in_flight.stream_limit()):
+    def test_profile_at_high_stream_count_still_forwards_to_chain(self, temp_db):
+        # A profile with many concurrent streams must NOT be refused at the handler —
+        # the chain may have a free step even when one provider is saturated. This is
+        # the regression the old profile-wide count caused: it 503'd a request that
+        # a cloud step could have served while the local box was busy.
+        for _ in range(8):
             in_flight.begin("l2", "m", "p", stream=True)
-
-        h = _wire_handler(
-            _TestHandler(engine=temp_db),
-            {"messages": [{"role": "user", "content": "hi"}], "stream": True})
-
-        with patch("src.server.handler.try_chain") as mock_chain, \
-             patch("src.server.handler.get_prompt_cache"):
-            h.do_POST()
-
-        assert h.send_response.call_args[0][0] == 503, (
-            "a profile at its stream cap must be rejected FAST (503) instead of "
-            "queued behind a saturated engine — forwarding it feeds the retry storm"
-        )
-        retry = [c[0] for c in h.send_header.call_args_list
-                 if c[0][0] == "Retry-After"]
-        assert retry, "503 must carry Retry-After so the client backs off"
-        mock_chain.assert_not_called()
-
-    def test_below_cap_passes_through(self, temp_db):
-        in_flight.begin("l2", "m", "p", stream=True)  # 1 of 4
 
         h = _wire_handler(
             _TestHandler(engine=temp_db),
@@ -309,13 +289,12 @@ class TestHandlerAdmissionControl:
             mock_cache.return_value.get.return_value = None
             h.do_POST()
 
-        assert h.send_response.call_args[0][0] == 200
+        assert h.send_response.call_args[0][0] == 200, (
+            "8 in-flight streams on the profile must not 503 at the handler — "
+            "capacity is a per-provider decision the chain makes, not a per-profile one"
+        )
 
-    def test_disabled_limit_never_rejects(self, temp_db, monkeypatch):
-        monkeypatch.setenv("LCP_MAX_STREAMS_PER_PROFILE", "0")
-        for _ in range(10):
-            in_flight.begin("l2", "m", "p", stream=True)
-
+    def test_passes_through_when_chain_succeeds(self, temp_db):
         h = _wire_handler(
             _TestHandler(engine=temp_db),
             {"messages": [{"role": "user", "content": "hi"}], "stream": True})

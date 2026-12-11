@@ -885,39 +885,21 @@ class LCPHandler(
 
             t0 = time.time()
 
-            # Admission control (2026-11-26 retry storm). When the engine queue
-            # saturates, every streaming retry becomes another queue entry: the
-            # client gives up and reconnects, and each reconnect waits behind the
-            # last one plus a minutes-long cold prefill. Failing FAST here — 503
-            # with Retry-After — gives the client a decision instead of a silent
-            # quarter-hour wait. Streams only: non-streaming calls are bounded by
-            # the chain's own step timeouts. 0 in the env
-            # (LCP_MAX_STREAMS_PER_PROFILE) disables the guard.
-            #
-            # MEASURED 2026-11-26 (A/B vs the pre-fix image, same engine): this is
-            # the guard that actually breaks the loop — the 5th concurrent stream
-            # returns 503 in 0.00 s with a Retry-After header and 200 without it,
-            # and requests_waiting stays at 0 instead of 1.
-            if bool(body.get("stream", False)):
-                _stream_limit = in_flight.stream_limit()
-                _stream_active = in_flight.streams_active(profile)
-                if _stream_limit and _stream_active >= _stream_limit:
-                    logger.warning("admission_rejected", profile=profile,
-                                   active=_stream_active, limit=_stream_limit)
-                    _busy = json.dumps({"error": {"code": "LCP-5029", "message": (
-                        f"Profile '{profile}' already has {_stream_limit} concurrent "
-                        "streams in flight; retry shortly (see the Retry-After header).")}}
-                    ).encode("utf-8")
-                    try:
-                        self.send_response(503)
-                        self.send_header("Content-Type", "application/json")
-                        self.send_header("Content-Length", str(len(_busy)))
-                        self.send_header("Retry-After", "5")
-                        self.end_headers()
-                        self.wfile.write(_busy)
-                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                        logger.debug("client_disconnected", path=self.path, admission="busy")
-                    return
+            # Admission control now lives in try_chain (request_pipeline.py), keyed on
+            # the PROVIDER's declared max_streams, not on a per-profile stream count.
+            # From 2026-11-26 the retry-storm guard was a profile-wide count: when the
+            # engine queue saturated, the 5th+ concurrent stream to PROFILE l2 got an
+            # immediate LCP-5029 503 + Retry-After BEFORE the chain ran. That is the
+            # wrong resource to bound — a profile-wide count 503s a request even when
+            # the chain has a free step with room (a full local box must route to a
+            # cloud step, not be refused). Only the provider on the wire spends a
+            # decode slot, so only its ceiling is meaningful: try_chain skips a capped
+            # provider (waits the relay's measured budget first) and falls over to the
+            # next step, and raises ProviderAtCapacityError (503 + Retry-After) only
+            # when EVERY step is at its own ceiling. This request is therefore always
+            # admitted here and left to the chain; the caller gets a 503 only when no
+            # step can serve it. Non-streaming was never profile-gated (bounded by
+            # per-step timeouts) and is unchanged.
 
             # Register the request as in-flight. The `requests` table gains
             # its row only in record_cost(), after the reply has left, so a

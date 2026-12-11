@@ -23,7 +23,6 @@ request is worse than no aid at all.
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 import uuid
@@ -142,48 +141,23 @@ def count() -> int:
         return len(_ENTRIES)
 
 
-# ── Admission control (2026-11-26 retry storm) ──────────────────────────────
-# During the storm every client reconnect became ANOTHER queued stream: the
-# queue grew to 10, and cold 249k-token prefills meant every entry needed
-# minutes before its first byte — far past the client's patience. Failing a new
-# stream FAST (503 + Retry-After) instead of forwarding it into a lost race is
-# what breaks that loop: the client gets a decision immediately and retries on
-# its own schedule instead of feeding the queue.
+# ── Counting helpers ─────────────────────────────────────────────────────────
+# These two are the OBSERVATION side of the 2026-11-26 retry-storm work. The
+# storm: every client reconnect became ANOTHER queued stream — the queue grew
+# to 10, and cold 249k-token prefills meant minutes before a first byte, far
+# past the client's patience. The response was TWO guards; this file
+# originally carried the profile-wide count, and in 2026-12 the pre-chain gate
+# was removed so try_chain's per-provider max_streams walk owns admission
+# (see request_pipeline.py). Only the counts remain here:
 #
-# MEASURED 2026-11-26 (A/B: shipped vs pre-fix image, same engine, same DB) —
-# this guard is the one with a real differential, and the companion
-# cancel-on-disconnect change is NOT.
-#   * 5th concurrent stream on a capped profile: 503 in 0.00 s + Retry-After
-#     with the guard, 200 without it.
-#   * requests_waiting with 4 live streams: 0 with, 1 without.
-#   * Engine release after a mid-stream client abort: 10.1 s on BOTH images —
-#     the pre-fix path already closed the upstream (failed write -> handler
-#     thread dies -> generator finalized by refcount -> finally: resp.close()).
-#     So cancel-on-disconnect is hardening, not the fix.
-#   * What the disconnect change does NOT cover, and neither does this one: a
-#     request whose upstream never produces a first byte. Nothing is written, so
-#     no write error can fire; the slot is held until the upstream read timeout
-#     (LCP_UPSTREAM_READ_TIMEOUT) x chain attempts. See
-#     tests/test_upstream_timeout_bound.py.
-#: Cap of concurrent STREAMING requests per profile. 0 disables the guard.
-_STREAM_LIMIT_ENV = "LCP_MAX_STREAMS_PER_PROFILE"
-_STREAM_LIMIT_DEFAULT = 4
-
-
-def stream_limit() -> int:
-    """Concurrent-stream cap per profile (env ``LCP_MAX_STREAMS_PER_PROFILE``).
-
-    0 disables admission control. Total — a bad env value falls back to the
-    default rather than failing the request path that consults it.
-    """
-    raw = os.environ.get(_STREAM_LIMIT_ENV, "")
-    try:
-        value = int(raw) if raw else _STREAM_LIMIT_DEFAULT
-    except (TypeError, ValueError):
-        value = _STREAM_LIMIT_DEFAULT
-    return max(value, 0)
-
-
+#   * ``streams_active`` is the CALLER-side count — one profile's blast radius.
+#   * ``streams_active_for_provider`` is the RESOURCE-side count — what the
+#     upstream is actually serving, across every profile (this is the one
+#     try_chain's per-provider max_streams gate reads).
+#
+# Fairness versus capacity: neither implies the other. The profile-wide count
+# is no longer an admission knob (a profile was wrongly 503'd while the chain
+# still had a free step); it remains as an observation primitive.
 def streams_active(profile: str) -> int:
     """Number of streaming requests currently in flight for ``profile``.
 

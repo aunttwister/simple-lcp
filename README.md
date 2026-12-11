@@ -490,7 +490,14 @@ abandoned generations were never cancelled and every client reconnect became ano
 | var | default | purpose |
 |---|---|---|
 | `LCP_UPSTREAM_READ_TIMEOUT` | `900` | upstream socket read timeout in seconds (per read; a streaming socket is re-armed by every chunk). Keep this ≤ the client's own timeout — if LCP holds a corpse stream four times longer than the client would wait, nothing recovers the slot until LCP times out. Was 3600 during the incident; the client gave up at 900. |
-| `LCP_MAX_STREAMS_PER_PROFILE` | `4` | admission cap: a profile with this many concurrent STREAMING requests in flight gets an immediate `503` + `Retry-After: 5` (error code `LCP-5029`) instead of being forwarded into a saturated upstream queue. `0` disables the guard entirely. Non-streaming calls are not counted (they are bounded by per-step timeouts). |
+
+Admission is now **per provider, not per profile.** A streaming request is never refused on a
+profile-wide stream count; instead the chain skips any provider already at its declared `max_streams`
+(after waiting the relay's measured queue budget) and falls over to the next step. Only when **every**
+step in the profile is at its own ceiling does the request get `503` + `Retry-After: 5`
+(`LCP-5030`, `ProviderAtCapacityError`). Set the ceiling per provider with `max_streams` in the
+provider config (see `test_provider_capacity.py`); a provider with no `max_streams` declared is never
+gated. Non-streaming calls are bounded by per-step timeouts, not by any stream admission.
 
 Related, not env-tunable: **cancel-on-disconnect is unconditional.** When a streaming client
 disconnects (or any write-loop exit path runs), the handler closes the relay generator AND the raw

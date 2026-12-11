@@ -23,8 +23,9 @@ class LCPError(Exception):
     # returns this instead of the (possibly sensitive) exception message.
     client_message: str | None = None
     # Optional ``Retry-After`` seconds. Set on errors that are TRANSIENT by nature — a
-    # full gateway (LCP-5029/5030) is asking the caller to come back, not reporting a
-    # fault, and telling it how long to wait is what stops it retrying into the queue.
+    # full gateway (LCP-5030, every provider at capacity) is asking the caller to come
+    # back, not reporting a fault, and telling it how long to wait is what stops it
+    # retrying into the queue.
     retry_after: int | None = None
 
     def __init__(self, message: str = "", *, details: dict | None = None,
