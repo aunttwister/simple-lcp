@@ -128,16 +128,25 @@ class AlertManager:
         message: str,
         dedup_key: str = "",
         metadata: dict | None = None,
+        min_severity: str | None = None,
     ) -> dict | None:
         """Fire an alert if the rule is enabled and severity meets threshold.
-        Returns the alert dict if fired, None if suppressed."""
+        Returns the alert dict if fired, None if suppressed.
+
+        ``min_severity`` replaces the rule config's floor for THIS fire only —
+        the subject-scoped budget path raises the floor per profile (R10)
+        without touching the estate-wide rule. ``None`` (the default) keeps the
+        rule config's floor, exactly as before.
+        """
         rule_cfg = self._config["rules"].get(rule, {})
         if not rule_cfg.get("enabled", True):
             return None
 
         # Check severity threshold
         severities = {"info": 0, "warning": 1, "critical": 2}
-        min_sev = severities.get(rule_cfg.get("min_severity", "info"), 0)
+        floor = min_severity if min_severity is not None \
+            else rule_cfg.get("min_severity", "info")
+        min_sev = severities.get(floor, 0)
         current_sev = severities.get(severity, 0)
         if current_sev < min_sev:
             return None

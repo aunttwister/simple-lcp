@@ -894,6 +894,87 @@ class HealthEndpoints:
             out.append("lcp_consecutive_failures%s %d" % (lbl, fails))
         return out
 
+    def _budget_metric_lines(self, engine) -> list:
+        """Per-subject budget state and resolved policy for /metrics (CUR-104).
+
+        Three families, named in the CUR-284 vocabulary (`lcp_*`, quoted labels,
+        one series per subject so a lane cannot hide in a total):
+
+            lcp_budget_spend_pct{profile,name}   current spend as % of the budget
+            lcp_budget_exceeded{profile,name}    1 when the budget is exhausted
+            lcp_budget_policy_pct{profile,side}  the EFFECTIVE threshold after the
+                                                 subject layering: side=warning,
+                                                 critical or block
+
+        The policy series carries what the request path will actually enforce —
+        `profile="all"` is the estate layer (defaults + the ``global`` subject),
+        the sentinel pattern `lcp_alerts_open{severity="all}"` already uses.
+        A subject with an override but zero budget rows still emits its policy:
+        the config is real state even when nothing enforces it yet.
+        """
+        from ...api import subject_alerts
+
+        out: list[str] = []
+        subjects: set[str] = set()
+        rows: list = []
+        try:
+            with _ep.get_session(engine) as session:
+                rows = session.query(Budget).all()
+        except Exception:  # noqa: BLE001 — no ledger, no state series
+            rows = []
+
+        out.append("# HELP lcp_budget_spend_pct Budget spend as percent of its limit")
+        out.append("# TYPE lcp_budget_spend_pct gauge")
+        out.append("# HELP lcp_budget_exceeded Budget is at or past its limit (1) or not (0)")
+        out.append("# TYPE lcp_budget_exceeded gauge")
+        for budget in rows:
+            profile = (budget.profile or "all").replace('"', "")
+            name = (budget.name or "").replace('"', "").replace("\\", "")
+            labels = f'profile="{profile}",name="{name}"'
+            pct = (budget.current_spend / budget.amount * 100.0) \
+                if budget.amount and budget.amount > 0 else 0.0
+            exceeded = 1 if (budget.status == "exceeded"
+                             or (budget.amount and budget.amount > 0
+                                 and budget.current_spend >= budget.amount)) else 0
+            out.append("lcp_budget_spend_pct{%s} %.4f" % (labels, pct))
+            out.append("lcp_budget_exceeded{%s} %d" % (labels, exceeded))
+            if budget.profile:
+                subjects.add(budget.profile)
+
+        # The resolved policy per subject: stored overrides win over the
+        # "global" layer, which wins over the built-in defaults. Subjects named
+        # only in the settings store are emitted too — a policy with no budget
+        # rows is configured, not absent.
+        try:
+            from ...api.cost_cache import get_settings  # local import: no cycle
+            stored = subject_alerts.load(
+                _ep.resolve_service("settings", fallback=get_settings))
+        except Exception:  # noqa: BLE001 — no store: defaults only
+            stored = {}
+        subjects.update(s for s in stored if s != subject_alerts.GLOBAL_SUBJECT)
+
+        out.append("# HELP lcp_budget_policy_pct Effective budget threshold percent per subject")
+        out.append("# TYPE lcp_budget_policy_pct gauge")
+        for subject in sorted(subjects):
+            policy = subject_alerts.policy_for(
+                subject, stored) if stored else dict(subject_alerts.DEFAULTS)
+            profile = subject.replace('"', "")
+            for side, key in (("warning", "warn_pct"), ("critical", "critical_pct"),
+                              ("block", "block_pct")):
+                out.append('lcp_budget_policy_pct{profile="%s",side="%s"} %.4f'
+                           % (profile, side, float(policy.get(key) or 0)))
+        # The estate layer, for the same reason `severity="all"` exists: a rule
+        # that watches the default must have a series to watch.
+        estate = dict(subject_alerts.DEFAULTS)
+        if stored:
+            estate = subject_alerts.policy_for("__estate__", {
+                **stored, "__estate__": stored.get(subject_alerts.GLOBAL_SUBJECT) or {}})
+        for side, key in (("warning", "warn_pct"), ("critical", "critical_pct"),
+                          ("block", "block_pct")):
+            out.append('lcp_budget_policy_pct{profile="all",side="%s"} %.4f'
+                       % (side, float(estate.get(key) or 0)))
+        return out
+
     def _serve_metrics(self):
         """Prometheus-compatible metrics endpoint."""
         from sqlalchemy import func
@@ -1021,6 +1102,15 @@ class HealthEndpoints:
         # (provider, profile) so a single dead lane cannot hide inside a healthy total.
         try:
             out.extend(self._breaker_metric_lines(self.engine))
+        except Exception:
+            pass
+
+        # Budget state and the EFFECTIVE per-subject policy (R10): the same
+        # lane isolation as the breaker series, plus the resolved thresholds a
+        # subject actually enforces — so an override that silently lost the
+        # layering fight is visible in Grafana, not just in the settings row.
+        try:
+            out.extend(self._budget_metric_lines(self.engine))
         except Exception:
             pass
 

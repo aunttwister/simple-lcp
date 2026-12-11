@@ -28,6 +28,7 @@ from ..api.prompt_cache import get_prompt_cache
 from ..api.token_verifier import get_token_verifier
 from ..api.key_manager import get_key_manager
 from ..api.alert_manager import get_alert_manager
+from ..api import subject_alerts
 from ..api import inflight as in_flight
 from ..api import admin_auth
 from .admin_login import AdminLoginEndpoints
@@ -1302,6 +1303,8 @@ class LCPHandler(
             self._serve_alerts_config_update()
         elif self.path == "/api/alerts/thresholds":
             self._serve_alert_thresholds_update()
+        elif self.path == "/api/alerts/subject-thresholds":
+            self._serve_alert_subject_thresholds_update()
         elif self.path.startswith("/api/budgets/") and len(self.path.split("/")) == 4:
             budget_id = self.path.split("/")[3]
             self._serve_budget_update(budget_id)
@@ -1363,6 +1366,10 @@ class LCPHandler(
                 else:
                     query = query.filter(Budget.key_id.is_(None))
 
+                # The block ceiling is the SUBJECT's, not the estate's: R10 — a
+                # lane can be told to block at 90 % of its budget while the
+                # default (100) keeps every other lane's behaviour bit-identical.
+                policy = subject_alerts.breach_policy(profile)
                 for budget in query.all():
                     # 'paused' is the only operator-set status that means "off";
                     # whether the cap is reached is derived from the ledger, not
@@ -1370,7 +1377,8 @@ class LCPHandler(
                     if budget.status == "paused":
                         continue
                     measured, source = budget_scope.measured_value(session, budget)
-                    if budget_scope.is_exceeded(budget, measured):
+                    ceiling = subject_alerts.block_limit(budget.amount, policy)
+                    if budget.amount > 0 and measured is not None and measured >= ceiling:
                         logger.warning(
                             "budget_blocked",
                             budget_name=budget.name,
@@ -1513,9 +1521,16 @@ class LCPHandler(
     def _track_budget_spend(self, profile: str, cost: float, key_id: int | None = None) -> None:
         """Re-derive budgets after a request and fire alerts for threshold levels."""
         breaches = self._increment_budget_spend(profile, cost, key_id)
+        # R10: the breach ladder and the severity floor are the SUBJECT's. The
+        # stored policy defaults to exactly the hardcoded 80/100 ladder this
+        # branch shipped, so a deployment that never touches the settings key
+        # behaves bit-identically.
+        policy = subject_alerts.breach_policy(profile)
+        if not policy.get("enabled", True):
+            return
         am = resolve_service("alert_manager", fallback=get_alert_manager)
         for breach in breaches:
-            severity = "critical" if breach["spend_pct"] >= 100 else "warning" if breach["spend_pct"] >= 80 else "info"
+            severity = subject_alerts.severity_for(breach["spend_pct"], policy)
             # The sentence has to match the unit, or a percentage budget reports itself
             # as dollars and the reader cannot tell what to raise.
             if breach.get("unit") == "pct":
@@ -1532,6 +1547,9 @@ class LCPHandler(
                 message=detail,
                 dedup_key=f"budget:{breach['budget_id']}:t{breach['threshold']}",
                 metadata=breach,
+                # The subject's floor replaces the global rule's for this fire
+                # only — another lane's breaches keep the estate default.
+                min_severity=policy.get("min_severity"),
             )
 
 
@@ -1782,6 +1800,8 @@ def _build_routes() -> RouteTable:
     # the L2 provider watch read this same payload.
     t.get("api.alerts.thresholds", exact("/api/alerts/thresholds"),
           lambda h, p: h._serve_alert_thresholds())
+    t.get("api.alerts.subject-thresholds", exact("/api/alerts/subject-thresholds"),
+          lambda h, p: h._serve_alert_subject_thresholds())
     t.get("api.alerts.active", exact("/api/alerts/active"),
           lambda h, p: h._serve_alerts_active())
     t.get("api.alerts", exact("/api/alerts"), lambda h, p: h._serve_alerts_list())

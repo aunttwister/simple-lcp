@@ -162,6 +162,58 @@ class AlertEndpoints:
         self._send_json({"ok": True, "thresholds": written,
                          "effective": at.effective(settings)})
 
+    # ── subject-scoped budget policy (R10 / CUR-104) ──────────────────────
+    # One object, layered defaults < "global" < per-profile. The request-path
+    # budget check, the breach alerter and /metrics all read the SAME resolver,
+    # so what this page shows is what they enforce.
+
+    def _serve_alert_subject_thresholds(self):
+        """GET /api/alerts/subject-thresholds — stored overrides + resolved policy."""
+        from ...api import subject_alerts as sa
+        from ...api.cost_cache import get_settings
+        settings = _ep.resolve_service("settings", fallback=get_settings)
+        stored = sa.load(settings)
+        subjects = {name: sa.policy_for(name, stored) for name in sorted(stored)
+                    if name != sa.GLOBAL_SUBJECT}
+        self._send_json({
+            "subjects": subjects,
+            "stored": stored,
+            "defaults": dict(sa.DEFAULTS),
+            "global": sa.policy_for("__estate__", stored) if stored
+                      else dict(sa.DEFAULTS),
+            "settings_key": sa.SETTINGS_KEY,
+            "knobs": list(sa.KNOBS),
+            "note": ("Layers: built-in defaults < 'global' < per-profile. "
+                     "Only overrides are stored; removing one restores the "
+                     "layer beneath it."),
+        })
+
+    def _serve_alert_subject_thresholds_update(self):
+        """PUT /api/alerts/subject-thresholds — body ``{"thresholds": {...}}``."""
+        from ...api import subject_alerts as sa
+        from ...api.cost_cache import get_settings
+        try:
+            body = self._read_body()
+        except Exception:
+            self._send_json({"error": "invalid JSON body"}, 400)
+            return
+        payload = body.get("thresholds") if isinstance(body, dict) else body
+        try:
+            normalised = sa.validate(payload or {})
+        except sa.SubjectPolicyError as exc:
+            self._send_json({"error": str(exc)}, 400)
+            return
+        settings = _ep.resolve_service("settings", fallback=get_settings)
+        if settings is None:
+            self._send_json({"error": "no settings store available"}, 503)
+            return
+        sa.persist(settings, normalised)
+        self._audit("alerts.subject_thresholds_update")
+        self._send_json({"ok": True, "stored": normalised,
+                         "subjects": {name: sa.policy_for(name, sa.load(settings))
+                                      for name in sorted(sa.load(settings))
+                                      if name != sa.GLOBAL_SUBJECT}})
+
     def _serve_alert_acknowledge(self, alert_id: str):
         am = _ep.resolve_service("alert_manager", fallback=_ep.get_alert_manager)
         ok = am.acknowledge(alert_id)
