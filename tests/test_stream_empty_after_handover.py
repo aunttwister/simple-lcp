@@ -139,3 +139,19 @@ def test_audit_never_breaks_the_stream_on_a_broken_breaker():
     stream = _monitored_stream(iter([_sse([ROLE])]), None, None,
                                "local-sparks", "http://box/v1", "l2", cb)
     assert b"".join(stream) == _sse([ROLE])
+
+
+def test_peek_reports_exhausted_when_the_stream_ends_silently():
+    """EOF inside the peek budget is its own verdict, not "unknown".
+
+    ``unknown`` hands the stream over, which is correct when the budget simply
+    ran out on a long prefill — and wrong when the reader is already exhausted,
+    because then there is no turn coming. Distinguishing the two is what lets
+    the counter say "the provider answered nothing at all" (wire/session) instead
+    of "the provider answered and stopped" (content).
+    """
+    from src.api.request_pipeline import peek_stream_output
+
+    buf, verdict = peek_stream_output(iter([_sse([ROLE])]))
+    assert verdict == "empty_exhausted"
+    assert b"role" in b"".join(buf)
