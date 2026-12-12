@@ -485,6 +485,29 @@ class CapabilityRouter:
         except Exception:  # noqa: BLE001
             return 0
 
+    def _provider_health_status(self, step: dict, profile: Optional[str] = None,
+                                config: Optional[object] = None) -> str:
+        """Breaker status as the L0-L4 comparator's ``health`` string."""
+        try:
+            from .circuit_breaker import get_circuit_breaker
+            cb = get_circuit_breaker(config)
+            if cb is None:
+                return "healthy"
+            st = cb.status_of(step["provider"], step.get("base_url") or "", profile or "")
+            return st if st in ("healthy", "degraded", "dead") else "healthy"
+        except Exception:  # noqa: BLE001
+            return "healthy"
+
+    def _l0l4_arbiter_enabled(self, config: Optional[object] = None) -> bool:
+        """Phase-2 gate flag: OFF by default. Only when the operator flips
+        ``dynamic_routing.l0l4_arbiter`` does the L0-L4 comparator rank the
+        provider chain; OFF keeps the pre-existing deterministic sort."""
+        try:
+            dr = getattr(config, "dynamic_routing", None) if config is not None else None
+            return bool((dr or {}).get("l0l4_arbiter", False))
+        except Exception:  # noqa: BLE001
+            return False
+
     def _step_unit_cost(self, step: dict, config: Optional[object] = None) -> float:
         try:
             if config is not None and callable(getattr(config, "get_pricing", None)):
@@ -514,14 +537,32 @@ class CapabilityRouter:
             else:
                 others.append(step)
 
-        matching.sort(
-            key=lambda pair: (
-                0 if (preferred_provider and pair[1].get("provider") == preferred_provider) else 1,
-                self._provider_health_rank(pair[1], profile, config),
-                self._step_unit_cost(pair[1], config),
-                pair[0],
+        if self._l0l4_arbiter_enabled(config):
+            from . import l0l4
+            cands = [
+                {
+                    "provider": step.get("provider"),
+                    "model": step.get("model"),
+                    "role": step.get("role"),
+                    "health": self._provider_health_status(step, profile, config),
+                    "balance_headroom": 1,
+                    "cost_factor": self._step_unit_cost(step, config),
+                    "chain_index": idx,
+                }
+                for idx, step in matching
+            ]
+            ranked = l0l4.rank_candidates(cands, preferred_provider, self.cost_bias)
+            order = [c["chain_index"] for c in ranked]
+            matching.sort(key=lambda pair: order.index(pair[0]))
+        else:
+            matching.sort(
+                key=lambda pair: (
+                    0 if (preferred_provider and pair[1].get("provider") == preferred_provider) else 1,
+                    self._provider_health_rank(pair[1], profile, config),
+                    self._step_unit_cost(pair[1], config),
+                    pair[0],
+                )
             )
-        )
         return [s for _, s in matching] + others
 
     @staticmethod

@@ -32,6 +32,11 @@ SEED_CONFIG: dict[str, Any] = {
     "dynamic_routing": {
         "enabled": False,
         "cost_bias": 0.15,
+        # Phase-2 L0-L4 comparator flag. OFF by default: prod keeps the
+        # pre-existing deterministic provider sort; the comparator ranks only
+        # when an operator explicitly flips this. The re-aim (§26.4) is
+        # testable without it.
+        "l0l4_arbiter": False,
     },
     "profiles": {
         "l2": {
@@ -895,6 +900,7 @@ class Config:
         return self._data.get("dynamic_routing", {
             "enabled": False,
             "cost_bias": 0.15,
+            "l0l4_arbiter": False,
         })
 
     @property

@@ -19,6 +19,9 @@ server:
 dynamic_routing:
   enabled: false
   cost_bias: 0.15
+  # Phase-2 L0-L4 comparator flag — OFF by default (prod keeps the
+  # deterministic provider sort; flip to rank via the L0-L4 comparator).
+  l0l4_arbiter: false
 profiles:
   l2:
     forbidden_tools:
