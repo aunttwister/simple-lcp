@@ -1,0 +1,2715 @@
+{
+  "source": "data/costs.db @ 41ce34b (routing_decisions + model_registry), recorded 2026-10-11; read-only",
+  "sampled": "125 of 3692 recorded decisions (deterministic stride 30 + endpoints)",
+  "decisions": [
+    {
+      "id": 1,
+      "ts": "2026-09-25T00:00:33.037579+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.02,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.6
+        ]
+      ]
+    },
+    {
+      "id": 30,
+      "ts": "2026-09-25T00:00:33.307642+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.05,
+      "semantic": [
+        [
+          "unit_tests",
+          0.55
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 60,
+      "ts": "2026-09-25T00:00:33.392260+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.11,
+      "semantic": [
+        [
+          "unit_tests",
+          0.61
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 90,
+      "ts": "2026-09-25T00:00:33.457209+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.18,
+      "semantic": [
+        [
+          "unit_tests",
+          0.6799999999999999
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 120,
+      "ts": "2026-09-25T00:00:40.001426+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.11,
+      "semantic": [
+        [
+          "unit_tests",
+          0.61
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 150,
+      "ts": "2026-09-25T00:01:30.909593+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.03,
+      "semantic": [
+        [
+          "unit_tests",
+          0.53
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 180,
+      "ts": "2026-09-25T00:01:30.969541+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.09,
+      "semantic": [
+        [
+          "unit_tests",
+          0.59
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 210,
+      "ts": "2026-09-25T00:01:31.031474+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.16,
+      "semantic": [
+        [
+          "unit_tests",
+          0.66
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 240,
+      "ts": "2026-09-25T00:03:48.672427+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.6
+        ]
+      ]
+    },
+    {
+      "id": 270,
+      "ts": "2026-09-25T00:03:48.780949+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.05,
+      "semantic": [
+        [
+          "unit_tests",
+          0.55
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 300,
+      "ts": "2026-09-25T00:03:48.853353+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.12,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 330,
+      "ts": "2026-09-25T00:03:48.911668+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.19,
+      "semantic": [
+        [
+          "unit_tests",
+          0.69
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 360,
+      "ts": "2026-09-25T00:03:56.048063+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.02,
+      "semantic": [
+        [
+          "unit_tests",
+          0.52
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 390,
+      "ts": "2026-09-25T00:03:56.106042+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.08,
+      "semantic": [
+        [
+          "unit_tests",
+          0.58
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 420,
+      "ts": "2026-09-25T00:03:56.177523+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.15,
+      "semantic": [
+        [
+          "unit_tests",
+          0.65
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 450,
+      "ts": "2026-09-25T00:03:56.276862+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.67
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 480,
+      "ts": "2026-09-25T00:05:30.621816+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.04,
+      "semantic": [
+        [
+          "unit_tests",
+          0.54
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 510,
+      "ts": "2026-09-25T00:05:30.684292+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.1,
+      "semantic": [
+        [
+          "unit_tests",
+          0.6
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 540,
+      "ts": "2026-09-25T00:05:30.746124+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.18,
+      "semantic": [
+        [
+          "unit_tests",
+          0.6799999999999999
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 570,
+      "ts": "2026-09-25T00:35:27.718689+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.01,
+      "semantic": [
+        [
+          "unit_tests",
+          0.51
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 600,
+      "ts": "2026-09-25T00:35:27.780575+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.07,
+      "semantic": [
+        [
+          "unit_tests",
+          0.5700000000000001
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 630,
+      "ts": "2026-09-25T00:35:27.840756+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.13,
+      "semantic": [
+        [
+          "unit_tests",
+          0.63
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 660,
+      "ts": "2026-09-25T00:35:27.918852+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.61
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 690,
+      "ts": "2026-09-25T00:36:58.069188+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.03,
+      "semantic": [
+        [
+          "unit_tests",
+          0.53
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 720,
+      "ts": "2026-09-25T00:36:58.150280+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.09,
+      "semantic": [
+        [
+          "unit_tests",
+          0.59
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 750,
+      "ts": "2026-09-25T00:36:58.218501+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.16,
+      "semantic": [
+        [
+          "unit_tests",
+          0.66
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 780,
+      "ts": "2026-09-25T00:38:37.713828+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.6
+        ]
+      ]
+    },
+    {
+      "id": 810,
+      "ts": "2026-09-25T00:38:37.825701+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.05,
+      "semantic": [
+        [
+          "unit_tests",
+          0.55
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 840,
+      "ts": "2026-09-25T00:38:37.889241+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.12,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 870,
+      "ts": "2026-09-25T00:38:37.953739+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.19,
+      "semantic": [
+        [
+          "unit_tests",
+          0.69
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 900,
+      "ts": "2026-09-26T15:12:00.502811+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.02,
+      "semantic": [
+        [
+          "unit_tests",
+          0.52
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 930,
+      "ts": "2026-09-26T15:12:00.567683+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.08,
+      "semantic": [
+        [
+          "unit_tests",
+          0.58
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 960,
+      "ts": "2026-09-26T15:12:00.630906+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.15,
+      "semantic": [
+        [
+          "unit_tests",
+          0.65
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 990,
+      "ts": "2026-09-26T15:12:00.950979+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.67
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1020,
+      "ts": "2026-09-26T15:14:07.418381+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.04,
+      "semantic": [
+        [
+          "unit_tests",
+          0.54
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1050,
+      "ts": "2026-09-26T15:14:07.481875+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.1,
+      "semantic": [
+        [
+          "unit_tests",
+          0.6
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1080,
+      "ts": "2026-09-26T15:14:07.760579+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.18,
+      "semantic": [
+        [
+          "unit_tests",
+          0.6799999999999999
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 1110,
+      "ts": "2026-09-26T15:44:04.470634+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.01,
+      "semantic": [
+        [
+          "unit_tests",
+          0.51
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1140,
+      "ts": "2026-09-26T15:44:04.533193+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.07,
+      "semantic": [
+        [
+          "unit_tests",
+          0.5700000000000001
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1170,
+      "ts": "2026-09-26T15:44:04.595432+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.13,
+      "semantic": [
+        [
+          "unit_tests",
+          0.63
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1200,
+      "ts": "2026-09-26T15:44:04.679780+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.61
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1230,
+      "ts": "2026-09-26T15:57:59.459026+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.03,
+      "semantic": [
+        [
+          "unit_tests",
+          0.53
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1260,
+      "ts": "2026-09-26T15:57:59.524934+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.09,
+      "semantic": [
+        [
+          "unit_tests",
+          0.59
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1290,
+      "ts": "2026-09-26T15:57:59.592233+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.16,
+      "semantic": [
+        [
+          "unit_tests",
+          0.66
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1320,
+      "ts": "2026-09-26T16:06:53.681862+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.6
+        ]
+      ]
+    },
+    {
+      "id": 1350,
+      "ts": "2026-09-26T16:06:54.024766+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.05,
+      "semantic": [
+        [
+          "unit_tests",
+          0.55
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1380,
+      "ts": "2026-09-26T16:06:54.093202+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.12,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1410,
+      "ts": "2026-09-26T16:06:54.162949+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.19,
+      "semantic": [
+        [
+          "unit_tests",
+          0.69
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 1440,
+      "ts": "2026-09-26T16:26:00.564015+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.02,
+      "semantic": [
+        [
+          "unit_tests",
+          0.52
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1470,
+      "ts": "2026-09-26T16:26:00.836565+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.08,
+      "semantic": [
+        [
+          "unit_tests",
+          0.58
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 1500,
+      "ts": "2026-09-26T16:26:00.900834+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.15,
+      "semantic": [
+        [
+          "unit_tests",
+          0.65
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1530,
+      "ts": "2026-09-26T16:26:01.012169+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.67
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1560,
+      "ts": "2026-09-26T17:02:00.413255+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.04,
+      "semantic": [
+        [
+          "unit_tests",
+          0.54
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1590,
+      "ts": "2026-09-26T17:02:00.483699+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.1,
+      "semantic": [
+        [
+          "unit_tests",
+          0.6
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1620,
+      "ts": "2026-09-26T17:02:00.552976+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.18,
+      "semantic": [
+        [
+          "unit_tests",
+          0.6799999999999999
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 1650,
+      "ts": "2026-09-26T17:12:24.166668+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.01,
+      "semantic": [
+        [
+          "unit_tests",
+          0.51
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1680,
+      "ts": "2026-09-26T17:12:24.228158+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.07,
+      "semantic": [
+        [
+          "unit_tests",
+          0.5700000000000001
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1710,
+      "ts": "2026-09-26T17:12:24.289308+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.13,
+      "semantic": [
+        [
+          "unit_tests",
+          0.63
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1740,
+      "ts": "2026-09-26T17:12:24.378618+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.61
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1770,
+      "ts": "2026-09-26T17:20:15.565757+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.03,
+      "semantic": [
+        [
+          "unit_tests",
+          0.53
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1800,
+      "ts": "2026-09-26T17:20:15.833592+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.09,
+      "semantic": [
+        [
+          "unit_tests",
+          0.59
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1830,
+      "ts": "2026-09-26T17:20:15.895595+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.16,
+      "semantic": [
+        [
+          "unit_tests",
+          0.66
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1860,
+      "ts": "2026-09-26T17:23:12.560185+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.6
+        ]
+      ]
+    },
+    {
+      "id": 1890,
+      "ts": "2026-09-26T17:23:12.686944+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.05,
+      "semantic": [
+        [
+          "unit_tests",
+          0.55
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1920,
+      "ts": "2026-09-26T17:23:12.749865+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.12,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 1950,
+      "ts": "2026-09-26T17:23:12.812697+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.19,
+      "semantic": [
+        [
+          "unit_tests",
+          0.69
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 1980,
+      "ts": "2026-09-26T23:18:24.258900+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.02,
+      "semantic": [
+        [
+          "unit_tests",
+          0.52
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2010,
+      "ts": "2026-09-26T23:18:24.532039+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.08,
+      "semantic": [
+        [
+          "unit_tests",
+          0.58
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 2040,
+      "ts": "2026-09-26T23:18:24.592737+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.15,
+      "semantic": [
+        [
+          "unit_tests",
+          0.65
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2070,
+      "ts": "2026-09-26T23:18:24.696001+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.67
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2100,
+      "ts": "2026-09-26T23:43:52.848811+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.04,
+      "semantic": [
+        [
+          "unit_tests",
+          0.54
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2130,
+      "ts": "2026-09-26T23:43:52.918398+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.1,
+      "semantic": [
+        [
+          "unit_tests",
+          0.6
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2160,
+      "ts": "2026-09-26T23:43:52.982076+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.18,
+      "semantic": [
+        [
+          "unit_tests",
+          0.6799999999999999
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 2190,
+      "ts": "2026-09-27T00:20:57.673183+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.01,
+      "semantic": [
+        [
+          "unit_tests",
+          0.51
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2220,
+      "ts": "2026-09-27T00:20:57.778470+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.07,
+      "semantic": [
+        [
+          "unit_tests",
+          0.5700000000000001
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2250,
+      "ts": "2026-09-27T00:20:57.865923+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.13,
+      "semantic": [
+        [
+          "unit_tests",
+          0.63
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2280,
+      "ts": "2026-09-27T00:20:57.975759+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.61
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2310,
+      "ts": "2026-09-27T00:22:15.319276+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.03,
+      "semantic": [
+        [
+          "unit_tests",
+          0.53
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2340,
+      "ts": "2026-09-27T00:22:15.383291+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.09,
+      "semantic": [
+        [
+          "unit_tests",
+          0.59
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2370,
+      "ts": "2026-09-27T00:22:15.444538+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.16,
+      "semantic": [
+        [
+          "unit_tests",
+          0.66
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2400,
+      "ts": "2026-09-27T00:23:29.005301+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.6
+        ]
+      ]
+    },
+    {
+      "id": 2430,
+      "ts": "2026-09-27T00:23:29.122362+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.05,
+      "semantic": [
+        [
+          "unit_tests",
+          0.55
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2460,
+      "ts": "2026-09-27T00:23:29.193075+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.12,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2490,
+      "ts": "2026-09-27T00:23:29.314621+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.19,
+      "semantic": [
+        [
+          "unit_tests",
+          0.69
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 2520,
+      "ts": "2026-09-27T00:24:57.206246+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.02,
+      "semantic": [
+        [
+          "unit_tests",
+          0.52
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2550,
+      "ts": "2026-09-27T00:24:57.274887+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.08,
+      "semantic": [
+        [
+          "unit_tests",
+          0.58
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 2580,
+      "ts": "2026-09-27T00:24:57.335892+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.15,
+      "semantic": [
+        [
+          "unit_tests",
+          0.65
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2610,
+      "ts": "2026-09-27T00:24:57.437043+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.67
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2640,
+      "ts": "2026-09-27T00:27:10.274285+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.04,
+      "semantic": [
+        [
+          "unit_tests",
+          0.54
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2670,
+      "ts": "2026-09-27T00:27:10.338537+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.1,
+      "semantic": [
+        [
+          "unit_tests",
+          0.6
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2700,
+      "ts": "2026-09-27T00:27:10.402444+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.18,
+      "semantic": [
+        [
+          "unit_tests",
+          0.6799999999999999
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 2730,
+      "ts": "2026-10-05T13:49:00.251596+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.01,
+      "semantic": [
+        [
+          "unit_tests",
+          0.51
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2760,
+      "ts": "2026-10-05T13:49:00.319188+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.07,
+      "semantic": [
+        [
+          "unit_tests",
+          0.5700000000000001
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2790,
+      "ts": "2026-10-05T13:49:00.387704+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.13,
+      "semantic": [
+        [
+          "unit_tests",
+          0.63
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2820,
+      "ts": "2026-10-05T13:49:00.482923+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.61
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2850,
+      "ts": "2026-10-05T13:51:12.709881+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.03,
+      "semantic": [
+        [
+          "unit_tests",
+          0.53
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2880,
+      "ts": "2026-10-05T13:51:12.776721+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.09,
+      "semantic": [
+        [
+          "unit_tests",
+          0.59
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2910,
+      "ts": "2026-10-05T13:51:12.847825+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.16,
+      "semantic": [
+        [
+          "unit_tests",
+          0.66
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 2940,
+      "ts": "2026-10-05T14:14:49.865373+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.6
+        ]
+      ]
+    },
+    {
+      "id": 2970,
+      "ts": "2026-10-05T14:14:49.983750+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.05,
+      "semantic": [
+        [
+          "unit_tests",
+          0.55
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3000,
+      "ts": "2026-10-05T14:14:50.269763+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.12,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3030,
+      "ts": "2026-10-05T14:14:50.341273+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.19,
+      "semantic": [
+        [
+          "unit_tests",
+          0.69
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 3060,
+      "ts": "2026-10-05T14:52:47.889225+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.02,
+      "semantic": [
+        [
+          "unit_tests",
+          0.52
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3090,
+      "ts": "2026-10-05T14:52:48.192276+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.08,
+      "semantic": [
+        [
+          "unit_tests",
+          0.58
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 3120,
+      "ts": "2026-10-05T14:52:48.265285+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.15,
+      "semantic": [
+        [
+          "unit_tests",
+          0.65
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3150,
+      "ts": "2026-10-05T14:52:48.420717+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.67
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3180,
+      "ts": "2026-10-05T15:21:08.316466+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.04,
+      "semantic": [
+        [
+          "unit_tests",
+          0.54
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3210,
+      "ts": "2026-10-05T15:21:08.606163+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.1,
+      "semantic": [
+        [
+          "unit_tests",
+          0.6
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3240,
+      "ts": "2026-10-05T15:21:08.672824+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.18,
+      "semantic": [
+        [
+          "unit_tests",
+          0.6799999999999999
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 3270,
+      "ts": "2026-10-06T13:55:22.719553+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.01,
+      "semantic": [
+        [
+          "unit_tests",
+          0.51
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3300,
+      "ts": "2026-10-06T13:55:22.788040+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.07,
+      "semantic": [
+        [
+          "unit_tests",
+          0.5700000000000001
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3330,
+      "ts": "2026-10-06T13:55:22.858936+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.13,
+      "semantic": [
+        [
+          "unit_tests",
+          0.63
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3360,
+      "ts": "2026-10-06T13:55:22.956829+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.61
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3390,
+      "ts": "2026-10-06T14:05:35.706123+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.03,
+      "semantic": [
+        [
+          "unit_tests",
+          0.53
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3420,
+      "ts": "2026-10-06T14:05:35.780199+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.09,
+      "semantic": [
+        [
+          "unit_tests",
+          0.59
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3450,
+      "ts": "2026-10-06T14:05:35.854710+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.16,
+      "semantic": [
+        [
+          "unit_tests",
+          0.66
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3480,
+      "ts": "2026-10-11T20:45:07.869774+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.6
+        ]
+      ]
+    },
+    {
+      "id": 3510,
+      "ts": "2026-10-11T20:45:07.994330+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.05,
+      "semantic": [
+        [
+          "unit_tests",
+          0.55
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3540,
+      "ts": "2026-10-11T20:45:08.067225+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.12,
+      "semantic": [
+        [
+          "unit_tests",
+          0.62
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3570,
+      "ts": "2026-10-11T20:45:08.146507+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.19,
+      "semantic": [
+        [
+          "unit_tests",
+          0.69
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 3600,
+      "ts": "2026-10-11T20:46:40.868661+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.02,
+      "semantic": [
+        [
+          "unit_tests",
+          0.52
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3630,
+      "ts": "2026-10-11T20:46:40.930859+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.08,
+      "semantic": [
+        [
+          "unit_tests",
+          0.58
+        ],
+        [
+          "planning",
+          0.49999999999999994
+        ]
+      ]
+    },
+    {
+      "id": 3660,
+      "ts": "2026-10-11T20:46:40.998569+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "margin_gate",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.15,
+      "semantic": [
+        [
+          "unit_tests",
+          0.65
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3690,
+      "ts": "2026-10-11T20:46:41.109742+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.67
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    },
+    {
+      "id": 3692,
+      "ts": "2026-10-11T20:46:41.122978+00:00",
+      "profile": "p",
+      "task": "unit_tests",
+      "policy": "explore",
+      "action": "keep_default",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "score": 0.9,
+      "semantic": [
+        [
+          "unit_tests",
+          0.69
+        ],
+        [
+          "planning",
+          0.5
+        ]
+      ]
+    }
+  ],
+  "registry": [
+    {
+      "logical_name": "deepseek-v4-pro",
+      "providers": {
+        "deepseek": "deepseek-v4-pro",
+        "opencode": "deepseek-v4-pro",
+        "commandcode": "deepseek/deepseek-v4-pro"
+      }
+    },
+    {
+      "logical_name": "deepseek-v4-flash",
+      "providers": {
+        "deepseek": "deepseek-v4-flash",
+        "opencode": "deepseek-v4-flash",
+        "commandcode": "deepseek/deepseek-v4-flash"
+      }
+    },
+    {
+      "logical_name": "claude-sonnet-5",
+      "providers": {
+        "commandcode": "claude-sonnet-5"
+      }
+    },
+    {
+      "logical_name": "claude-fable-5",
+      "providers": {
+        "commandcode": "claude-fable-5"
+      }
+    },
+    {
+      "logical_name": "claude-opus-5",
+      "providers": {
+        "commandcode": "claude-opus-5"
+      }
+    },
+    {
+      "logical_name": "gpt-5.6-sol",
+      "providers": {}
+    },
+    {
+      "logical_name": "gpt-5.6-terra",
+      "providers": {
+        "commandcode": "gpt-5.6-terra"
+      }
+    },
+    {
+      "logical_name": "gpt-5.6-luna",
+      "providers": {
+        "commandcode": "gpt-5.6-luna"
+      }
+    },
+    {
+      "logical_name": "kimi-k3",
+      "providers": {
+        "commandcode": "moonshotai/Kimi-K3"
+      }
+    },
+    {
+      "logical_name": "minimax-m3",
+      "providers": {
+        "commandcode": "MiniMaxAI/MiniMax-M3"
+      }
+    },
+    {
+      "logical_name": "qwen3.8-max",
+      "providers": {
+        "commandcode": "Qwen/Qwen3.8-Max"
+      }
+    },
+    {
+      "logical_name": "grok-4.5",
+      "providers": {}
+    },
+    {
+      "logical_name": "gemini-3.6-flash",
+      "providers": {}
+    },
+    {
+      "logical_name": "qwen3.8-flash-next",
+      "providers": {
+        "llamacpp": "qwen3.8-flash-next"
+      }
+    }
+  ]
+}
