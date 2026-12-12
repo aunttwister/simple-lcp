@@ -1740,6 +1740,8 @@ def _build_routes() -> RouteTable:
           lambda h, p: h._serve_work_requests_api())
     t.get("api.work.provider-decisions", exact("/api/work/provider-decisions"),
           lambda h, p: h._serve_work_provider_decisions_api())
+    t.get("api.work.decision-graph", exact("/api/work/decision-graph"),
+          lambda h, p: h._serve_work_decision_graph_api())
 
     # ── cost / usage / logs ──
     t.get("api.daily-costs", exact("/api/daily-costs"),

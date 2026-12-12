@@ -12,6 +12,7 @@
    fixes the ordering: deferred scripts are guaranteed to have executed before
    that event fires. Do not remove this guard without also removing `defer`. #}
 <script src="/static/js/logtable.js?v={{ cache_buster }}" defer></script>
+<script src="/static/js/decision-graph.js?v={{ cache_buster }}" defer></script>
 <script>
 /* ── The four log mounts ────────────────────────────────────────────────────
    Same module, four column specs. Ordering/pagination live on the server
@@ -38,6 +39,15 @@ document.addEventListener('DOMContentLoaded', function () {
       noun: 'requests',
       termPrefix: 'requests',
       params: {{ {'view': 'requests'} | tojson }},
+      // Per-request routing chain (CUR-105): the chevron expands a read-only
+      // decision graph — every node/edge derived from rows the server already
+      // persists — with a Graph / Raw JSON toggle inside.
+      expand: {
+        endpoint: '/api/work/decision-graph',
+        param: 'request_id',
+        key: 'id',
+        render: function (detail) { return LCPDecisionGraph.render(detail); }
+      },
       empty: 'No requests match.',
       emptyHint: 'Requests appear here as calls complete. Clear the profile filter, or widen the sort.',
       // The requests view can enumerate the profiles that actually appear in

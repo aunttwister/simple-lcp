@@ -56,6 +56,22 @@ def test_traffic_tabs_isolate_sections(cfg):
     assert "<!DOCTYPE html>" in req
 
 
+def test_traffic_requests_tab_exposes_decision_graph(cfg):
+    """CUR-105: the requests table mounts a lazy per-row decision graph.
+
+    The graph is the logtable ``expand`` hook (chevron → decision-graph fetch)
+    rendered by the dedicated static module, loaded with ``defer`` beside
+    logtable.js so it exists before the DOMContentLoaded mount. No new page,
+    no new nav entry.
+    """
+    html = render_traffic_page(cfg, None, {"tab": "requests"})
+    assert "static/js/decision-graph.js" in html
+    assert "/api/work/decision-graph" in html
+    assert "LCPDecisionGraph.render" in html
+    # The requests mount passes the request id through the lazy expand hook.
+    assert "param: 'request_id'" in html
+
+
 def test_spend_tabs_isolate_sections(cfg):
     usage = render_spend_page(cfg, None, {"tab": "usage"})
     budgets = render_spend_page(cfg, None, {"tab": "budgets"})

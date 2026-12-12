@@ -27,6 +27,7 @@ pass is a later, optional refinement.
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
@@ -215,3 +216,240 @@ def provider_decisions_view(params: Optional[Dict[str, Any]] = None) -> Dict[str
         "total": total,
         "filter": tables.filter_payload(st, total),
     }
+
+
+# ── Per-request decision graph (CUR-105) ────────────────────────────────────
+#
+# A read-only reconstruction of ONE request's routing chain, drawn from rows the
+# server already writes — no new instrumentation:
+#
+#   * ``requests``           — the terminal attempt (provider/model/success).
+#   * ``failover_events``    — the runtime hand-offs (from_provider → to_provider
+#                              with the move reason).
+#   * ``routing_decisions``  — the router's entry pick (action/note/l4 reason).
+#
+# The chain is walked backwards from the request's serving provider through the
+# failover events (each event's ``to_provider`` lands on the next attempt's
+# ``from_provider``), which tolerates concurrent traffic better than a naive
+# time-window: an event only joins the chain when it terminates in the provider
+# this request actually recorded. Events are matched to the request by
+# ``request_id`` when set (currently never — the pipeline persists them NULL),
+# else by profile + the window between the previous same-profile request and
+# this one.
+
+#: ``failover_events.reason`` → operator-facing edge label. The raw reason is
+#: preserved in the payload for the raw-JSON view; unknown reasons render as-is.
+REASON_LABELS: Dict[str, str] = {
+    "ProviderCreditsError": "budget block",
+    "ProviderRateLimitError": "rate limit",
+    "ProviderTimeoutError": "timeout",
+    "ProviderAuthError": "auth failure",
+    "ProviderInternalError": "upstream 5xx",
+    "ProviderEmptyResponseError": "empty stream",
+    "ProviderBadRequestError": "bad request",
+    "OverCapacity": "over capacity",
+    "ProviderOverCapacityError": "over capacity",
+    "MemoryPressure": "memory pressure",
+    "ProviderMemoryPressureError": "memory pressure",
+    "FirstByteTimeout": "first-byte timeout",
+    "ProviderFirstByteTimeoutError": "first-byte timeout",
+    "ProviderUnknownRefusalError": "refused (unknown class)",
+    "ConfigError": "config error",
+}
+
+#: ``routing_decisions.action`` → operator-facing label for the entry note.
+ROUTING_ACTION_LABELS: Dict[str, str] = {
+    "prefer": "prefer",
+    "reorder": "reorder",
+    "keep_default": "keep default",
+    "explore": "explore",
+    "below_min_score": "margin gate",
+}
+
+
+def _tables(con: sqlite3.Connection) -> set:
+    return {r[0] for r in con.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def _parse_json(raw: Optional[str]) -> Any:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _failover_events(con: sqlite3.Connection, req: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Failover events attributable to this request, oldest first.
+
+    The lower bound is the previous same-profile request's timestamp, so a burst
+    of failovers is not borrowed from the request that came before. The upper
+    bound is the request's own timestamp (failovers are recorded while the
+    request is in flight, before ``record_cost`` stamps the terminal row).
+    """
+    if "failover_events" not in _tables(con):
+        return []
+    profile = req.get("profile")
+    prev = con.execute(
+        "SELECT timestamp FROM requests WHERE profile=? AND id<? "
+        "ORDER BY id DESC LIMIT 1",
+        (profile, req["id"])).fetchone()
+    rows = con.execute(
+        "SELECT * FROM failover_events "
+        "WHERE profile=? AND timestamp <= ? "
+        "AND (request_id = ? OR request_id IS NULL) "
+        "ORDER BY timestamp, id",
+        (profile, req["timestamp"], req["id"])).fetchall()
+    events = [dict(r) for r in rows]
+    if prev is not None and prev[0] is not None:
+        lo = prev[0]
+        events = [e for e in events if (e.get("timestamp") or "") >= lo]
+    return events
+
+
+def _routing_decision(con: sqlite3.Connection, req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The router's entry decision for this request, when one is recorded."""
+    if "routing_decisions" not in _tables(con):
+        return None
+    profile = req.get("profile")
+    rows = con.execute(
+        "SELECT * FROM routing_decisions WHERE profile=? AND ts <= ? "
+        "AND datetime(ts) >= datetime(?, '-300 seconds') "
+        "ORDER BY ts DESC, id DESC",
+        (profile, req["timestamp"], req["timestamp"])).fetchall()
+    if not rows:
+        return None
+    rows = [dict(r) for r in rows]
+    cid = req.get("conversation_id")
+    if cid:
+        for r in rows:
+            if r.get("conversation_id") == cid:
+                return r
+    return rows[0]
+
+
+def _entry_note(rd: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Human note for the entry node, from the routing decision's own fields."""
+    if not rd:
+        return None
+    parts: List[str] = []
+    action = (rd.get("action") or "").strip()
+    if action:
+        parts.append(ROUTING_ACTION_LABELS.get(action, action))
+    l4 = _parse_json(rd.get("l4_json"))
+    if isinstance(l4, dict):
+        rule = l4.get("rule_id")
+        reason = l4.get("reason")
+        margin = l4.get("margin")
+        if reason and reason != action:
+            parts.append(str(reason))
+        if rule:
+            parts.append(f"rule={rule}")
+        if margin is not None:
+            parts.append(f"margin={margin}")
+    note = (rd.get("note") or "").strip()
+    if note:
+        parts.append(note)
+    return " · ".join(p for p in parts if p) or None
+
+
+def decision_graph_view(params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Read-only routing chain for one request (Decision-graph toggle, CUR-105).
+
+    Returns the reconstructed attempt chain as nodes + edges, each derived only
+    from rows the server already persists. No conversation bodies, no new
+    writes.
+    """
+    params = params or {}
+    raw_id = str(params.get("request_id") or "").strip()
+    try:
+        request_id = int(raw_id)
+    except (TypeError, ValueError):
+        return {"available": False, "request_id": raw_id or None,
+                "error": "request_id must be an integer"}
+    con = _connect()
+    try:
+        req = con.execute("SELECT * FROM requests WHERE id=?",
+                          (request_id,)).fetchone()
+        if req is None:
+            return {"available": False, "request_id": request_id,
+                    "error": "no such request"}
+        req = dict(req)
+
+        events = _failover_events(con, req)
+        # Walk backwards from the terminal provider: each hop takes the LATEST
+        # event whose ``to_provider`` is the provider we are landing on.
+        cur_to = req.get("provider")
+        hops: List[Dict[str, Any]] = []
+        for e in reversed(events):
+            if e["to_provider"] == cur_to:
+                hops.append(e)
+                cur_to = e["from_provider"]
+        hops.reverse()  # oldest → newest
+
+        rd = _routing_decision(con, req)
+        entry_note = _entry_note(rd)
+        # The routing decision records the entry provider + model; failover
+        # events do not. Recover the entry model when the decision chose the
+        # provider this chain actually started on.
+        entry_provider = hops[0]["from_provider"] if hops else req.get("provider")
+        entry_model = None
+        if rd and rd.get("provider") == entry_provider:
+            entry_model = rd.get("model")
+
+        nodes: List[Dict[str, Any]] = []
+        for k, e in enumerate(hops):
+            nodes.append({
+                "attempt": k,
+                "provider": e["from_provider"],
+                "model": entry_model if k == 0 else None,
+                "status": "failed",
+                "ts": e["timestamp"],
+                "note": entry_note if k == 0 else None,
+            })
+        served = bool(req.get("success"))
+        nodes.append({
+            "attempt": len(hops),
+            "provider": req.get("provider"),
+            "model": req.get("model"),
+            "status": ("served" if not hops else "fallback") if served else "failed",
+            "ts": req.get("timestamp"),
+            "note": entry_note if not hops else None,
+        })
+
+        edges = [
+            {"from": i, "to": i + 1,
+             "reason": e["reason"],
+             "label": REASON_LABELS.get(e["reason"], e["reason"])}
+            for i, e in enumerate(hops)
+        ]
+
+        return {
+            "available": True,
+            "request_id": request_id,
+            "request": {
+                "id": req.get("id"),
+                "timestamp": req.get("timestamp"),
+                "profile": req.get("profile"),
+                "provider": req.get("provider"),
+                "model": req.get("model"),
+                "success": 1 if served else 0,
+                "error_type": req.get("error_type"),
+                "latency_ms": req.get("latency_ms"),
+                "cost": req.get("cost"),
+                "conversation_id": req.get("conversation_id"),
+            },
+            "nodes": nodes,
+            "edges": edges,
+            "axis": {
+                "start": nodes[0]["ts"] if nodes else None,
+                "end": nodes[-1]["ts"] if nodes else None,
+            },
+        }
+    except sqlite3.Error:
+        con.close()
+        raise
+    finally:
+        con.close()

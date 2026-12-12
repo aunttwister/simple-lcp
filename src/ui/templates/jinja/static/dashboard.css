@@ -1897,6 +1897,56 @@ tr.log-row-failed td.num { opacity: 0.55; }
   padding: 0.75rem 1rem 1rem;
   border-left: 3px solid var(--card-border, #30363d);
 }
+/* ── Decision graph (CUR-105) ────────────────────────────────────────────────
+   The per-request routing chain, rendered inside the Requests table's expand
+   row. Graph / Raw JSON is a CSS-only toggle: the radios sit as siblings of
+   both panels, so `:checked ~` shows exactly one — no JS handlers, so the
+   logtable module can inject and cache the returned HTML untouched. */
+.dg { max-width: 100%; overflow-x: auto; }
+.dg-head { margin-bottom: 0.5rem; }
+.dg-sum { font-size: 0.8rem; color: var(--muted-foreground, #8b949e); }
+.dg-sum-ok { color: #3fb950; }
+.dg-sum-err { color: #f85149; }
+.dg-radio { position: absolute; opacity: 0; width: 0; height: 0; pointer-events: none; }
+.dg-tabs { display: flex; gap: 0.35rem; margin-bottom: 0.6rem; }
+.dg-tab {
+  font-size: 0.72rem; padding: 0.15rem 0.6rem; border-radius: 6px;
+  border: 1px solid var(--card-border, #30363d); cursor: pointer;
+  color: var(--muted-foreground, #8b949e); user-select: none;
+}
+.dg-radio-graph:checked ~ .dg-tabs .dg-tab-graph,
+.dg-radio-raw:checked ~ .dg-tabs .dg-tab-raw {
+  color: var(--foreground, #e6edf3); border-color: #58a6ff;
+  background: rgba(88, 166, 255, 0.08);
+}
+.dg-panel { display: none; }
+.dg-radio-graph:checked ~ .dg-graph { display: block; }
+.dg-radio-raw:checked ~ .dg-raw { display: block; }
+.dg-svg { display: block; max-width: 100%; height: auto; }
+.dg-raw-pre {
+  margin: 0; padding: 0.75rem; max-height: 24rem; overflow: auto;
+  background: rgba(0, 0, 0, 0.25); border: 1px solid var(--card-border, #30363d);
+  border-radius: 6px; font-size: 0.72rem; line-height: 1.45;
+  color: var(--foreground, #e6edf3); white-space: pre;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.dg-unavailable { font-size: 0.8rem; padding: 0.4rem 0; }
+.dg-node--served rect { fill: rgba(63, 185, 80, 0.14); stroke: #3fb950; }
+.dg-node--fallback rect { fill: rgba(210, 153, 34, 0.14); stroke: hsl(var(--amber-fg)); }
+.dg-node--failed rect { fill: rgba(248, 81, 73, 0.14); stroke: #f85149; }
+.dg-provider { font-size: 12px; font-weight: 600; fill: var(--foreground, #e6edf3); }
+.dg-model { font-size: 10px; fill: var(--muted-foreground, #8b949e); }
+.dg-status { font-size: 9px; text-transform: uppercase; letter-spacing: 0.05em;
+  fill: var(--muted-foreground, #8b949e); }
+.dg-node--served .dg-status { fill: #3fb950; }
+.dg-node--fallback .dg-status { fill: hsl(var(--amber-fg)); }
+.dg-node--failed .dg-status { fill: #f85149; }
+.dg-edge { stroke: var(--muted-foreground, #8b949e); stroke-width: 1.5; opacity: 0.7; }
+.dg-arrowhead { fill: var(--muted-foreground, #8b949e); opacity: 0.7; }
+.dg-edge-label { font-size: 9px; fill: var(--muted-foreground, #8b949e); }
+.dg-axis { stroke: var(--card-border, #30363d); stroke-width: 1; }
+.dg-axis-tick { stroke: var(--muted-foreground, #8b949e); stroke-width: 1; }
+.dg-axis-label { font-size: 9px; fill: var(--muted-foreground, #8b949e); }
 .task-summary {
   margin: 0 0 0.7rem;
   font-size: 0.85rem;

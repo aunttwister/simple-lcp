@@ -1,0 +1,59 @@
+{
+  "available": true,
+  "request_id": 42,
+  "request": {
+    "id": 42,
+    "timestamp": "2026-12-12T10:00:03+00:00",
+    "profile": "l2",
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "success": 1,
+    "error_type": null,
+    "latency_ms": 320,
+    "cost": 0.0042,
+    "conversation_id": "sess-1"
+  },
+  "nodes": [
+    {
+      "attempt": 0,
+      "provider": "opencode",
+      "model": "opencode-m",
+      "status": "failed",
+      "ts": "2026-12-12T10:00:00+00:00",
+      "note": "margin gate · rule=semantic · margin=0.3"
+    },
+    {
+      "attempt": 1,
+      "provider": "gemini",
+      "model": null,
+      "status": "failed",
+      "ts": "2026-12-12T10:00:01+00:00",
+      "note": null
+    },
+    {
+      "attempt": 2,
+      "provider": "anthropic",
+      "model": null,
+      "status": "failed",
+      "ts": "2026-12-12T10:00:02+00:00",
+      "note": null
+    },
+    {
+      "attempt": 3,
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "status": "fallback",
+      "ts": "2026-12-12T10:00:03+00:00",
+      "note": null
+    }
+  ],
+  "edges": [
+    {"from": 0, "to": 1, "reason": "ProviderCreditsError", "label": "budget block"},
+    {"from": 1, "to": 2, "reason": "ProviderEmptyResponseError", "label": "empty stream"},
+    {"from": 2, "to": 3, "reason": "ProviderTimeoutError", "label": "timeout"}
+  ],
+  "axis": {
+    "start": "2026-12-12T10:00:00+00:00",
+    "end": "2026-12-12T10:00:03+00:00"
+  }
+}

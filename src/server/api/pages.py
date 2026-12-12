@@ -868,6 +868,17 @@ class WorkEndpoints:
         except Exception as e:
             self._send_json({"error": str(e)}, 500)
 
+    def _serve_work_decision_graph_api(self):
+        """GET /api/work/decision-graph?request_id=N — read-only routing chain."""
+        from ...api import work_conversations
+        from urllib.parse import parse_qs, urlsplit
+
+        try:
+            qs = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            self._send_json(work_conversations.decision_graph_view(qs))
+        except Exception as e:
+            self._send_json({"error": str(e)}, 500)
+
 
 class EvidenceEndpoints:
     """Evidence-pack export (Phase 4, EVIDENCE-EXPORT-SPEC.md).
