@@ -113,6 +113,30 @@ def _num(value) -> float | None:
     return out if out >= 0 else None
 
 
+def configured_wait(provider_cfg) -> float | None:
+    """An operator's explicit wait budget for this provider, or ``None`` to derive it.
+
+    ``providers.<name>.capacity_wait_s`` replaces every measurement in
+    ``budget_and_reason``: it is the operator's own statement about how long a
+    request may park at this provider's ``max_streams`` ceiling before the chain
+    falls over to the next step. ``0`` is the meaningful value — spill the
+    overflow at once instead of parking the caller — and is deliberately
+    distinguishable from ``None`` (absent), which keeps the measured derivation.
+
+    Clamped to ``MAX_WAIT_S`` like every derived budget: a step never holds a
+    handler thread longer than that to avoid a fallback.
+    """
+    if not isinstance(provider_cfg, dict):
+        return None
+    raw = provider_cfg.get("capacity_wait_s")
+    if raw is None or raw == "":
+        return None
+    value = _num(raw)
+    if value is None:
+        return None
+    return min(value, MAX_WAIT_S)
+
+
 def wait_budget(api_base: str) -> float:
     """Seconds worth waiting for a slot at this provider, from its own numbers.
 

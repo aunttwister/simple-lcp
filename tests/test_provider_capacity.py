@@ -352,6 +352,24 @@ class TestCapacityWait:
         assert _t.time() - t0 < 1.0, "no wait is permitted under measured pressure"
         assert provider == "cloud"
 
+    def test_configured_zero_wait_spills_to_the_next_step_at_once(self, cfg):
+        """``capacity_wait_s: 0`` — the operator's statement is "never park at
+        this ceiling"; the overflow goes to the next chain step immediately,
+        whatever the relay measures (here a 29 s mean / 76 s p90 would otherwise
+        have parked the caller up to the 30 s cap)."""
+        import time as _t
+        cfg.providers["sparks"]["capacity_wait_s"] = 0
+        in_flight.begin("other", "m", "sparks", stream=True)
+        doc = {"ok": True, "estimated_wait_seconds": 25, "memory_pressure_observed": 0,
+               "engine": {"avg_request_seconds": 29, "service_seconds_p90": 75.9}}
+        fwd = MagicMock(return_value=({"ok": True}, 200))
+        t0 = _t.time()
+        with patch("src.api.capacity.read", return_value=doc), \
+             patch("src.api.request_pipeline.forward_request", fwd):
+            body, status, provider, _ = try_chain("l2", cfg.profiles["l2"], _body(), cfg)
+        assert _t.time() - t0 < 0.5, "configured 0 s must not wait"
+        assert provider == "cloud"
+
     def test_an_expired_wait_fails_over(self, cfg):
         doc = {"ok": True, "estimated_wait_seconds": 0.5, "memory_pressure_observed": 0,
                "engine": {"avg_request_seconds": 0.5}}

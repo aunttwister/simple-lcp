@@ -2179,12 +2179,19 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                     # relay in front of the provider how long its queue says the
                     # wait is, and wait at most that long.
                     #
-                    # The budget comes only from measurements (`capacity.py`),
-                    # never from a constant: 0 means "do not wait", which is the
-                    # answer when the endpoint is absent (every cloud provider),
-                    # when no service time has been measured, and when the engine
-                    # reports memory pressure — queueing makes pressure worse.
-                    _budget, _why = provider_capacity.budget_and_reason(base_url)
+                    # The budget comes from measurements (`capacity.py`) or from
+                    # an explicit per-provider `capacity_wait_s`; 0 means "do not
+                    # wait", which is the answer when the operator declared it
+                    # (`configured`), when the endpoint is absent (every cloud
+                    # provider), when no service time has been measured, and
+                    # when the engine reports memory pressure — queueing makes
+                    # pressure worse.
+                    _override = provider_capacity.configured_wait(
+                        (config.providers or {}).get(provider_name))
+                    if _override is not None:
+                        _budget, _why = _override, "configured"
+                    else:
+                        _budget, _why = provider_capacity.budget_and_reason(base_url)
                     _waited = 0.0
                     if _budget <= 0:
                         provider_capacity.note(provider_name, "skipped:" + _why)

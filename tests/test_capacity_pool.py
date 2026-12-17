@@ -159,6 +159,23 @@ def test_readings_are_cached_per_origin(monkeypatch):
     assert calls["n"] == 1, "a chain of steps behind one relay must share a snapshot"
 
 
+def test_an_explicit_capacity_wait_overrides_the_measurement(monkeypatch):
+    """``providers.<name>.capacity_wait_s`` is the operator's own wait budget.
+
+    The measured derivation stays the default; the override exists so a local box
+    can be told to spill its overflow to the next chain step at once instead of
+    parking callers for the relay's p90 (still capped at MAX_WAIT_S).
+    """
+    assert capacity.configured_wait({"capacity_wait_s": 0}) == 0.0
+    assert capacity.configured_wait({"capacity_wait_s": "0"}) == 0.0
+    assert capacity.configured_wait({"capacity_wait_s": 3}) == 3.0
+    assert capacity.configured_wait({"capacity_wait_s": "2.5"}) == 2.5
+    assert capacity.configured_wait({"capacity_wait_s": 300}) == capacity.MAX_WAIT_S
+    for absent in ({"capacity_wait_s": None}, {"capacity_wait_s": ""}, {},
+                   None, {"capacity_wait_s": "soon"}, {"capacity_wait_s": -1}):
+        assert capacity.configured_wait(absent) is None, absent
+
+
 def test_metrics_split_the_outcomes(monkeypatch):
     capacity.note("local-sparks", "admitted", 1.5)
     capacity.note("local-sparks", "exhausted", 30.0)

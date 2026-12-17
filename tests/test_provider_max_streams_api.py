@@ -140,6 +140,51 @@ class TestProviderReadTimeoutApi:
         assert "read_timeout_s" not in h.config.raw["providers"]["sparks"]
 
 
+class TestProviderCapacityWaitApi:
+    """``capacity_wait_s`` is the operator's own budget at the max_streams ceiling."""
+
+    def test_zero_is_persisted_not_treated_as_clear(self):
+        s = _H(body={"capacity_wait_s": 0})
+        s._serve_provider_update("sparks")
+        assert s._sent["status"] == 200, s._sent
+        assert s.config.raw["providers"]["sparks"]["capacity_wait_s"] == 0.0
+        s.config.save.assert_called_once()
+
+    def test_string_number_is_accepted(self):
+        s = _H(body={"capacity_wait_s": "5"})
+        s._serve_provider_update("sparks")
+        assert s.config.raw["providers"]["sparks"]["capacity_wait_s"] == 5.0
+
+    def test_null_clears_back_to_the_measured_budget(self):
+        for blank in (None, ""):
+            s = _H(body={"capacity_wait_s": blank})
+            s.config.raw["providers"]["sparks"]["capacity_wait_s"] = 0
+            s._serve_provider_update("sparks")
+            assert "capacity_wait_s" not in s.config.raw["providers"]["sparks"], blank
+
+    def test_garbage_and_negatives_are_rejected(self):
+        for bad in ("soon", -1):
+            s = _H(body={"capacity_wait_s": bad})
+            s._serve_provider_update("sparks")
+            assert s._sent["status"] == 400
+            assert "capacity_wait_s" not in s.config.raw["providers"]["sparks"]
+            s.config.save.assert_not_called()
+
+    def test_absent_field_leaves_no_key(self):
+        s = _H(body={"api_base": "http://new/v1"})
+        s._serve_provider_update("sparks")
+        assert "capacity_wait_s" not in s.config.raw["providers"]["sparks"]
+
+    def test_list_includes_the_budget(self):
+        h = _H(path="/api/providers", method="GET")
+        h.config.providers = {"sparks": {"api_base": "http://s/v1", "models": ["m"],
+                                         "capacity_wait_s": 0}}
+        with patch("src.server.endpoints._resolved_provider_type", return_value="local"), \
+             patch("src.server.endpoints._credential_store_for", return_value=None):
+            h._serve_providers_list()
+        assert h._sent["data"]["providers"]["sparks"]["capacity_wait_s"] == 0
+
+
 class TestProviderListExposesTheLimits:
     """The list payload is what the edit form pre-fills from, and the form always
     posts the fields back. If the list omits a declared ceiling, opening a

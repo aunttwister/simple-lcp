@@ -60,6 +60,9 @@ class ProviderEndpoints:
                 # removing the engine's concurrency cap.
                 "max_streams": pdata.get("max_streams"),
                 "read_timeout_s": pdata.get("read_timeout_s"),
+                # Explicit wait budget at the max_streams ceiling: 0 = spill to
+                # the next chain step at once, null = derive from the relay.
+                "capacity_wait_s": pdata.get("capacity_wait_s"),
             }
         profile_chains = {}
         for pname, pcfg in cfg.profiles.items():
@@ -188,6 +191,23 @@ class ProviderEndpoints:
                 return
             if _rt > 0:
                 provider_data["read_timeout_s"] = max(_rt, 30.0)
+        # Per-provider wait budget at the max_streams ceiling. 0 = never wait
+        # (spill the overflow to the next chain step immediately); blank/absent
+        # keeps the measurement-derived budget from the relay.
+        if "capacity_wait_s" in body and body["capacity_wait_s"] not in (None, ""):
+            try:
+                _cw = float(body["capacity_wait_s"])
+            except (TypeError, ValueError):
+                self._send_json(
+                    {"error": "capacity_wait_s must be a number of seconds >= 0 (or null to clear)"},
+                    400)
+                return
+            if _cw < 0:
+                self._send_json(
+                    {"error": "capacity_wait_s must be a number of seconds >= 0 (or null to clear)"},
+                    400)
+                return
+            provider_data["capacity_wait_s"] = _cw
         cfg.raw.setdefault("providers", {})[name] = provider_data
         cfg.save()
         # The type is a HARD value in the provider_types table (alembic 029),
@@ -315,6 +335,27 @@ class ProviderEndpoints:
                     pdata.pop("read_timeout_s", None)
                 else:
                     pdata["read_timeout_s"] = max(val_rt, 30.0)
+        if "capacity_wait_s" in body:
+            # Per-provider wait budget at the max_streams ceiling. null/"" clears
+            # it (back to the relay-measured derivation); 0 = skip at once so the
+            # chain falls over to the next step without parking the caller.
+            raw_cw = body["capacity_wait_s"]
+            if raw_cw in (None, ""):
+                pdata.pop("capacity_wait_s", None)
+            else:
+                try:
+                    val_cw = float(raw_cw)
+                except (TypeError, ValueError):
+                    self._send_json(
+                        {"error": "capacity_wait_s must be a number of seconds >= 0 (or null to clear)"},
+                        400)
+                    return
+                if val_cw < 0:
+                    self._send_json(
+                        {"error": "capacity_wait_s must be a number of seconds >= 0 (or null to clear)"},
+                        400)
+                    return
+                pdata["capacity_wait_s"] = val_cw
         cfg.save()
         # Best-effort: refresh the models' served context windows.
         _ep._auto_learn_model_contexts(cfg, name, pdata.get("api_base", ""))
