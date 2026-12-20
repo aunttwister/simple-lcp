@@ -687,4 +687,6 @@ def test_discover_falls_back_to_the_plugin_model_family_when_signed_in(monkeypat
     h._serve_provider_discover()
     assert h.code == 200, h.sent
     assert h.sent["ok"] is True
-    assert h.sent["models"] == ["gpt-5.1-codex", "gpt-5.1-codex-mini"]
+    assert h.sent["models"] == [
+        {"id": "gpt-5.1-codex"}, {"id": "gpt-5.1-codex-mini"}
+    ], "the Discover UI reads m.id; bare strings render an empty list"

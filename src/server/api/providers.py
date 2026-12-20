@@ -1231,10 +1231,20 @@ class ProviderEndpoints:
                     # Return that list instead of claiming there is nothing to
                     # read — the operator picks models from it in the form.
                     supported = plugin_disc.get_supported_models() or []
-                    if supported:
-                        self._send_json({"ok": True, "models": supported,
+                    # The Discover UI reads every entry as {"id": ...} and calls
+                    # m.id.toLowerCase() on it; returning bare strings rendered
+                    # the "Filter 3 of 3" box with an empty list (undefined.replace).
+                    models = []
+                    for m in supported:
+                        if isinstance(m, dict):
+                            if m.get("id"):
+                                models.append(m)
+                        elif m:
+                            models.append({"id": str(m)})
+                    if models:
+                        self._send_json({"ok": True, "models": models,
                                          "has_metadata": False,
-                                         "count": len(supported), "via": "plugin"})
+                                         "count": len(models), "via": "plugin"})
                         return
                 self._send_json({
                     "ok": False,
