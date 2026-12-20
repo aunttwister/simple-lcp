@@ -34,7 +34,7 @@ TOGGLE_KEY = "plugins.enabled"
 
 #: Vendors the operator can turn on and off.
 OPTIONAL_PLUGINS: tuple[str, ...] = ("commandcode", "opencode", "deepseek",
-                                    "gemini", "gemini_api")
+                                    "gemini", "gemini_api", "chatgpt")
 
 #: Registry keys that are always registered, toggle or not.
 ALWAYS_ON: tuple[str, ...] = ("local", "llamacpp", "anthropic")
@@ -54,10 +54,14 @@ DEFAULT_ENABLED: tuple[str, ...] = (
     # a Google sign-in, an API key costs nothing to enable. Off by default so a
     # deployment that uses neither never pays for the download.
     "gemini", "gemini_api",
+    # ChatGPT subscription: same shape as gemini — a ~490 MB codex binary and a
+    # per-provider sign-in. In the default set so "no decision row" wires every
+    # optional vendor; a store with an explicit list turns it on with the toggle.
+    "chatgpt",
 )
 
 #: A plugin that needs a binary provisioned (and removed) alongside it.
-TOOL_FOR_PLUGIN: dict[str, str] = {"gemini": "agy"}
+TOOL_FOR_PLUGIN: dict[str, str] = {"gemini": "agy", "chatgpt": "codex"}
 
 #: Human-readable purpose, used by the API/UI so the toggle is not a bare name.
 DESCRIPTIONS: dict[str, str] = {
@@ -66,6 +70,7 @@ DESCRIPTIONS: dict[str, str] = {
     "deepseek": "DeepSeek platform account — balance and spend.",
     "gemini": "Google Gemini subscription via the Antigravity CLI (agy).",
     "gemini_api": "Google Gemini API — an AI Studio key over HTTP (no binary).",
+    "chatgpt": "ChatGPT subscription via the Codex CLI (codex login / codex exec).",
 }
 
 

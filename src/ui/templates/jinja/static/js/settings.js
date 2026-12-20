@@ -298,6 +298,12 @@
       what = 'Google sign-in ' + (d.outcome || '');
     } else if (what === 'agy.login.cancelled') {
       what = 'sign-in cancelled';
+    } else if (what === 'codex.install') {
+      what = 'codex ' + (d.version || '') + ' installed';
+    } else if (what === 'codex.uninstall') {
+      what = 'codex removed (' + ((d.removed || []).length) + ' files)';
+    } else if (what === 'codex.login') {
+      what = 'ChatGPT sign-in ' + (d.outcome || '');
     }
     return when + ' UTC — ' + what + ' — ' + who;
   }
@@ -383,7 +389,9 @@
     if (labelEl) labelEl.textContent = wanted ? 'Enabling…' : 'Disabling…';
     say(wanted && name === 'gemini'
       ? 'Provisioning the Antigravity CLI — this downloads about 280 MB.'
-      : 'Working…');
+      : (wanted && name === 'chatgpt'
+          ? 'Provisioning the Codex CLI — this downloads about 490 MB.'
+          : 'Working…'));
 
     fetch('/api/settings/plugins', {
       method: 'POST', credentials: 'same-origin',

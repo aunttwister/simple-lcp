@@ -170,11 +170,13 @@ def _targets_from_config(config: Any) -> list[dict]:
                 # Keep such a pair visible with an empty base_url (the health
                 # key already carries "") so the panel can say "stdio wire, not
                 # HTTP-probeable" instead of silently having no row at all.
-                if str(pcfg.get("wire") or "").strip().lower() in ("agy_acp", "acp"):
+                if str(pcfg.get("wire") or "").strip().lower() in (
+                    "agy_acp", "acp", "codex_exec", "codex-exec", "codex",
+                ):
                     out[(prov, "", profile)] = {
                         "provider": prov, "base_url": "", "profile": profile,
                         "model": step.get("model") or "",
-                        "wire": "agy_acp",
+                        "wire": str(pcfg.get("wire") or "").strip().lower(),
                     }
                 continue
             out[(prov, base, profile)] = {"provider": prov, "base_url": base, "profile": profile,
@@ -380,8 +382,11 @@ class HealthProber:
         # interval; that is neither cheap nor what this prober is for. Report it
         # as unassessable-by-probe instead of probing, so the pair is VISIBLE with
         # an honest reason rather than absent (the old behaviour) or faked green.
-        if str(t.get("wire") or "").lower() in ("agy_acp", "acp") or not t.get("base_url"):
-            return ("stdio wire (agy_acp) — not HTTP-probeable; health comes from real "
+        if str(t.get("wire") or "").lower() in (
+            "agy_acp", "acp", "codex_exec", "codex-exec", "codex"
+        ) or not t.get("base_url"):
+            wire_name = str(t.get("wire") or "").lower() or "stdio"
+            return (f"stdio wire ({wire_name}) — not HTTP-probeable; health comes from real "
                     "turns, not a synthetic probe")
         if self._breaker is None:
             return "no circuit breaker"

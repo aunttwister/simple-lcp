@@ -12,6 +12,7 @@ Included plugins:
   - anthropic    : Anthropic (Claude) API — Messages wire, quick-add preset
   - gemini       : Gemini SUBSCRIPTION — a Google account via the agy binary (stdio ACP)
   - gemini_api   : Gemini API — a Google AI Studio API key over HTTP (OpenAI wire)
+  - chatgpt      : ChatGPT SUBSCRIPTION — a ChatGPT plan via the codex binary (codex exec --json)
 """
 
 from .base import (
@@ -30,6 +31,7 @@ from . import commandcode
 from . import anthropic
 from . import gemini_api
 from . import gemini_sub
+from . import chatgpt_sub
 
 __all__ = [
     "CostPlugin",

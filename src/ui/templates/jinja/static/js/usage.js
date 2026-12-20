@@ -49,6 +49,7 @@ function pType(prov) {
   if (/^commandcode/.test(prov)) return 'commandcode';
   if (/^gemini_api|^gemini-api/.test(prov)) return 'gemini_api';
   if (/^gemini/.test(prov)) return 'gemini';
+  if (/^chatgpt/.test(prov)) return 'chatgpt';
   if (/^llamacpp|^local/.test(prov)) return 'local';
   return '';
 }
@@ -57,7 +58,7 @@ function pType(prov) {
 // price, so like a self-hosted engine its charts and tables are drawn in
 // tokens, never in a fabricated dollar figure.
 function isTokenType(t) {
-  return t === 'local' || t === 'gemini';
+  return t === 'local' || t === 'gemini' || t === 'chatgpt';
 }
 
 var TYPE_NOTES = {
@@ -68,7 +69,9 @@ var TYPE_NOTES = {
        + 'the engine\u2019s own state, and what those tokens would have cost on a cloud lane.',
   gemini: 'Google subscription — flat-rate, not metered per token. Tokens are estimated at the ACP boundary; '
         + 'spend is reported as not computable.',
-  gemini_api: 'Gemini AI Studio — metered API key, no subscription sign-in.'
+  gemini_api: 'Gemini AI Studio — metered API key, no subscription sign-in.',
+  chatgpt: 'ChatGPT subscription — flat-rate, not metered per token. Tokens are measured at the codex turn boundary; '
+         + 'spend is reported as not computable.'
 };
 
 function typeBanner(prov) {

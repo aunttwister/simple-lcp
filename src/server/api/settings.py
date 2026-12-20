@@ -656,7 +656,7 @@ class SettingsEndpoints:
         """
         from ...api import plugin_toggles
         from ...api import agy_login
-        from ...api.tools import agy_cli
+        from ...api.tools import agy_cli, codex_cli
         from ...api.cost_cache import get_settings
         settings = _ep.resolve_service("settings", fallback=get_settings)
         # Recent plugin/tool changes straight from the audit log: the operator
@@ -665,14 +665,16 @@ class SettingsEndpoints:
         recent = self._recent_plugin_events()
         self._send_json({
             "plugins": plugin_toggles.describe(settings),
-            "tools": {"agy": agy_cli.status().as_dict()},
+            "tools": {"agy": agy_cli.status().as_dict(),
+                      "codex": codex_cli.status().as_dict()},
             "optional": list(plugin_toggles.OPTIONAL_PLUGINS),
             "default_enabled": list(plugin_toggles.DEFAULT_ENABLED),
             "login": agy_login.manager.status(),
             "recent_events": recent,
         })
 
-    _PLUGIN_EVENT_ACTIONS = ("plugin.toggle", "agy.install", "agy.uninstall", "agy.login")
+    _PLUGIN_EVENT_ACTIONS = ("plugin.toggle", "agy.install", "agy.uninstall", "agy.login",
+                             "codex.install", "codex.uninstall", "codex.login")
 
     def _recent_plugin_events(self, limit: int = 8) -> list[dict]:
         """The last plugin/tool audit rows, oldest last, for the card's log strip."""
@@ -710,19 +712,26 @@ class SettingsEndpoints:
         events: list[dict] = []
         login_report: dict | None = None
 
-        if name in plugin_toggles.TOOL_FOR_PLUGIN and enabled:
-            from ...api.tools import agy_cli
+        tool_name = plugin_toggles.TOOL_FOR_PLUGIN.get(name)
+        if tool_name == "codex":
+            from ...api.tools import codex_cli as _tool_cli
+            from ...api import codex_login as _tool_login
+        else:
+            from ...api.tools import agy_cli as _tool_cli
+            from ...api import agy_login as _tool_login
+
+        if tool_name and enabled:
             try:
-                tool_report = agy_cli.install().as_dict()
-                events.append({"event": "agy_install_done", "version": tool_report.get("version")})
+                tool_report = _tool_cli.install().as_dict()
+                events.append({"event": f"{tool_name}_install_done", "version": tool_report.get("version")})
                 try:
-                    self._audit("agy.install", version=tool_report.get("version"),
+                    self._audit(f"{tool_name}.install", version=tool_report.get("version"),
                                 path=tool_report.get("path"))
                 except Exception:  # noqa: BLE001 — audit must never fail the toggle
                     pass
-            except agy_cli.AgyToolError as exc:
+            except Exception as exc:  # noqa: BLE001 — install failure ⇒ 502, toggle not set
                 self._send_json({"error": str(exc), "name": name, "enabled": False,
-                                 "events": [{"event": "agy_install_failed",
+                                 "events": [{"event": f"{tool_name}_install_failed",
                                              "detail": str(exc)}]}, 502)
                 return
 
@@ -732,24 +741,39 @@ class SettingsEndpoints:
             self._send_json({"error": str(exc)}, 400)
             return
 
-        if name in plugin_toggles.TOOL_FOR_PLUGIN and not enabled:
-            from ...api.tools import agy_cli
+        if tool_name and not enabled:
             # A pending sign-in is part of the plugin's state: off means it dies
             # WITH the binary, not outliving it as a half-open OAuth flow.
-            killed = agy_login.manager.cancel("plugin disabled")
-            agy_login.manager.reset()
-            un = agy_cli.uninstall()
+            if tool_name == "codex":
+                _tool_login.cancel_all("plugin disabled")
+            else:
+                killed = _tool_login.manager.cancel("plugin disabled")
+                _tool_login.manager.reset()
+            un = _tool_cli.uninstall()
+            if tool_name == "codex":
+                # Credential paths go with the binary: each provider's
+                # codex-home was provisioned with the plugin.
+                try:
+                    from ...api.tools import codex_identity as _codex_ident
+                    events.append({"event": "codex_identities_removed",
+                                   "providers": _codex_ident.remove_all_identities()})
+                except Exception as exc:  # noqa: BLE001
+                    events.append({"event": "codex_identity_cleanup_failed", "detail": str(exc)})
             tool_report = {"uninstalled": un}
-            events.append({"event": "agy_uninstall_done", "removed": un.get("removed")})
+            events.append({"event": f"{tool_name}_uninstall_done", "removed": un.get("removed")})
             try:
-                self._audit("agy.uninstall", removed=un.get("removed"),
+                self._audit(f"{tool_name}.uninstall", removed=un.get("removed"),
                             leftovers=un.get("leftovers"))
-                if killed.get("state") != "idle":
-                    self._audit("agy.login.cancelled", state=killed.get("state"))
             except Exception:  # noqa: BLE001 — audit must never fail the toggle
                 pass
 
-        if name in plugin_toggles.TOOL_FOR_PLUGIN and enabled:
+        if tool_name == "codex" and enabled:
+            # Each ChatGPT provider has its OWN sign-in (per provider NAME), so
+            # there is nothing to sign in at plugin-enable time: the provider
+            # card starts the device flow once the provider row exists.
+            login_report = {"state": "idle", "status": "idle", "url": "", "code": "",
+                            "detail": "sign in from the provider card (one sign-in per ChatGPT provider)"}
+        elif tool_name == "agy" and enabled:
             # The sign-in starts HERE, at enable, from the toggle itself — not
             # from a separate docker exec. The response carries the authorize
             # URL; the card turns it into a link and a code box.

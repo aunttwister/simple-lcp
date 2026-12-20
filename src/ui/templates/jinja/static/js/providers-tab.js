@@ -13,7 +13,14 @@ function $t(fn){ try { fn(); } catch (e) { if (window.console) console.error('pr
 // addressed by provider name, so two sign-ins never cross.
 function _provIsSubscription(){
   var t=document.getElementById('provType');
-  return !!(t && (t.value||'').toLowerCase()==='gemini');
+  var v=(t&&(t.value||'').toLowerCase())||'';
+  return v==='gemini'||v==='chatgpt';
+}
+function _provVendorWord(){
+  // Human word for the account a subscription provider signs in with.
+  var t=document.getElementById('provType');
+  var v=(t&&(t.value||'').toLowerCase())||'';
+  return v==='chatgpt'?'ChatGPT':'Google';
 }
 function _provTypeSummary(){
   // Say which credential model the selected Type uses, in one sentence, at the
@@ -25,6 +32,7 @@ function _provTypeSummary(){
   var txt={
     gemini:'Subscription — signs in a Google account through the <code>agy</code> binary over stdio. No URL, no key; each provider holds its own account.',
     gemini_api:'API key — Google AI Studio key over HTTP at <code>generativelanguage.googleapis.com</code>. Needs a key and a base URL; no Google sign-in.',
+    chatgpt:'Subscription — signs in a ChatGPT account through the <code>codex</code> binary (<code>codex exec</code>). No URL, no key; each provider holds its own sign-in.',
     anthropic:'API key — Anthropic Messages API. Needs a key and a base URL.',
     commandcode:'API key — CommandCode account. Needs a key; the base URL is preset.',
     opencode:'API key — OpenCode account. Needs a key; the base URL is preset.',
@@ -57,7 +65,7 @@ function refreshProviderIdentity(){
   // operator to type an AI Studio key into a row that will never read it —
   // use the gemini-api type for that.
   var _keyNew=document.getElementById('provKeyVal');
-  if(_keyNew){_keyNew.value='';_keyNew.disabled=true;_keyNew.placeholder='not used — a subscription signs in with a Google account';}
+  if(_keyNew){_keyNew.value='';_keyNew.disabled=true;_keyNew.placeholder='not used — a subscription signs in with a Google account';if(_provVendorWord()!=='Google')_keyNew.placeholder='not used — a subscription signs in with a '+_provVendorWord()+' account';}
   if(!_editingProvider||!_editingProvider.length){
     // No row yet, so there is nothing to sign in. Say so instead of a silent
     // empty panel: the sign-in lives in the provider's own directory and that
@@ -66,7 +74,7 @@ function refreshProviderIdentity(){
     var _st=document.getElementById('provIdentityState');
     if(_st){_st.textContent='save first';_st.className='sc-pill'}
     var _bd=document.getElementById('provIdentityStatus');
-    if(_bd){_bd.textContent='Sign-in is per subscription. Save this provider, then Edit it to sign in its own Google account.'}
+    if(_bd){_bd.textContent='Sign-in is per subscription. Save this provider, then Edit it to sign in its own '+_provVendorWord()+' account.'}
     var _lg=document.getElementById('provIdentityLogin');
     if(_lg&&_lg.style)_lg.style.display='none';
     return;
@@ -91,13 +99,15 @@ function refreshProviderIdentity(){
     // sign-in state: signed in offers Sign OUT, not sign-in again.
     var btn=document.getElementById('provIdentityStart');
     if(btn){btn.textContent=signed?'Sign out':'Sign in with Google';
+            if(_provVendorWord()!=='Google'){btn.textContent=signed?'Sign out':('Sign in with '+_provVendorWord());}
             btn.setAttribute('data-mode',signed?'out':'in');}
     var cancelBtn=document.getElementById('provIdentityCancel');
     if(cancelBtn){cancelBtn.style.display='none'}
     renderProviderLogin(d.login||{});
     var bits=[];
-    if(signed) bits.push("this provider's own Google account");
-    if(d.tools) bits.push(d.tools.installed?('agy '+(d.tools.version||'installed')):'agy not installed for this provider');
+    if(signed) bits.push("this provider's own "+_provVendorWord()+" account");
+    var _tool=(_provVendorWord()==='ChatGPT')?'codex':'agy';
+    if(d.tools) bits.push(d.tools.installed?(_tool+' '+(d.tools.version||'installed')):(_tool+' not installed for this provider'));
     bits.push('credential dir: '+d.home);
     document.getElementById('provIdentityStatus').textContent=bits.join(' · ');
   }).catch(function(){st.textContent='error';st.className='sc-pill'});
@@ -108,7 +118,7 @@ function renderProviderLogin(login){
   document.getElementById('provIdentityUrlRow').style.display=show?'':'none';
   document.getElementById('provIdentityCodeRow').style.display=show?'':'none';
   var u=document.getElementById('provIdentityUrl');
-  if(login&&login.url){u.href=login.url;u.textContent='Open Google sign-in ↗'}
+  if(login&&login.url){u.href=login.url;u.textContent='Open '+_provVendorWord()+' sign-in ↗'}
   else if(show){u.href='#';u.textContent='no URL yet — try again'}
   var sup=document.getElementById('provIdentitySubmit');
   if(sup) sup.disabled=(st==='submitting');
@@ -135,7 +145,7 @@ function providerIdentityStart(){
     return;
   }
   var s=document.getElementById('provIdentityStatus');
-  s.textContent='provisioning agy for this provider and starting sign-in…';
+  s.textContent='provisioning '+((_provVendorWord()==='ChatGPT')?'codex':'agy')+' for this provider and starting sign-in…';
   api('POST','/api/providers/'+encodeURIComponent(name)+'/identity/login',{}).then(function(d){
     if(d.error){s.textContent=d.error;return}
     renderProviderLogin(d);
@@ -149,7 +159,7 @@ function providerIdentitySubmit(){
   if(!code){s.textContent='Paste the code (or the full redirect URL) first.';return}
   s.textContent='verifying…';
   api('POST','/api/providers/'+encodeURIComponent(name)+'/identity/code',{code:code}).then(function(d){
-    if(d.ok){s.textContent='signed in — this provider now serves its own Google account.';document.getElementById('provIdentityCode').value='';refreshProviderIdentity()}
+    if(d.ok){s.textContent='signed in — this provider now serves its own '+_provVendorWord()+' account.';document.getElementById('provIdentityCode').value='';refreshProviderIdentity()}
     else{s.textContent=d.error||'the code did not verify'}
   });
 }

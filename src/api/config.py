@@ -418,6 +418,7 @@ PROVIDER_TYPES = (
     "opencode",
     "commandcode",
     "custom",
+    "chatgpt",
 )
 
 _PROVIDER_TYPE_SLUG_RE = _re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
@@ -433,6 +434,7 @@ def is_valid_provider_type(value: Any) -> bool:
 _TYPE_BY_NAME = (
     ("commandcode", "commandcode"),
     ("opencode", "opencode"),
+    ("chatgpt", "chatgpt"),
     ("openrouter", "openrouter"),
     ("anthropic", "anthropic"),
     ("claude", "anthropic"),
@@ -708,6 +710,7 @@ def validate_gateway_config(raw: dict) -> list[str]:
                 # claiming the Gemini provider was misconfigured.
                 if not api_base and str(row.get("wire") or "").strip().lower() not in (
                     "agy", "agy_acp", "agy-acp", "acp", "antigravity",
+                    "codex", "codex_exec", "codex-exec", "chatgpt", "chatgpt_sub",
                 ):
                     problems.append(
                         f"{where} has no base_url and provider '{provider}' declares no api_base"

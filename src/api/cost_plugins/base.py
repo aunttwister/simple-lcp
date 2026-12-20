@@ -863,6 +863,7 @@ class CostPluginsComponent(Component):
         from .anthropic import AnthropicCostPlugin
         from .gemini_sub import GeminiSubCostPlugin
         from .gemini_api import GeminiApiCostPlugin
+        from .chatgpt_sub import ChatGptSubCostPlugin
 
         factories = {
             "deepseek": lambda: DeepSeekCostPlugin(),
@@ -876,6 +877,9 @@ class CostPluginsComponent(Component):
             # Studio key over HTTP. Separate keys so a provider's type selects
             # exactly one behaviour.
             "gemini_api": lambda: GeminiApiCostPlugin(),
+            # ChatGPT subscription: also a sign-in, held by OpenAI's codex
+            # binary (`codex exec --json`), not an API key.
+            "chatgpt": lambda: ChatGptSubCostPlugin(engine=engine),
         }
         if enabled is None:
             return factories

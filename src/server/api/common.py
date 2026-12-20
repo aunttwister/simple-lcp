@@ -713,7 +713,16 @@ def _provision_identity_for(handler: Any, provider: str) -> Optional[dict]:
         cfg = getattr(handler, "config", None)
         if cfg is None or provider not in cfg.providers:
             return None
-        if type_of(cfg, provider) != "gemini":
+        ptype = type_of(cfg, provider)
+        if ptype == "chatgpt":
+            # ChatGPT subscription: the shared codex binary is installed once
+            # (by the plugin toggle) and this provider gets its own CODEX_HOME.
+            from ...api.tools import codex_identity
+            tool = codex_identity.ensure_binary(provider)
+            return {"provider": provider, "tools": tool,
+                    "home": str(codex_identity.home_for(provider)),
+                    "binary": tool.get("binary") or tool.get("path")}
+        if ptype != "gemini":
             return None
         tool = agy_identity.ensure_binary(provider)
         # A provider that was signed in BEFORE identities were per-provider keeps

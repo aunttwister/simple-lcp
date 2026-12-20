@@ -159,6 +159,9 @@ class ProviderEndpoints:
             # wire — otherwise _select_wire_format falls back to the OpenAI wire
             # and POSTs to an api_base that is empty on purpose.
             provider_data["wire"] = "agy_acp"
+        elif str(body.get("type") or "").strip().lower() == "chatgpt":
+            # Same fact for a ChatGPT subscription: the wire spawns codex.
+            provider_data["wire"] = "codex_exec"
         if isinstance(body.get("interactive_only"), bool):
             provider_data["interactive_only"] = body["interactive_only"]
         elif provider_data.get("wire") == "agy_acp":
@@ -168,6 +171,11 @@ class ProviderEndpoints:
             # automated caller a subscription it is not allowed to burn. The wire
             # IS the fact: agy_acp means interactive-only.
             provider_data["interactive_only"] = True
+        elif provider_data.get("wire") in ("codex_exec", "codex-exec", "codex"):
+            # Codex documents non-interactive automation, so a chatgpt provider
+            # is NOT interactive-only by default — but the flag is persisted
+            # explicitly so the row's behaviour never depends on a default.
+            provider_data["interactive_only"] = False
 
         if body.get("max_streams"):
             try:
@@ -290,10 +298,14 @@ class ProviderEndpoints:
             pdata["wire"] = body["wire"].strip().lower()
         elif str(body.get("type") or "").strip().lower() == "gemini":
             pdata["wire"] = "agy_acp"
+        elif str(body.get("type") or "").strip().lower() == "chatgpt":
+            pdata["wire"] = "codex_exec"
         if isinstance(body.get("interactive_only"), bool):
             pdata["interactive_only"] = body["interactive_only"]
         elif pdata.get("wire") == "agy_acp":
             pdata["interactive_only"] = True
+        elif pdata.get("wire") in ("codex_exec", "codex-exec", "codex"):
+            pdata["interactive_only"] = False
         if isinstance(body.get("interactive_only"), bool):
             pdata["interactive_only"] = body["interactive_only"]
         if "max_streams" in body:
@@ -423,6 +435,18 @@ class ProviderEndpoints:
                             removed=identity_removed)
         except Exception as exc:  # noqa: BLE001 — never fail a delete on identity cleanup
             logger.warning("provider_identity_remove_failed", provider=name,
+                           error=str(exc))
+        # A ChatGPT subscription's sign-in home is a credential directory too.
+        try:
+            from ...api import codex_login
+            from ...api.tools import codex_identity
+            codex_login.drop_manager(name)
+            codex_removed = codex_identity.remove(name).get("removed")
+            if codex_removed:
+                self._audit("codex.identity.removed", provider=name,
+                            removed=codex_removed)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("provider_codex_identity_remove_failed", provider=name,
                            error=str(exc))
         # Drop the hard provider-type row for the deleted provider.
         tstore = _ep._provider_type_store_for(self)
@@ -688,9 +712,17 @@ class ProviderEndpoints:
             ptype = type_of(cfg, name)
         except Exception:  # noqa: BLE001 — an unreadable type is not a subscription
             ptype = ""
-        if ptype != "gemini":
+        if ptype not in ("gemini", "chatgpt"):
             return None, f"provider '{name}' is type '{ptype}', not a gemini subscription"
         return cfg.providers[name], None
+
+    def _is_chatgpt(self, name: str) -> bool:
+        """True when this provider is a ChatGPT subscription (codex) identity."""
+        try:
+            from ...api.provider_type import type_of
+            return type_of(self.config, name) == "chatgpt"
+        except Exception:  # noqa: BLE001
+            return False
 
     def _serve_provider_identity(self, name: str):
         """GET /api/providers/{name}/identity — install state + sign-in state.
@@ -707,6 +739,25 @@ class ProviderEndpoints:
         _cfg, err = self._identity_of(name)
         if err:
             self._send_json({"error": err}, 404 if "not found" in err else 400)
+            return
+        if self._is_chatgpt(name):
+            from ...api import codex_login
+            from ...api.tools import codex_identity
+            adoption = None
+            if not codex_identity.home_for(name).exists():
+                try:
+                    adoption = codex_identity.ensure_binary(name)
+                except Exception as exc:  # noqa: BLE001 — report, don't pretend
+                    adoption = {"error": str(exc)}
+            st = codex_identity.status_for(name)
+            self._send_json({
+                "provider": name,
+                "tools": st,
+                "signed_in": bool(st.get("signed_in")),
+                "home": str(codex_identity.home_for(name)),
+                "login": codex_login.manager_for(name).status(),
+                **({"provisioned": adoption} if adoption else {}),
+            })
             return
         adoption = None
         if not agy_identity.tools_dir_for(name).joinpath("agy").exists():
@@ -732,6 +783,26 @@ class ProviderEndpoints:
         _cfg, err = self._identity_of(name)
         if err:
             self._send_json({"error": err}, 404 if "not found" in err else 400)
+            return
+        if self._is_chatgpt(name):
+            from ...api import codex_login
+            from ...api.tools import codex_identity
+            result = codex_identity.sign_out(name)
+            codex_login.manager_for(name).reset()
+            try:
+                self._audit("codex.identity.signed_out", provider=name,
+                            token_removed=bool(result.get("removed")))
+            except Exception:  # noqa: BLE001 — audit must never fail the sign-out
+                pass
+            st = codex_identity.status_for(name)
+            self._send_json({
+                "ok": True,
+                "provider": name,
+                "token_removed": bool(result.get("removed")),
+                "signed_in": False,
+                "tools": st,
+                "home": str(codex_identity.home_for(name)),
+            })
             return
         result = agy_identity.sign_out(name)
         try:
@@ -765,6 +836,26 @@ class ProviderEndpoints:
         if err:
             self._send_json({"error": err}, 404 if "not found" in err else 400)
             return
+        if self._is_chatgpt(name):
+            from ...api import codex_login
+            from ...api.tools import codex_identity
+            try:
+                tool = codex_identity.ensure_binary(name)
+            except Exception as exc:  # noqa: BLE001 — install failure ⇒ 502
+                self._send_json({"error": str(exc), "provider": name}, 502)
+                return
+            try:
+                report = codex_login.manager_for(name).start(force=True)
+            except codex_login.CodexLoginError as exc:
+                self._send_json({"error": str(exc), "provider": name,
+                                 "tools": tool, "state": "failed"}, 502)
+                return
+            try:
+                self._audit("codex.login.started", provider=name)
+            except Exception:  # noqa: BLE001 — audit must never fail the login
+                pass
+            self._send_json({"ok": True, "provider": name, "tools": tool, **report})
+            return
         try:
             tool = agy_identity.ensure_binary(name)
         except agy_cli.AgyToolError as exc:
@@ -794,6 +885,17 @@ class ProviderEndpoints:
         if not code:
             self._send_json({"error": "expected {code: str}"}, 400)
             return
+        if self._is_chatgpt(name):
+            # The device flow polls OpenAI by itself: "done" arrives when the
+            # CLI exits 0, so a submit only acknowledges and the card re-polls.
+            from ...api import codex_login
+            try:
+                result = codex_login.manager_for(name).submit(code)
+            except codex_login.CodexLoginError as exc:
+                self._send_json({"error": str(exc), "state": "failed", "provider": name}, 400)
+                return
+            self._send_json({"ok": True, "provider": name, **result})
+            return
         try:
             result = agy_login.manager_for(name).submit(code)
         except agy_login.AgyLoginError as exc:
@@ -809,13 +911,19 @@ class ProviderEndpoints:
 
     def _serve_provider_identity_login_cancel(self, name: str):
         """POST /api/providers/{name}/identity/cancel — abandon this sign-in."""
+        if self._is_chatgpt(name):
+            from ...api import codex_login
+            result = codex_login.manager_for(name).cancel("cancelled by operator")
+            self._send_json({"ok": True, "provider": name, **result})
+            return
         from ...api import agy_login
         result = agy_login.manager_for(name).cancel("cancelled by operator")
         self._send_json({"ok": True, "provider": name, **result})
 
     #: Wires that talk to a process, not a URL. A provider on one of these has
     #: no HTTP surface to test, so an api_base in the form is meaningless.
-    STDIO_WIRES = frozenset({"agy", "agy_acp", "agy-acp", "acp", "antigravity"})
+    STDIO_WIRES = frozenset({"agy", "agy_acp", "agy-acp", "acp", "antigravity",
+                             "codex", "codex_exec", "codex-exec"})
 
     def _wire_is_stdio(self, provider: str) -> bool:
         """True when this provider is driven over stdio rather than HTTP.
@@ -846,7 +954,7 @@ class ProviderEndpoints:
         # place (a row saved before the preset carried `wire` has none).
         try:
             from ...api.provider_type import type_of
-            return type_of(config, provider) == "gemini"
+            return type_of(config, provider) in ("gemini", "chatgpt")
         except Exception:  # noqa: BLE001 — an unreadable type is not stdio
             return False
 

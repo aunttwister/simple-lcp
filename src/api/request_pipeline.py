@@ -1209,6 +1209,8 @@ OPENAI_WIRE = "openai"
 ANTHROPIC_WIRE = "anthropic"
 #: LCP speaks ACP to Google's own `agy` binary over stdio; no HTTP hop exists.
 AGY_ACP_WIRE = "agy_acp"
+#: LCP spawns OpenAI's own `codex exec --json`; no HTTP hop exists.
+CODEX_EXEC_WIRE = "codex_exec"
 
 
 def _provider_row(provider_cfg: dict, config: Any = None) -> dict:
@@ -1250,7 +1252,7 @@ def _chain_has_available_trim_lane(chain, body, config, cb, profile_name: str) -
             continue
         provider = step.get("provider") or ""
         step_wire = _select_wire_format(step, body, config)
-        if step_wire != AGY_ACP_WIRE:
+        if step_wire not in (AGY_ACP_WIRE, CODEX_EXEC_WIRE):
             continue
         base_url = step.get("base_url") or _provider_row(step, config).get("api_base", "")
         model = step.get("model") or ""
@@ -1277,7 +1279,18 @@ def _select_wire_format(provider_cfg: dict, body: dict, config: Any = None) -> s
     if not override:
         # Fall back to the provider ROW: a UI preset stores "wire": "agy_acp"
         # there, and chain steps never repeat it.
-        override = _provider_row(provider_cfg, config).get("wire")
+        row = _provider_row(provider_cfg, config)
+        override = row.get("wire")
+        if not override:
+            # Last resort: the subscription TYPES imply their wire. A row saved
+            # before "wire" was persisted (or hand-edited) must not silently fall
+            # back to the OpenAI HTTP wire with an api_base that is empty.
+            ptype = str(row.get("type") or (provider_cfg.get("type")
+                                            if isinstance(provider_cfg, dict) else "") or "").lower()
+            if ptype in ("gemini", "gemini_sub"):
+                override = AGY_ACP_WIRE
+            elif ptype in ("chatgpt", "chatgpt_sub"):
+                override = CODEX_EXEC_WIRE
     if isinstance(override, str):
         value = override.strip().lower()
         if value in ("anthropic", "messages", "anthropic_messages", "anthropic_messages_api"):
@@ -1293,6 +1306,8 @@ def _select_wire_format(provider_cfg: dict, body: dict, config: Any = None) -> s
         # the OpenAI wire, selected by its own explicit "openai"/default path.
         if value in ("codeassist", "code_assist", "code-assist", "gemini", "gemini_sub"):
             return AGY_ACP_WIRE
+        if value in ("codex", "codex_exec", "codex-exec", "chatgpt", "chatgpt_sub"):
+            return CODEX_EXEC_WIRE
         if value in ("openai", "chat", "chat_completions", "openai_chat"):
             return OPENAI_WIRE
     model = ""
@@ -1540,6 +1555,16 @@ def forward_request(provider_cfg: dict, body: dict, config, session_id: str | No
         return forward_agy_acp(acp_cfg, body, headers=headers,
                                read_timeout=_upstream_read_timeout(provider_cfg, config),
                                warning_sink=warning_sink)
+
+    if wire == CODEX_EXEC_WIRE:
+        # ChatGPT subscription: no HTTP hop and no extractable key. Spawn the
+        # official codex binary (`codex exec --json`), let it own the sign-in
+        # under the provider's CODEX_HOME, and synthesise the OpenAI shape.
+        from .wire_codex_exec import forward_codex_exec
+        codex_cfg = {**_provider_row(provider_cfg, config), **provider_cfg}
+        return forward_codex_exec(codex_cfg, body, headers=headers,
+                                  read_timeout=_upstream_read_timeout(provider_cfg, config),
+                                  warning_sink=warning_sink)
 
     if anthropic_wire:
         # Anthropic Messages API: POST {base}/messages with x-api-key +
