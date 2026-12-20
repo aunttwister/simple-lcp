@@ -41,6 +41,14 @@ FAKE_CODEX = textwrap.dedent("""\
       echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":2,"output_tokens":5,"reasoning_output_tokens":1}}'
       exit 0
     fi
+    if [ "$1" = "app-server" ]; then
+      IFS= read -r l1
+      echo '{"id":1,"result":{"userAgent":"fake"}}'
+      IFS= read -r l2
+      echo '{"id":2,"result":{"data":[{"id":"gpt-6.3-astra","displayName":"GPT-6.3-Astra","hidden":false},{"id":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","hidden":false},{"id":"gpt-reserve","displayName":"GPT-Reserve","hidden":true}],"nextCursor":null}}'
+      sleep 1
+      exit 0
+    fi
     if [ "$1" = "login" ] && [ "$2" = "status" ]; then
       if [ -f "$CODEX_HOME/auth.json" ]; then echo "Logged in"; exit 0; fi
       echo "Not logged in"; exit 1
@@ -643,6 +651,26 @@ def test_a_provider_named_like_the_vendor_still_owns_its_identity(tools_tree):
     assert plugin._identity() == "chatgpt"     # saved provider: identity is its own
     # (the vendor-keyed catalogue instance resolves the same name/home — which
     # is exactly the provider the operator saved)
+
+
+def test_models_for_reads_the_live_catalogue_and_hides_hidden_entries(tools_tree):
+    home = codex_identity.home_for("gpt-a")
+    home.mkdir(parents=True)
+    codex_identity.auth_json_path("gpt-a").write_text('{"token":"x"}')
+    models = codex_identity.models_for("gpt-a", timeout_s=5)
+    assert models == [
+        {"id": "gpt-6.3-astra", "name": "GPT-6.3-Astra"},
+        {"id": "gpt-6.2-sol", "name": "GPT-6.2-Sol"},
+    ]
+
+
+def test_plugin_discover_uses_the_live_codex_catalogue(tools_tree):
+    home = codex_identity.home_for("gpt-a")
+    home.mkdir(parents=True)
+    codex_identity.auth_json_path("gpt-a").write_text('{"token":"x"}')
+    plugin = ChatGptSubCostPlugin().bind_provider("gpt-a")
+    models = plugin.discover_models_local()
+    assert [m["id"] for m in (models or [])] == ["gpt-6.3-astra", "gpt-6.2-sol"]
 
 
 def test_discover_falls_back_to_the_plugin_model_family_when_signed_in(monkeypatch):

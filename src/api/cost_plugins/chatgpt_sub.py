@@ -30,14 +30,22 @@ from .base import CostPlugin, get_registry
 
 logger = get_logger("lcp.cost.chatgpt_sub")
 
-#: Model ids the plugin offers in the preset. Codex has no ``models``
-#: subcommand, so this list is NOT discovered — it is the documented Codex
-#: family the operator confirms after sign-in and edits on the provider row
-#: (``models``). The wire passes the chain's model straight to ``codex exec -m``.
+#: Models the preset pre-selects. Discovery is LIVE: ``discover_models_local``
+#: asks codex's app-server (``model/list``) for the signed-in account's
+#: catalogue, so this is only the snapshot used by the preset/fallback and is
+#: refreshed from the live catalogue (observed 2026-12-20: gpt-6.3-astra,
+#: gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra,
+#: gpt-6-sol, gpt-6-luna, gpt-5.6-luna).
 _SUPPORTED_MODELS: list[str] = [
-    "gpt-5.1-codex",
-    "gpt-5.1-codex-mini",
-    "gpt-5.1",
+    "gpt-6.3-astra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-terra",
+    "gpt-6.1-sol",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-5.6-luna",
 ]
 
 
@@ -82,6 +90,18 @@ class ChatGptSubCostPlugin(CostPlugin):
 
     def get_supported_models(self) -> list[str]:
         return list(_SUPPORTED_MODELS)
+
+    def discover_models_local(self) -> Optional[list[dict]]:
+        """The live catalogue ``codex app-server`` reports for this sign-in.
+
+        None → the caller falls back to ``get_supported_models()``; a
+        signed-out provider must not be answered from the static list.
+        """
+        from ..tools import codex_identity
+        ident = self._identity()
+        if not ident:
+            return None
+        return codex_identity.models_for(ident)
 
     def get_pricing(self, model: str) -> Optional[dict]:
         """None: a flat subscription has no sourced per-token rate."""
@@ -166,10 +186,6 @@ class ChatGptSubCostPlugin(CostPlugin):
             "identity": ident or "shared",
             "version": st.get("version") or "",
         }
-
-    def discover_models_local(self) -> Optional[list[dict]]:
-        """Codex has no model-listing command → None (caller falls back)."""
-        return None
 
 
 # ── Auto-register ──────────────────────────────────────────────────────────

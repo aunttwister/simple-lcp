@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import subprocess
 import time
 from pathlib import Path
@@ -65,6 +66,102 @@ def child_env_for(provider: str) -> dict:
     env["CODEX_HOME"] = str(home)
     env["PATH"] = f"{codex_cli.binary_path().parent}:{env.get('PATH', '')}"
     return env
+
+
+def models_for(provider: str, timeout_s: int = 20) -> Optional[list[dict]]:
+    """The LIVE model catalogue this provider's ChatGPT plan can use.
+
+    Codex has no ``models`` subcommand, but its app-server speaks JSON-RPC:
+    ``initialize`` then ``model/list`` returns ``{data: [{id, displayName,
+    hidden, ...}], nextCursor}`` for the signed-in account. Returns None when
+    the binary is absent, the provider is signed out, or the server fails —
+    the caller falls back rather than inventing a catalogue. Hidden entries
+    (internal/legacy aliases such as ``gpt-reserve``) are omitted.
+    """
+    if not provider or provider == "shared":
+        return None
+    binary = codex_cli.binary_path()
+    if not _exists(binary) or not signed_in(provider):
+        return None
+    try:
+        proc = subprocess.Popen(  # noqa: S603 — fixed argv, no shell
+            [str(binary), "app-server"],
+            env=child_env_for(provider),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, bufsize=1,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    def _send(obj: dict) -> None:
+        assert proc.stdin is not None
+        proc.stdin.write(json.dumps(obj) + "\n")
+        proc.stdin.flush()
+
+    def _wait_result(rid: int, seconds: float) -> Optional[dict]:
+        assert proc.stdout is not None
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            ready, _, _ = select.select([proc.stdout], [], [], 0.25)
+            if not ready:
+                continue
+            line = proc.stdout.readline()
+            if not line:
+                return None
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if msg.get("id") == rid:
+                return msg
+
+    out: list[dict] = []
+    rid = 1
+    try:
+        _send({"jsonrpc": "2.0", "id": rid, "method": "initialize",
+               "params": {"clientInfo": {"name": "simple-lcp",
+                                         "version": "1"}}})
+        if not _wait_result(rid, min(8.0, float(timeout_s))):
+            return None
+        rid += 1
+        cursor = None
+        for _ in range(5):  # pagination guard
+            params = {"includeHidden": True}
+            if cursor:
+                params["cursor"] = cursor
+            _send({"jsonrpc": "2.0", "id": rid,
+                   "method": "model/list", "params": params})
+            msg = _wait_result(rid, float(timeout_s))
+            rid += 1
+            if not msg:
+                return None
+            result = msg.get("result") or {}
+            for m in (result.get("data") or []):
+                if not isinstance(m, dict) or m.get("hidden"):
+                    continue
+                mid = (m.get("id") or "").strip()
+                if not mid:
+                    continue
+                entry = {"id": mid}
+                name = (m.get("displayName") or "").strip()
+                if name:
+                    entry["name"] = name
+                out.append(entry)
+            cursor = result.get("nextCursor")
+            if not cursor:
+                break
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    finally:
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:  # noqa: BLE001 — best-effort cleanup
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+    return out or None
 
 
 def _exists(path: Path) -> bool:
