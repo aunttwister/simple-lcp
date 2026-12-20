@@ -498,6 +498,50 @@ def test_wire_argv_carries_the_documented_flags():
     assert argv[-1] == "-"
 
 
+def test_wire_builds_image_args_before_the_stdin_marker(tmp_path):
+    from src.api.wire_codex_exec import _build_argv
+
+    argv = _build_argv("/bin/codex", "gpt-6.3-astra", "/tmp/w",
+                       [str(tmp_path / "image-01.png")])
+    assert argv[-1] == "-"
+    assert f"--image={tmp_path / 'image-01.png'}" in argv
+    assert argv.index(f"--image={tmp_path / 'image-01.png'}") < argv.index("-")
+
+
+def test_wire_extracts_inline_data_url_images():
+    from src.api.wire_codex_exec import _extract_inline_images
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+    url = "data:image/png;base64," + __import__("base64").b64encode(png).decode()
+    msgs = [{"role": "user", "content": [
+        {"type": "text", "text": "read this"},
+        {"type": "image_url", "image_url": {"url": url}},
+    ]}]
+    assert _extract_inline_images(msgs) == [png]
+
+
+def test_wire_refuses_remote_image_urls():
+    from src.api.exceptions import ProviderBadRequestError
+    from src.api.wire_codex_exec import _extract_inline_images
+
+    msgs = [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+    ]}]
+    with pytest.raises(ProviderBadRequestError):
+        _extract_inline_images(msgs)
+
+
+def test_wire_writes_inline_images_into_the_turn_dir(tmp_path):
+    import os
+    from src.api.wire_codex_exec import _write_inline_images
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+    paths = _write_inline_images(str(tmp_path), [png])
+    assert len(paths) == 1 and paths[0].endswith(".png")
+    assert os.path.getsize(paths[0]) == len(png)
+    assert (os.stat(paths[0]).st_mode & 0o777) == 0o600
+
+
 def test_wire_interactive_gate_only_bites_when_enabled():
     from src.api.wire_codex_exec import NotInteractiveError, assert_interactive
 
