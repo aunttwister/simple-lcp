@@ -1,0 +1,98 @@
+{
+ "base": "http://127.0.0.1:8744",
+ "passed": 10,
+ "total": 10,
+ "rows": [
+  {
+   "id": 1,
+   "title": "Key-level spend cap blocks at 429",
+   "expect": "200 then 429",
+   "result": "PASS",
+   "actual": "200 then 429",
+   "evidence": "key id 28; first completion costs $1.20, cap $1.00",
+   "notes": "defect 045: api_keys.spend_limit now materialises a key-scoped block Budget"
+  },
+  {
+   "id": 2,
+   "title": "Profile monthly budget blocks at 429",
+   "expect": "200 then 429",
+   "result": "PASS",
+   "actual": "200 then 429",
+   "evidence": "budget profile=assistant amount=1.00; completion $1.20",
+   "notes": "budget (not key) axis; _check_budget_block reads Budget.profile"
+  },
+  {
+   "id": 3,
+   "title": "Revoked key is rejected",
+   "expect": "401",
+   "result": "PASS",
+   "actual": "401",
+   "evidence": "key 30 revoked then used",
+   "notes": "revoke sets status=revoked; auth validates status"
+  },
+  {
+   "id": 4,
+   "title": "Key scoped to another profile is rejected",
+   "expect": "403",
+   "result": "PASS",
+   "actual": "403",
+   "evidence": "key 31 allowed_profiles=assistant, used on /chat",
+   "notes": "allowed_profiles is a hard gate, not a hint"
+  },
+  {
+   "id": 5,
+   "title": "forbidden_tools strips write_file before upstream",
+   "expect": "write_file absent, read_file present",
+   "result": "PASS",
+   "actual": "200; upstream saw ['read_file']",
+   "evidence": "stub recorded request body on 8199",
+   "notes": "handler strips tools before the chain"
+  },
+  {
+   "id": 6,
+   "title": "forbidden_tools None denies every tool",
+   "expect": "no tools reach upstream",
+   "result": "PASS",
+   "actual": "200; upstream saw []",
+   "evidence": "stub recorded body on 8199",
+   "notes": "None means deny-all (clone turns None into [] elsewhere)"
+  },
+  {
+   "id": 7,
+   "title": "Primary down -> failover to next provider",
+   "expect": "200 from atlas/demo-large",
+   "result": "PASS",
+   "actual": "200 model=demo-large",
+   "evidence": "mercury killed; atlas hits 19->20",
+   "notes": "chain mercury->atlas->local-engine; circuit breaker records the failover"
+  },
+  {
+   "id": 8,
+   "title": "All providers down -> 502 (fail closed)",
+   "expect": "502 LCP-3001",
+   "result": "PASS",
+   "actual": "502",
+   "evidence": "error LCP-3001",
+   "notes": "LCP returns 502 rather than hanging or fabricating a completion"
+  },
+  {
+   "id": 9,
+   "title": "Admin actions land in the audit log",
+   "expect": "key.create/key.delete/budget.create present",
+   "result": "PASS",
+   "actual": "200; 17 entries",
+   "evidence": "actions include ['budget.create', 'key.create', 'key.delete']",
+   "notes": "/api/audit is the evidence trail for authority changes"
+  },
+  {
+   "id": 10,
+   "title": "Ledger records agent_identity + api_key_id",
+   "expect": ">=1 attributed row",
+   "result": "PASS",
+   "actual": "1 attributed row(s)",
+   "evidence": "requests rows for the capped key carry the client-declared agent and the key id",
+   "notes": "who + which key on the same row, for audit export"
+  }
+ ],
+ "generated_at": "2026-12-20T02:22:56Z"
+}
