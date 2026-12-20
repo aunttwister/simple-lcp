@@ -1,7 +1,7 @@
 [project]
 name = "lcp"
 version = "0.7.0"
-description = "LCP — self-hosted LLM gateway: route, enforce tool permissions, track costs, manage API keys"
+description = "Governance for agents: per-agent keys, provider chains, hard spend caps, tool rules, failover and an audit trail. Self-hosted, one container, SQLite."
 requires-python = ">=3.11"
 readme = "README.md"
 license = { text = "AGPL-3.0" }

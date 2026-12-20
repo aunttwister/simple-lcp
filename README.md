@@ -1,8 +1,8 @@
 # simple-lcp
 
-**A self-hosted LLM control plane.** Every agent gets its own endpoint — its own provider chain and
-fallback order, its own spend cap, its own tool rules. One container, one port, SQLite: no cloud
-dependency, no Postgres, no Redis.
+**Governance for agents.** Every agent gets its own key, its own provider chain and
+fallback order, its own hard spend cap, its own tool rules — and a full audit trail.
+Self-hosted, one container, one port, SQLite: no cloud dependency, no Postgres, no Redis.
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
@@ -13,6 +13,7 @@ dependency, no Postgres, no Redis.
 ## Contents
 
 - [What it is](#what-it-is)
+- [Does it stop a runaway agent?](#does-it-stop-a-runaway-agent)
 - [The profile is the unit of configuration](#the-profile-is-the-unit-of-configuration)
 - [Pages](#pages)
 - [UI tour](#ui-tour)
@@ -38,6 +39,30 @@ spending rules, and records what happened.
 
 Everything in the app is either **that**, or a view over what happened.
 
+## Does it stop a runaway agent?
+
+Yes, and it proves it. `tests/governance/rogue_agent_matrix.py` runs a 10-scenario
+pass/fail table against a disposable demo instance with kill-switch provider stubs.
+The shipped result (full table, evidence, and how to run it in
+[docs/GOVERNANCE-EVIDENCE.md](docs/GOVERNANCE-EVIDENCE.md)):
+
+| threat | the control plane does |
+|---|---|
+| key blows its spend cap | blocks at **429** once spend crosses the key's cap |
+| profile blows its budget | blocks at **429** on the profile budget |
+| leaked / revoked key | **401** on every use |
+| key used outside its profiles | **403** — `allowed_profiles` is a hard gate |
+| agent calls a forbidden tool | tool is **stripped before it reaches the provider** |
+| profile set to deny-all | **no tool** reaches the provider |
+| provider goes down | request **fails over** to the next chain step |
+| every provider down | **502**, fail closed — no hang, no fabricated answer |
+| who changed what | every key/budget change lands in the **audit log** |
+| who spent it | each request row carries **agent identity + key id** |
+
+The table was 10/10 pass on the fixed build. The one row that was **failing**
+before the fix — the key-level spend cap silently ignored — is reproduced in the
+evidence doc, because the point of the table is to show the failures too.
+
 ## The profile is the unit of configuration
 
 | field | meaning |
@@ -46,7 +71,7 @@ Everything in the app is either **that**, or a view over what happened.
 | `routing` | `static` (walk this chain in order) or `dynamic` (let the router score it); absent means inherit the gateway switch. See [Routing](#routing) |
 | routing mode | the Smart Routing mode for this profile — `static`, `auto_tier` (Turn-1 effort classification), or `auto_intent` (Turn-1 ranked user-defined intents). Set on **Chain & Routing** |
 | `breaker` | circuit-breaker thresholds applied to this profile's own pool |
-| `permissions` | per-profile tool policy, applied on the request path |
+| `forbidden_tools` | per-profile tool policy, applied on the request path (a list drops named tools; `null` denies every tool) |
 | `budget` / `alerts` | per-profile and global spend caps and webhook alerts |
 | `modules` | optional components enabled for this profile |
 
