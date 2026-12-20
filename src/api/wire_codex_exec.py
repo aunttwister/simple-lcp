@@ -15,8 +15,12 @@ What this module never does:
   * accept a proxy or base-URL override — if ``HTTPS_PROXY``/``OPENAI_BASE_URL``
     is set in the environment the wire raises instead of silently routing the
     vendor's own traffic somewhere else;
-  * pass tool calls back to the caller: codex runs its own agent loop inside a
-    read-only sandbox and this wire returns its final assistant text only.
+  * run the vendor's own shell/file tools for a caller that offered tools: when
+    the request has an OpenAI ``tools`` list, the wire starts ``codex app-server``
+    with an *isolated* ephemeral thread whose only tools are the caller's own
+    schemas (dynamic tools), relays the first dynamic tool call back to the
+    caller as an OpenAI ``tool_call``, and stops before codex executes anything.
+    Text-only requests keep the original ``codex exec --json`` path.
 
 Same return contract as ``forward_request``: non-streaming returns
 ``(response_body_dict, 200)``; streaming returns ``(chunk_iterable, 200)``.
@@ -261,12 +265,122 @@ def _looks_like_funding_banner(text: str, markers: tuple) -> bool:
     return _f(text, markers)
 
 
+#: Codex app-server's isolated mode strips the vendor's own instructions and
+#: built-in tools; both instruction strings MUST be explicit or thread/start is
+#: rejected. The caller's actual system prompt is still in the flattened prompt.
+_CODEX_APP_SERVER_BASE = (
+    "You are the reasoning backend for a host agent. Use the dynamic tools "
+    "provided on this thread to request actions; the host executes them on "
+    "another machine and returns the results in the next turn. Never invent "
+    "a tool result."
+)
+_CODEX_APP_SERVER_DEVELOPER = (
+    "Call the caller-provided dynamic tools directly with valid JSON arguments "
+    "matching their schemas. When you need a tool result, issue the tool call "
+    "and stop; do not describe the call in prose instead of making it. The "
+    "host executes the call and sends its result on the next request. Do not "
+    "repeat a tool call for a step already requested."
+)
+
+def _codex_dynamic_tool_name(name: str, used: set) -> str:
+    """Return a valid, unique Codex dynamic-tool name for a caller tool."""
+    base = re.sub(r"[^A-Za-z0-9_-]", "_", str(name or "tool"))
+    if not base or not re.match(r"[A-Za-z_]", base[0]):
+        base = "tool_" + base
+    base = base[:64]
+    candidate = base
+    suffix = 2
+    while candidate in used:
+        tail = f"_{suffix}"
+        candidate = base[:64 - len(tail)] + tail
+        suffix += 1
+    return candidate
+
+
+def _dynamic_tool_setup(body: dict) -> tuple[list, list, dict]:
+    """Build Codex ``dynamicTools`` from the caller's OpenAI tools list.
+
+    Returns ``(caller_specs, dynamic_tools, alias_to_caller_name)``. Codex only
+    sees the alias; relaying a call maps it back so Hermes receives the tool
+    name it actually offered.
+    """
+    from .wire_agy_acp import _caller_tool_specs
+
+    raw = body.get("tools")
+    if not raw and body.get("functions"):
+        raw = body.get("functions")
+    specs = _caller_tool_specs(raw)
+    dynamic_tools: list[dict] = []
+    aliases: dict[str, str] = {}
+    used: set[str] = set()
+    for spec in specs:
+        original = spec["name"]
+        alias = _codex_dynamic_tool_name(original, used)
+        used.add(alias)
+        aliases[alias] = original
+        schema = spec.get("parameters")
+        if not isinstance(schema, dict):
+            schema = {}
+        if not schema.get("type"):
+            schema = {"type": "object", **schema}
+        dynamic_tools.append({
+            "type": "function",
+            "name": alias,
+            "description": spec.get("description") or f"Caller tool {original}",
+            "inputSchema": schema,
+        })
+    return specs, dynamic_tools, aliases
+
+
+def _prepare_messages_for_codex(messages) -> list[dict]:
+    """Preserve tool calls/results in the flattened prompt codex receives.
+
+    ``flatten_messages`` was written for ACP and drops an assistant message's
+    ``tool_calls`` field. A fresh isolated Codex thread needs to see what tool
+    was called and what result came back, so annotate those messages before
+    flattening.
+    """
+    from .wire_agy_acp import _message_text
+
+    prepared: list[dict] = []
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        item = dict(msg)
+        role = (item.get("role") or "").strip().lower()
+        if role == "assistant" and item.get("tool_calls"):
+            calls: list[str] = []
+            for tc in item.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                name = fn.get("name") or tc.get("name") or "tool"
+                args = fn.get("arguments") if fn else tc.get("arguments")
+                if not isinstance(args, str):
+                    try:
+                        args = json.dumps(args or {}, ensure_ascii=False)
+                    except (TypeError, ValueError):
+                        args = "{}"
+                cid = tc.get("id") or ""
+                calls.append(f"{name}({args})" + (f" [id={cid}]" if cid else ""))
+            if calls:
+                text = _message_text(item).strip()
+                marker = "[Assistant requested tool call(s): " + "; ".join(calls) + "]"
+                item["content"] = f"{text}\n\n{marker}" if text else marker
+        elif role == "tool":
+            label = item.get("name") or item.get("tool_call_id") or "tool"
+            text = _message_text(item)
+            item["content"] = f"[Tool result for {label}]\n{text}"
+        prepared.append(item)
+    return prepared
+
+
 def _flatten_and_fit(provider_cfg: dict, body: dict, provider_name: str,
                      warning_sink=None) -> str:
     from .exceptions import ProviderBadRequestError
     from .wire_agy_acp import fit_prompt, flatten_messages
 
-    messages = body.get("messages") or []
+    messages = _prepare_messages_for_codex(body.get("messages") or [])
     system_text, body_text = flatten_messages(messages)
     if not (system_text or body_text).strip():
         raise ProviderBadRequestError(
@@ -318,9 +432,472 @@ def _spawn_env(provider: str) -> dict:
     return env
 
 
+_APP_SERVER_INTERRUPT_ID = "lcp-interrupt"
+
+
+class _AppServerSession:
+    """Newline-delimited JSON-RPC transport to ``codex app-server``."""
+
+    def __init__(self, argv: list[str], env: dict, cwd: str):
+        self.proc = subprocess.Popen(  # noqa: S603 — fixed argv, no shell
+            argv, env=env, cwd=cwd, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            bufsize=1,
+        )
+        self.messages: "queue.Queue" = queue.Queue()
+        self.stderr_tail = ""
+        self._out_thread = threading.Thread(
+            target=self._read_stdout, name="codex-app-server-out", daemon=True)
+        self._err_thread = threading.Thread(
+            target=self._read_stderr, name="codex-app-server-err", daemon=True)
+        self._out_thread.start()
+        self._err_thread.start()
+
+    def _read_stdout(self):
+        try:
+            if self.proc.stdout is None:
+                return
+            for line in self.proc.stdout:
+                line = (line or "").strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict):
+                    self.messages.put(obj)
+        except Exception:  # noqa: BLE001 — reader must not crash the turn
+            pass
+        finally:
+            self.messages.put(None)
+
+    def _read_stderr(self):
+        try:
+            if self.proc.stderr is not None:
+                self.stderr_tail = (self.proc.stderr.read() or "")[-4000:]
+        except Exception:  # noqa: BLE001
+            pass
+
+    def send(self, obj: dict) -> None:
+        stdin = self.proc.stdin
+        if stdin is None:
+            return
+        try:
+            stdin.write(json.dumps(obj, separators=(",", ":")) + "\n")
+            stdin.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    def recv(self, deadline: float) -> Optional[dict]:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            raise TimeoutError
+        try:
+            return self.messages.get(timeout=remaining)
+        except queue.Empty:
+            raise TimeoutError from None
+
+    def close(self) -> None:
+        try:
+            if self.proc.stdin is not None:
+                self.proc.stdin.close()
+        except Exception:  # noqa: BLE001
+            pass
+        if self.proc.poll() is None:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=5)
+            except Exception:  # noqa: BLE001
+                try:
+                    self.proc.kill()
+                    self.proc.wait(timeout=5)
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+def _usage_from_app_server(token_usage: dict) -> dict:
+    """Map app-server ``tokenUsage.total`` to OpenAI's usage shape."""
+    raw = token_usage.get("total") if isinstance(token_usage, dict) else {}
+    if not isinstance(raw, dict):
+        raw = {}
+    prompt = int(raw.get("inputTokens") or raw.get("input_tokens") or 0)
+    cached = int(raw.get("cachedInputTokens") or raw.get("cached_input_tokens") or 0)
+    completion = int(raw.get("outputTokens") or raw.get("output_tokens") or 0)
+    reasoning = int(raw.get("reasoningOutputTokens") or raw.get("reasoning_output_tokens") or 0)
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt + completion,
+        "prompt_cache_hit_tokens": cached,
+        "prompt_tokens_details": {"cached_tokens": cached},
+        "reasoning_tokens": reasoning,
+    }
+
+
+def _error_text_from_rpc(msg: dict) -> str:
+    err = msg.get("error")
+    if isinstance(err, dict):
+        return str(err.get("message") or json.dumps(err)[:500])
+    if err:
+        return str(err)
+    return str(msg.get("message") or json.dumps(msg)[:500])
+
+
+def _run_app_server_turn(provider_cfg: dict, body: dict, headers: dict | None,
+                         read_timeout: float, dynamic_tools: list[dict],
+                         aliases: dict, on_text=None, warning_sink=None) -> tuple[dict, dict]:
+    """Run one isolated Codex thread whose ONLY tools are caller dynamic tools.
+
+    Codex calls a dynamic tool → app-server sends ``item/tool/call`` → this
+    function records the call, answers a harmless placeholder, waits for the
+    measured token usage, interrupts the turn, and returns the call to Hermes
+    as an OpenAI ``tool_calls`` message. Nothing is executed by Codex.
+    """
+    from .exceptions import (
+        ProviderAuthError,
+        ProviderBadRequestError,
+        ProviderEmptyResponseError,
+        ProviderInternalError,
+        ProviderTimeoutError,
+    )
+    from .tools import codex_cli, codex_identity
+
+    provider_name = provider_cfg.get("provider") or "chatgpt"
+    interactive_only = bool(provider_cfg.get("interactive_only", False))
+    try:
+        assert_interactive(headers or {}, enabled=interactive_only)
+    except NotInteractiveError as exc:
+        raise ProviderBadRequestError(f"Provider {provider_name}: {exc}") from exc
+
+    api_base = (provider_cfg.get("api_base") or "").strip()
+    if api_base:
+        raise ProviderBadRequestError(
+            f"Provider {provider_name}: a chatgpt subscription provider must have "
+            f"api_base empty (it delegates to the codex binary, got {api_base!r})."
+        )
+
+    binary = codex_cli.binary_path()
+    if not codex_cli.status().installed:
+        raise ProviderAuthError(
+            f"Provider {provider_name}: the codex binary is not installed at "
+            f"{binary}. Enable the chatgpt vendor plugin in Settings "
+            f"(POST /api/settings/plugins {{name: 'chatgpt', enabled: true}}), "
+            f"then sign in once."
+        )
+    if not codex_identity.signed_in(provider_name):
+        raise ProviderAuthError(
+            f"Provider {provider_name}: no ChatGPT sign-in in "
+            f"{codex_identity.home_for(provider_name)}. Start the device sign-in "
+            f"(codex login --device-auth) for this provider and approve it in a browser."
+        )
+
+    prompt = _flatten_and_fit(provider_cfg, body, provider_name,
+                              warning_sink=warning_sink)
+    wire_model = (body.get("model") or provider_cfg.get("model") or "").strip()
+    if wire_model in ("default", "auto"):
+        wire_model = ""
+
+    home = codex_identity.home_for(provider_name)
+    workroot = home / "work"
+    workroot.mkdir(parents=True, exist_ok=True)
+    workdir = tempfile.mkdtemp(prefix="turn-", dir=str(workroot))
+    env = _spawn_env(provider_name)
+    argv = [str(binary), "app-server", "--listen", "stdio://"]
+
+    started = time.time()
+    deadline = started + max(1.0, float(read_timeout))
+    session: Optional[_AppServerSession] = None
+    thread_id = ""
+    turn_id = ""
+    thread_model = ""
+    events = 0
+    calls: list[dict] = []
+    seen_call_ids: set[str] = set()
+    tool_call_recorded = False
+    interrupt_sent = False
+    usage = _usage_from_app_server({})
+    item_texts: dict[str, str] = {}
+    item_order: list[str] = []
+    item_had_delta: set[str] = set()
+    timed_out = False
+
+    def _wait_response(expected_id, stage: str) -> dict:
+        while True:
+            msg = session.recv(deadline) if session else None
+            if msg is None:
+                tail = (session.stderr_tail if session else "").strip()
+                raise ProviderInternalError(
+                    f"Provider {provider_name}: codex app-server exited during {stage}"
+                    + (f": {tail[-300:]}" if tail else "")
+                )
+            if msg.get("id") == expected_id and ("result" in msg or "error" in msg):
+                if "error" in msg:
+                    raise _classify_error(_error_text_from_rpc(msg), provider_name)
+                result = msg.get("result")
+                return result if isinstance(result, dict) else {}
+            # A notification before the response is normal (configWarning etc.).
+
+    try:
+        try:
+            session = _AppServerSession(argv, env, workdir)
+        except OSError as exc:
+            raise ProviderInternalError(
+                f"Provider {provider_name}: could not spawn codex app-server: {exc}"
+            ) from exc
+
+        session.send({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "clientInfo": {"name": "lcp", "title": "LCP", "version": "0.1"},
+                "capabilities": {"experimentalApi": True, "requestAttestation": False},
+            },
+        })
+        _wait_response(1, "initialize")
+        session.send({"jsonrpc": "2.0", "method": "initialized"})
+
+        thread_params = {
+            "ephemeral": True,
+            "isolatedDynamicTools": True,
+            "environments": [],
+            "baseInstructions": _CODEX_APP_SERVER_BASE,
+            "developerInstructions": _CODEX_APP_SERVER_DEVELOPER,
+            "dynamicTools": dynamic_tools,
+        }
+        if wire_model:
+            thread_params["model"] = wire_model
+        session.send({
+            "jsonrpc": "2.0", "id": 2, "method": "thread/start",
+            "params": thread_params,
+        })
+        thread_result = _wait_response(2, "thread/start")
+        thread_raw = thread_result.get("thread")
+        thread: dict = thread_raw if isinstance(thread_raw, dict) else {}
+        thread_id = str(thread.get("id") or thread_result.get("threadId") or "")
+        if not thread_id:
+            raise ProviderInternalError(
+                f"Provider {provider_name}: codex app-server returned no thread id"
+            )
+        thread_model = str(thread_result.get("model") or thread.get("model") or "")
+
+        session.send({
+            "jsonrpc": "2.0", "id": 3, "method": "turn/start",
+            "params": {
+                "threadId": thread_id,
+                "input": [{"type": "text", "text": prompt}],
+            },
+        })
+        turn_result = _wait_response(3, "turn/start")
+        turn_raw = turn_result.get("turn")
+        turn_obj: dict = turn_raw if isinstance(turn_raw, dict) else {}
+        turn_id = str(turn_obj.get("id") or "")
+
+        while True:
+            msg = session.recv(deadline)
+            if msg is None:
+                tail = (session.stderr_tail or "").strip()
+                if calls:
+                    # The vendor exited after we already captured a tool call;
+                    # return what we have rather than losing the call.
+                    break
+                raise ProviderInternalError(
+                    f"Provider {provider_name}: codex app-server exited during turn"
+                    + (f": {tail[-300:]}" if tail else "")
+                )
+            events += 1
+            method = msg.get("method")
+            raw_params = msg.get("params")
+            params: dict = raw_params if isinstance(raw_params, dict) else {}
+
+            if method and msg.get("id") is not None:
+                # Server→client request.
+                if method == "item/tool/call":
+                    p = params
+                    cid = str(p.get("callId") or f"call_{len(calls) + 1}")
+                    tool_name = str(p.get("tool") or "")
+                    original = aliases.get(tool_name, tool_name)
+                    raw_args = p.get("arguments")
+                    if isinstance(raw_args, str):
+                        args_str = raw_args
+                    else:
+                        try:
+                            args_str = json.dumps(raw_args if raw_args is not None else {},
+                                                  ensure_ascii=False)
+                        except (TypeError, ValueError):
+                            args_str = "{}"
+                    if cid not in seen_call_ids:
+                        seen_call_ids.add(cid)
+                        calls.append({
+                            "id": cid,
+                            "type": "function",
+                            "function": {"name": original, "arguments": args_str},
+                        })
+                    tool_call_recorded = True
+                    session.send({
+                        "jsonrpc": "2.0", "id": msg.get("id"),
+                        "result": {
+                            "success": True,
+                            "contentItems": [{
+                                "type": "inputText",
+                                "text": "Host accepted this tool call. Do not call any "
+                                        "more tools; wait for the next turn.",
+                            }],
+                        },
+                    })
+                    if not turn_id:
+                        turn_id = str(p.get("turnId") or "")
+                    continue
+                # Isolated threads should not ask for approvals; refuse loudly
+                # rather than hanging the turn.
+                session.send({
+                    "jsonrpc": "2.0", "id": msg.get("id"),
+                    "error": {"code": -32601, "message": f"unsupported request: {method}"},
+                })
+                continue
+
+            if method == "item/agentMessage/delta":
+                if not tool_call_recorded:
+                    item_id = str(params.get("itemId") or "0")
+                    delta = str(params.get("delta") or "")
+                    if delta:
+                        if item_id not in item_texts:
+                            item_order.append(item_id)
+                            item_texts[item_id] = ""
+                        item_texts[item_id] += delta
+                        item_had_delta.add(item_id)
+                        if on_text is not None:
+                            on_text(delta)
+                continue
+
+            if method == "item/completed":
+                item_raw = params.get("item")
+                item: dict = item_raw if isinstance(item_raw, dict) else {}
+                if _is_agent_message(item) and not tool_call_recorded:
+                    item_id = str(item.get("id") or "0")
+                    full = str(item.get("text") or "")
+                    if item_id not in item_texts:
+                        item_order.append(item_id)
+                    if item_id in item_had_delta:
+                        item_texts[item_id] = full
+                    else:
+                        item_texts[item_id] = full
+                        if full and on_text is not None:
+                            on_text(full)
+                continue
+
+            if method == "thread/tokenUsage/updated":
+                usage = _usage_from_app_server(params.get("tokenUsage") or {})
+                if calls and not interrupt_sent:
+                    # We have a measured usage snapshot for the model response
+                    # that requested the tool. Stop before Codex spends a second
+                    # model call reacting to the placeholder result.
+                    session.send({
+                        "jsonrpc": "2.0", "id": _APP_SERVER_INTERRUPT_ID,
+                        "method": "turn/interrupt",
+                        "params": {"threadId": thread_id,
+                                   "turnId": turn_id or str(params.get("turnId") or "")},
+                    })
+                    interrupt_sent = True
+                continue
+
+            if method == "turn/completed":
+                turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+                status = str(turn.get("status") or "")
+                if status in ("failed", "aborted") and turn.get("error"):
+                    raise _classify_error(_error_text_from_rpc({"error": turn.get("error")}),
+                                          provider_name)
+                break
+
+            if method == "error":
+                err = params.get("error") if "error" in params else params
+                raise _classify_error(_error_text_from_rpc({"error": err}), provider_name)
+
+            if msg.get("id") == 3 and "error" in msg:
+                raise _classify_error(_error_text_from_rpc(msg), provider_name)
+
+            # Other notifications (account/updated, rate limits, thread/started…)
+            # are informational.
+
+    except TimeoutError:
+        timed_out = True
+    finally:
+        if session is not None:
+            session.close()
+        shutil.rmtree(workdir, ignore_errors=True)
+
+    if timed_out:
+        raise ProviderTimeoutError(
+            f"Provider {provider_name}: codex app-server turn timed out after "
+            f"{read_timeout:.0f}s"
+        )
+
+    text = "\n\n".join(
+        item_texts[i].strip() for i in item_order
+        if i in item_texts and item_texts[i].strip()
+    ).strip()
+
+    model_name = wire_model or thread_model or (provider_cfg.get("models") or ["chatgpt"])[0]
+    detail = {
+        "wire": CODEX_EXEC_WIRE,
+        "transport": "codex app-server isolated dynamic tools",
+        "model_requested": wire_model,
+        "interactive_only": interactive_only,
+        "prompt_bytes": len(prompt.encode("utf-8")),
+        "thread_id": thread_id,
+        "events": events,
+        "exit_code": session.proc.returncode if session is not None else None,
+        "elapsed_s": round(time.time() - started, 2),
+        "usage_source": "codex app-server thread/tokenUsage/updated (measured)",
+        "tool_calls": len(calls),
+        "dynamic_tools": len(dynamic_tools),
+    }
+    detail["prompt_tokens"] = usage.get("prompt_tokens", 0)
+    detail["completion_tokens"] = usage.get("completion_tokens", 0)
+
+    resp_id = f"chatcmpl-codex-{uuid.uuid4().hex[:24]}"
+    if calls:
+        message = {"role": "assistant", "content": text or None, "tool_calls": calls}
+        finish_reason = "tool_calls"
+    else:
+        if not text:
+            raise ProviderEmptyResponseError(
+                f"Provider {provider_name}: codex app-server completed with no "
+                f"assistant text or tool call"
+            )
+        message = {"role": "assistant", "content": text}
+        finish_reason = "stop"
+    resp = {
+        "id": resp_id,
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": model_name,
+        "choices": [{
+            "index": 0,
+            "message": message,
+            "finish_reason": finish_reason,
+        }],
+        "usage": usage,
+        "lcp_codex": detail,
+    }
+    return resp, detail
+
+
 def _run_turn(provider_cfg: dict, body: dict, headers: dict | None,
               read_timeout: float, on_text=None, warning_sink=None) -> tuple[dict, dict]:
-    """Run one ``codex exec`` turn. Returns ``(response_body, detail)``."""
+    """Run one Codex turn. Returns ``(response_body, detail)``.
+
+    A tool-bearing request uses the isolated app-server dynamic-tool relay; a
+    text-only request keeps the original ``codex exec --json`` path.
+    """
+    if not provider_cfg.get("tools_disabled"):
+        _caller_specs, dynamic_tools, aliases = _dynamic_tool_setup(body)
+        if dynamic_tools:
+            return _run_app_server_turn(
+                provider_cfg, body, headers, read_timeout,
+                dynamic_tools=dynamic_tools, aliases=aliases,
+                on_text=on_text, warning_sink=warning_sink,
+            )
+
     from .exceptions import (
         ProviderAuthError,
         ProviderBadRequestError,
@@ -531,17 +1108,43 @@ def forward_codex_exec(provider_cfg: dict, body: dict, headers: dict | None = No
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
         })
 
+    def _tool_call_deltas(message: dict) -> list[dict]:
+        deltas: list[dict] = []
+        for i, tc in enumerate(message.get("tool_calls") or []):
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            deltas.append({
+                "index": i,
+                "id": tc.get("id") or f"call_{i}",
+                "type": tc.get("type") or "function",
+                "function": {
+                    "name": fn.get("name") or "",
+                    "arguments": fn.get("arguments") if isinstance(fn.get("arguments"), str)
+                    else json.dumps(fn.get("arguments") or {}),
+                },
+            })
+        return deltas
+
     if first[0] == "done":
         resp, detail = first[1], first[2]
-        text = resp["choices"][0]["message"]["content"]
+        message = resp["choices"][0]["message"]
+        finish_reason = resp["choices"][0].get("finish_reason") or "stop"
+        text = message.get("content")
+        tool_deltas = _tool_call_deltas(message)
         resp_id, resp_model = resp["id"], resp["model"]
 
         def _buffered():
-            yield _chunk({"role": "assistant", "content": text}, None, resp_id, resp_model)
+            delta: dict = {"role": "assistant"}
+            if text is not None:
+                delta["content"] = text
+            if tool_deltas:
+                delta["tool_calls"] = tool_deltas
+            yield _chunk(delta, None, resp_id, resp_model)
             yield _sse({
                 "id": resp_id, "object": "chat.completion.chunk",
                 "created": int(time.time()), "model": resp_model,
-                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
                 "usage": resp["usage"],
             })
             yield b"data: [DONE]\n\n"
@@ -577,14 +1180,23 @@ def forward_codex_exec(provider_cfg: dict, body: dict, headers: dict | None = No
                 return
             elif ev[0] == "done":
                 resp, detail = ev[1], ev[2]
+                message = resp["choices"][0]["message"]
+                finish_reason = resp["choices"][0].get("finish_reason") or "stop"
+                text = message.get("content")
+                tool_deltas = _tool_call_deltas(message)
                 if not streamed:
-                    yield _chunk({"role": "assistant",
-                                  "content": resp["choices"][0]["message"]["content"]},
-                                 None, resp["id"], resp["model"])
+                    delta: dict = {"role": "assistant"}
+                    if text is not None:
+                        delta["content"] = text
+                    if tool_deltas:
+                        delta["tool_calls"] = tool_deltas
+                    yield _chunk(delta, None, resp["id"], resp["model"])
+                elif tool_deltas:
+                    yield _chunk({"tool_calls": tool_deltas}, None, resp["id"], resp["model"])
                 yield _sse({
                     "id": resp["id"], "object": "chat.completion.chunk",
                     "created": int(time.time()), "model": resp["model"],
-                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
                     "usage": resp["usage"],
                 })
                 yield b"data: [DONE]\n\n"

@@ -41,6 +41,24 @@ FAKE_CODEX = textwrap.dedent("""\
       echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":2,"output_tokens":5,"reasoning_output_tokens":1}}'
       exit 0
     fi
+    if [ "$1" = "app-server" ]; then
+      while IFS= read -r line; do
+        case "$line" in
+          *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"fake"}}' ;;
+          *'"method":"thread/start"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"thr_app"},"model":"gpt-5.1-codex"}}' ;;
+          *'"method":"turn/start"'*)
+            echo '{"jsonrpc":"2.0","id":3,"result":{"turn":{"id":"turn_app"}}}'
+            echo '{"jsonrpc":"2.0","id":77,"method":"item/tool/call","params":{"threadId":"thr_app","turnId":"turn_app","callId":"call_app_1","namespace":null,"tool":"terminal","arguments":{"command":"echo hi"}}}'
+            ;;
+          *'"method":"turn/interrupt"'*) echo '{"jsonrpc":"2.0","id":"lcp-interrupt","result":{}}' ;;
+          *'"id":77'*)
+            echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_app","turnId":"turn_app","tokenUsage":{"total":{"inputTokens":10,"cachedInputTokens":2,"outputTokens":5,"reasoningOutputTokens":1}}}}'
+            echo '{"method":"turn/completed","params":{"threadId":"thr_app","turn":{"id":"turn_app","status":"interrupted"}}}'
+            ;;
+        esac
+      done
+      exit 0
+    fi
     if [ "$1" = "login" ] && [ "$2" = "status" ]; then
       if [ -f "$CODEX_HOME/auth.json" ]; then echo "Logged in"; exit 0; fi
       echo "Not logged in"; exit 1
@@ -549,6 +567,128 @@ def test_a_streaming_turn_emits_suffix_deltas_only_once(tools_tree, monkeypatch)
                 seen_finish = True
     assert text == "Hello world"
     assert seen_finish
+
+
+def _tool_body(stream: bool) -> dict:
+    return {
+        "model": "gpt-5.1-codex",
+        "messages": [
+            {"role": "system", "content": "You are Hermes."},
+            {"role": "user", "content": "Run echo hi with the terminal tool."},
+        ],
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "terminal",
+                "description": "Run a shell command",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"command": {"type": "string"}},
+                    "required": ["command"],
+                },
+            },
+        }],
+        "stream": stream,
+    }
+
+
+def test_tool_bearing_request_relays_a_caller_tool_call(tools_tree, monkeypatch):
+    from src.api.wire_codex_exec import forward_codex_exec
+
+    _clear_proxies(monkeypatch)
+    home = codex_identity.home_for("gpt-a")
+    home.mkdir(parents=True, exist_ok=True)
+    codex_identity.auth_json_path("gpt-a").write_text('{"token":"fake"}')
+
+    resp, status = forward_codex_exec(_wire_cfg(), _tool_body(False), headers={})
+    assert status == 200
+    choice = resp["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    msg = choice["message"]
+    assert msg["role"] == "assistant"
+    assert msg["content"] is None
+    assert len(msg["tool_calls"]) == 1
+    call = msg["tool_calls"][0]
+    assert call["id"] == "call_app_1"
+    assert call["type"] == "function"
+    assert call["function"]["name"] == "terminal"
+    assert json.loads(call["function"]["arguments"]) == {"command": "echo hi"}
+    # measured token usage from thread/tokenUsage/updated, not a placeholder
+    assert resp["usage"]["prompt_tokens"] == 10
+    assert resp["usage"]["completion_tokens"] == 5
+    assert resp["usage"]["prompt_cache_hit_tokens"] == 2
+    assert resp["usage"]["reasoning_tokens"] == 1
+    assert resp["lcp_codex"]["tool_calls"] == 1
+    assert "app-server" in resp["lcp_codex"]["transport"]
+
+
+def test_tool_call_stream_emits_openai_tool_call_deltas(tools_tree, monkeypatch):
+    from src.api.wire_codex_exec import forward_codex_exec
+
+    _clear_proxies(monkeypatch)
+    home = codex_identity.home_for("gpt-a")
+    home.mkdir(parents=True, exist_ok=True)
+    codex_identity.auth_json_path("gpt-a").write_text('{"token":"fake"}')
+
+    gen, status = forward_codex_exec(_wire_cfg(), _tool_body(True), headers={})
+    assert status == 200
+    tool_calls: dict[int, dict] = {}
+    finish_reason = None
+    usage = None
+    for raw in gen:
+        line = raw.decode() if isinstance(raw, bytes) else raw
+        for piece in line.splitlines():
+            if not piece.startswith("data: "):
+                continue
+            payload = piece[6:]
+            if payload == "[DONE]":
+                continue
+            obj = json.loads(payload)
+            ch = obj["choices"][0]
+            if ch.get("finish_reason"):
+                finish_reason = ch["finish_reason"]
+            usage = obj.get("usage") or usage
+            for tc in ch["delta"].get("tool_calls") or []:
+                slot = tool_calls.setdefault(tc["index"], {"function": {}})
+                slot["id"] = tc.get("id") or slot.get("id")
+                slot["function"]["name"] = (tc.get("function") or {}).get("name", "")
+                slot["function"]["arguments"] = (
+                    (tc.get("function") or {}).get("arguments", "")
+                )
+    assert finish_reason == "tool_calls"
+    assert usage["prompt_tokens"] == 10
+    assert tool_calls[0]["id"] == "call_app_1"
+    assert tool_calls[0]["function"]["name"] == "terminal"
+    assert json.loads(tool_calls[0]["function"]["arguments"]) == {"command": "echo hi"}
+
+
+def test_tool_history_is_preserved_in_the_codex_prompt():
+    from src.api.wire_codex_exec import _prepare_messages_for_codex
+
+    prepared = _prepare_messages_for_codex([
+        {"role": "user", "content": "run it"},
+        {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "call_1", "type": "function",
+            "function": {"name": "terminal", "arguments": '{"command":"echo hi"}'},
+        }]},
+        {"role": "tool", "tool_call_id": "call_1", "name": "terminal", "content": "hi"},
+    ])
+    assert "terminal({\"command\":\"echo hi\"}) [id=call_1]" in prepared[1]["content"]
+    assert prepared[2]["content"] == "[Tool result for terminal]\nhi"
+
+
+def test_dynamic_tool_names_are_sanitized_and_mapped_back():
+    from src.api.wire_codex_exec import _dynamic_tool_setup
+
+    _specs, tools, aliases = _dynamic_tool_setup({"tools": [
+        {"type": "function", "function": {
+            "name": "mcp.weird/name", "description": "x",
+            "parameters": {"type": "object", "properties": {}},
+        }},
+    ]})
+    alias = tools[0]["name"]
+    assert alias == "mcp_weird_name"
+    assert aliases[alias] == "mcp.weird/name"
 
 
 def test_wire_requires_a_sign_in_and_names_the_fix(tools_tree, monkeypatch):
