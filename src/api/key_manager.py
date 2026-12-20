@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from .logging_config import get_logger
-from .models import ApiKey, get_session
+from .models import ApiKey, Budget, get_session
 
 if TYPE_CHECKING:  # pragma: no cover — runtime import only for type hints
     from .component import Component
@@ -117,8 +117,27 @@ class KeyManager:
                 metadata_tags=metadata_tags or None,
             )
             session.add(entry)
-            session.commit()
+            session.flush()  # assign entry.id before the budget row references it
             key_id = entry.id
+            created_name = entry.name
+            created_allowed = entry.allowed_profiles
+            created_limit = entry.spend_limit
+            if created_limit and created_limit > 0:
+                # spend_limit is a Promise to the operator: the request path only
+                # enforces Budget rows (_check_budget_block), so the cap becomes one
+                # in the same transaction as the key. period='total' = lifetime cap.
+                session.add(Budget(
+                    name=f"Key {key_prefix} spend cap",
+                    key_id=key_id,
+                    profile=None,
+                    provider=None,
+                    amount=created_limit,
+                    unit="usd",
+                    period="total",
+                    action="block",
+                    status="active",
+                ))
+            session.commit()
 
         logger.info("key_created", key_id=key_id, name=name)
         return {
@@ -126,9 +145,9 @@ class KeyManager:
             "key": raw_key,
             "id": key_id,
             "key_prefix": key_prefix,
-            "name": entry.name,
-            "allowed_profiles": entry.allowed_profiles,
-            "spend_limit": entry.spend_limit,
+            "name": created_name,
+            "allowed_profiles": created_allowed,
+            "spend_limit": created_limit,
         }
 
     def rotate_key(self, key_id: int) -> dict | None:
@@ -159,8 +178,17 @@ class KeyManager:
                 metadata_tags=old.metadata_tags,
             )
             session.add(new_key)
-            session.commit()
+            session.flush()
             new_id = new_key.id
+            rotated_name = new_key.name
+            rotated_limit = new_key.spend_limit
+            # Key-scoped budgets follow the credential, or a rotated key would silently
+            # shed its cap (the old rows would point at the revoked id).
+            for budget in session.query(Budget).filter(Budget.key_id == key_id).all():
+                budget.key_id = new_id
+                if rotated_limit and rotated_limit > 0:
+                    budget.amount = rotated_limit
+            session.commit()
 
         logger.info("key_rotated", old_id=key_id, new_id=new_id)
         return {
@@ -168,7 +196,7 @@ class KeyManager:
             "key": raw_key,
             "id": new_id,
             "key_prefix": key_prefix,
-            "name": new_key.name,
+            "name": rotated_name,
             "old_id": key_id,
         }
 

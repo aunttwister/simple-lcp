@@ -906,6 +906,32 @@ class TestNonStreamingChat:
         assert err["code"] == "LCP-4290"
         mock_try.assert_not_called()
 
+    def test_key_scoped_budget_blocks_only_that_key(self, temp_db):
+        """A key cap (spend_limit materialised as a Budget row) returns 429 for that key."""
+        from src.api.models import Budget, get_session
+        with get_session(temp_db) as session:
+            session.add(Budget(
+                name="Key cap", key_id=77, profile=None, provider=None,
+                amount=10.0, current_spend=0.0, period="total", unit="usd",
+                threshold_pct="80", action="block", status="active",
+            ))
+            session.commit()
+        _record_spend(temp_db, profile="l2", cost=12.0, key_id=77)
+
+        body = {"messages": [{"role": "user", "content": "hi"}], "stream": False}
+        blocked = self._handler(temp_db, body)
+        blocked._current_key_id = 77
+        with patch("src.server.handler.get_prompt_cache"):
+            with patch("src.server.handler.try_chain") as mock_try:
+                blocked.do_POST()
+        assert blocked.send_response.call_args[0][0] == 429
+        assert _json_body(blocked)["error"]["code"] == "LCP-4290"
+        mock_try.assert_not_called()
+
+        # Another key is untouched: the cap is the key's, not the profile's.
+        other = self._handler(temp_db, body)
+        assert other._check_budget_block("l2", 78) is None
+
     def test_all_providers_failed_returns_502(self, temp_db):
         from src.api.exceptions import AllProvidersFailedError
         body = {"messages": [{"role": "user", "content": "hi"}], "stream": False}
