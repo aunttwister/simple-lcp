@@ -71,7 +71,8 @@ var TYPE_NOTES = {
         + 'spend is reported as not computable.',
   gemini_api: 'Gemini AI Studio — metered API key, no subscription sign-in.',
   chatgpt: 'ChatGPT subscription — flat-rate, not metered per token. Tokens are measured at the codex turn boundary; '
-         + 'spend is reported as not computable.'
+         + 'spend is reported as not computable. Plan quota, purchased credits, reset credits and lifetime/daily usage are '
+         + 'reported by the signed-in codex app-server.'
 };
 
 function typeBanner(prov) {
@@ -92,6 +93,7 @@ function vendorPayloadPresent(prov, summaries, subscriptions) {
   var t = pType(prov);
   if (t === 'deepseek') return hasOwn(summaries, prov);
   if (t === 'opencode' || t === 'commandcode') return hasOwn(subscriptions, prov);
+  if (t === 'chatgpt') return hasOwn(subscriptions, prov);
   return true;
 }
 function hasOwn(obj, key) { return !!obj && Object.prototype.hasOwnProperty.call(obj, key); }
@@ -308,6 +310,139 @@ function geminiPanelHtml(prov, stats, sub) {
   }
 
   return '<div class="stat-cards" style="margin-bottom:1rem">' + cards + '</div>'
+    + (winCards ? '<div class="stat-cards" style="margin-bottom:1rem">' + winCards + '</div>' : '')
+    + (quotaCards ? quotaCards : '')
+    + '<div class="stat-card" style="margin-bottom:1rem">'
+    + '<div class="label">Flat subscription</div>'
+    + '<div class="value" style="font-size:0.85rem;font-weight:400">' + escC(note) + '</div></div>';
+}
+
+function chatgptPanelHtml(prov, stats, sub) {
+  sub = sub || {};
+  var tot = stats.totals || {tokens: 0, requests: 0, prompt_tokens: 0, completion_tokens: 0, latency_ms: 0};
+  var note = sub.note || 'Flat-rate ChatGPT subscription — not metered per token.';
+  var sum = sub.summary || {};
+  var avgLat = (tot.requests > 0) ? Math.round(tot.latency_ms / tot.requests) : 0;
+  var credits = sub.credits || null;
+  var vu = sub.vendor_usage || null;
+
+  var cards = '<div class="stat-card"><div class="label">Estimated tokens (window)</div>'
+    + '<div class="value">' + formatTokens(tot.tokens) + '</div>'
+    + '<div class="sub">' + formatTokens(tot.prompt_tokens) + ' in / ' + formatTokens(tot.completion_tokens) + ' out · measured at the codex turn boundary</div></div>'
+    + '<div class="stat-card"><div class="label">Turns</div>'
+    + '<div class="value">' + (tot.requests || 0).toLocaleString() + '</div>'
+    + '<div class="sub">' + (avgLat ? 'avg ' + avgLat + ' ms' : 'this window') + '</div></div>';
+
+  // Billing/credits cards: the plan's own purchased-credit balance and its
+  // rate-limit reset credits. Shown even when zero, so a $0 balance is visible
+  // and never mistaken for a missing panel.
+  var creditCards = '';
+  if (credits) {
+    var creditVal, creditSub;
+    if (credits.unlimited) {
+      creditVal = 'Unlimited';
+      creditSub = 'plan allows unlimited usage';
+    } else if (credits.has_credits) {
+      var cb = Number(credits.balance);
+      creditVal = isFinite(cb) ? '$' + cb.toFixed(2) : escC(String(credits.balance));
+      creditSub = 'purchased credits available';
+    } else {
+      creditVal = '$0.00';
+      creditSub = 'no purchased credits — plan allowance only';
+    }
+    creditCards += '<div class="stat-card"><div class="label">Available Credits</div>'
+      + '<div class="value">' + creditVal + '</div>'
+      + '<div class="sub">' + creditSub + '</div></div>';
+  }
+  if (sub.plan_type) {
+    var pt = String(sub.plan_type);
+    creditCards += '<div class="stat-card"><div class="label">Plan</div>'
+      + '<div class="value" style="text-transform:capitalize">' + escC(pt) + '</div>'
+      + '<div class="sub">ChatGPT subscription</div></div>';
+  }
+  if (sub.reset_credits_available !== undefined && sub.reset_credits_available !== null) {
+    var rcSub = 'rate-limit reset credits available';
+    if (sub.reset_credits && sub.reset_credits.length) {
+      rcSub = escC(sub.reset_credits.map(function (c) { return c.title; }).join('; '));
+    }
+    creditCards += '<div class="stat-card"><div class="label">Reset Credits</div>'
+      + '<div class="value">' + Number(sub.reset_credits_available) + '</div>'
+      + '<div class="sub">' + rcSub + '</div></div>';
+  }
+
+  var winCards = '';
+  if (sum && Object.keys(sum).length) {
+    var order = [['daily', 'Today'], ['weekly', '7 days'], ['monthly', 'This month']];
+    order.forEach(function (w) {
+      var p = sum[w[0]];
+      if (!p) return;
+      winCards += '<div class="stat-card"><div class="label">' + w[1] + ' · tokens</div>'
+        + '<div class="value">' + formatTokens(p.tokens) + '</div>'
+        + '<div class="sub">' + (p.requests || 0) + ' requests · spend not computable</div></div>';
+    });
+  }
+
+  // Vendor lifetime/daily usage from account/usage/read. This is the plan's
+  // own accounting, separate from the gateway ledger above.
+  var usageCards = '';
+  if (vu) {
+    usageCards += '<div class="stat-card"><div class="label">Vendor lifetime tokens</div>'
+      + '<div class="value">' + formatTokens(vu.lifetime_tokens || 0) + '</div>'
+      + '<div class="sub">reported by codex account/usage/read</div></div>';
+    usageCards += '<div class="stat-card"><div class="label">Peak daily tokens</div>'
+      + '<div class="value">' + formatTokens(vu.peak_daily_tokens || 0) + '</div>'
+      + '<div class="sub">single-day high</div></div>';
+    usageCards += '<div class="stat-card"><div class="label">Current streak</div>'
+      + '<div class="value">' + (vu.current_streak_days || 0) + ' d</div>'
+      + '<div class="sub">longest ' + (vu.longest_streak_days || 0) + ' d</div></div>';
+  }
+
+  var quotaCards = '';
+  var fh = sub.five_hour_pct, wk = sub.weekly_pct;
+  if ((fh !== undefined && fh !== null) || (wk !== undefined && wk !== null)) {
+    function chatgptResetLegend(iso) {
+      if (!iso) return 'no reset reported';
+      var t = Date.parse(iso);
+      if (isNaN(t)) return 'no reset reported';
+      var sec = Math.max(0, Math.round((t - Date.now()) / 1000));
+      var d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600),
+          m = Math.floor((sec % 3600) / 60), parts = [];
+      if (d > 0) parts.push(d + 'd');
+      if (h > 0) parts.push(h + 'h');
+      if (m > 0 || parts.length === 0) parts.push(m + 'm');
+      var legend = 'resets in <b>' + parts.join(' ') + '</b>';
+      var dt = new Date(t);
+      legend += '<br>at <b>' + monthNames[dt.getMonth()] + ' ' + dt.getDate() + ' ' +
+        String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0') + '</b>';
+      return legend;
+    }
+
+    var cgWindows = [
+      { key: 'five_hour', label: 'Rolling (5h)', pct: fh, reset: sub.five_hour_reset_at },
+      { key: 'weekly', label: 'Weekly', pct: wk, reset: sub.weekly_reset_at }
+    ];
+    var cgGauges = '';
+    cgWindows.forEach(function (w) {
+      if (w.pct === undefined || w.pct === null) return;
+      var pct = Number(w.pct);
+      var canvasId = 'gauge-chatgpt-' + prov + '-' + w.key;
+      _gaugeSeries[canvasId] = pct;
+      cgGauges += '<div class="usage-bar-item usage-gauge-item">' +
+        '<div class="gauge-head"><span class="bar-label">ChatGPT quota · ' + w.label + '</span>' +
+        '<span class="bar-pct">' + pct.toFixed(0) + '%</span></div>' +
+        '<div class="gauge-body">' +
+          '<canvas id="' + canvasId + '" aria-hidden="true"></canvas>' +
+          '<div class="gauge-legend"><b>' + (100 - pct).toFixed(1) + '%</b> left<br>' +
+            chatgptResetLegend(w.reset) + '</div>' +
+        '</div>' +
+      '</div>';
+    });
+    if (cgGauges) quotaCards += '<div class="usage-bars">' + cgGauges + '</div>';
+  }
+
+  return '<div class="stat-cards" style="margin-bottom:1rem">' + cards + '</div>'
+    + (creditCards ? '<div class="stat-cards" style="margin-bottom:1rem">' + creditCards + '</div>' : '')
+    + (usageCards ? '<div class="stat-cards" style="margin-bottom:1rem">' + usageCards + '</div>' : '')
     + (winCards ? '<div class="stat-cards" style="margin-bottom:1rem">' + winCards + '</div>' : '')
     + (quotaCards ? quotaCards : '')
     + '<div class="stat-card" style="margin-bottom:1rem">'
@@ -1356,6 +1491,9 @@ function buildPage(providers) {
                 _geminiSub[prov] = subscriptions[prov] || {};
                 panelsHtml += '<div id="geminiCards-' + prov + '">'
                     + geminiPanelHtml(prov, stats, _geminiSub[prov]) + '</div>';
+            } else if (vType === 'chatgpt') {
+                panelsHtml += '<div id="chatgptCards-' + prov + '">'
+                    + chatgptPanelHtml(prov, stats, subscriptions[prov] || {}) + '</div>';
             } else if (vType === 'local') {
                 // ── Local panel: built above, in two cards ──
                 // The figures (tokens served, in/out, cache hit, cost, cloud

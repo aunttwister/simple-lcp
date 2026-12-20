@@ -42,11 +42,22 @@ FAKE_CODEX = textwrap.dedent("""\
       exit 0
     fi
     if [ "$1" = "app-server" ]; then
-      IFS= read -r l1
-      echo '{"id":1,"result":{"userAgent":"fake"}}'
-      IFS= read -r l2
-      echo '{"id":2,"result":{"data":[{"id":"gpt-6.3-astra","displayName":"GPT-6.3-Astra","hidden":false},{"id":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","hidden":false},{"id":"gpt-reserve","displayName":"GPT-Reserve","hidden":true}],"nextCursor":null}}'
-      sleep 1
+      while IFS= read -r l; do
+        case "$l" in
+          *initialize*)
+            echo '{"id":1,"result":{"userAgent":"fake"}}'
+            ;;
+          *model/list*)
+            echo '{"id":2,"result":{"data":[{"id":"gpt-6.3-astra","displayName":"GPT-6.3-Astra","hidden":false},{"id":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","hidden":false},{"id":"gpt-reserve","displayName":"GPT-Reserve","hidden":true}],"nextCursor":null}}'
+            ;;
+          *account/rateLimits/read*)
+            echo '{"id":2,"result":{"ordinaryUsageAllowed":true,"rateLimits":{"limitId":"codex","primary":{"usedPercent":23,"windowDurationMins":300,"resetsAt":1797780000},"secondary":{"usedPercent":7,"windowDurationMins":10080,"resetsAt":1798300000},"credits":{"hasCredits":false,"unlimited":false,"balance":"0"},"planType":"plus"},"rateLimitResetCredits":{"availableCount":1,"credits":[{"title":"Full reset (Weekly + 5 hr)","status":"available","expiresAt":1798262213}]}}}'
+            ;;
+          *account/usage/read*)
+            echo '{"id":3,"result":{"summary":{"lifetimeTokens":120880642,"peakDailyTokens":48972770,"longestRunningTurnSec":12657,"currentStreakDays":4,"longestStreakDays":11},"dailyUsageBuckets":[{"startDate":"2026-12-19","tokens":1000},{"startDate":"2026-12-20","tokens":2000}]}}'
+            ;;
+        esac
+      done
       exit 0
     fi
     if [ "$1" = "login" ] && [ "$2" = "status" ]; then
@@ -762,3 +773,56 @@ def test_discover_falls_back_to_the_plugin_model_family_when_signed_in(monkeypat
     assert h.sent["models"] == [
         {"id": "gpt-5.1-codex"}, {"id": "gpt-5.1-codex-mini"}
     ], "the Discover UI reads m.id; bare strings render an empty list"
+
+
+# ── Usage tracking: plan quota, credits, vendor usage via app-server ────────
+
+def test_account_snapshot_reads_rate_limits_and_usage(tools_tree):
+    codex_identity.home_for("gpt-a").mkdir(parents=True, exist_ok=True)
+    codex_identity.auth_json_path("gpt-a").write_text('{"token":"x"}')
+    snap = codex_identity.account_snapshot("gpt-a", timeout_s=5)
+    assert snap is not None
+    rl = snap["rate_limits"]["rateLimits"]
+    assert rl["planType"] == "plus"
+    assert rl["primary"]["usedPercent"] == 23
+    assert rl["credits"] == {"hasCredits": False, "unlimited": False, "balance": "0"}
+    assert snap["rate_limits"]["rateLimitResetCredits"]["availableCount"] == 1
+    assert snap["usage"]["summary"]["lifetimeTokens"] == 120880642
+    assert snap["usage"]["dailyUsageBuckets"][-1] == {"startDate": "2026-12-20", "tokens": 2000}
+
+
+def test_chatgpt_fetch_subscription_surfaces_plan_quota_credits_and_vendor_usage(tools_tree):
+    codex_identity.home_for("gpt-a").mkdir(parents=True, exist_ok=True)
+    codex_identity.auth_json_path("gpt-a").write_text('{"token":"x"}')
+    plugin = ChatGptSubCostPlugin().bind_provider("gpt-a")
+    plugin.fetch_summary = lambda: {
+        "daily": {"tokens": 123, "cost": 0.0, "requests": 1},
+        "weekly": {"tokens": 456, "cost": 0.0, "requests": 2},
+        "monthly": {"tokens": 789, "cost": 0.0, "requests": 3},
+    }
+    sub = plugin.fetch_subscription()
+    assert sub is not None
+    assert sub["billing"] == "flat" and sub["metered"] is False
+    assert sub["plan_type"] == "plus"
+    assert sub["five_hour_pct"] == 23.0
+    assert sub["weekly_pct"] == 7.0
+    assert sub["five_hour_reset_at"].endswith("Z")
+    assert sub["credits"] == {"has_credits": False, "unlimited": False, "balance": "0"}
+    assert sub["reset_credits_available"] == 1
+    assert sub["reset_credits"][0]["title"].startswith("Full reset")
+    assert sub["vendor_usage"]["lifetime_tokens"] == 120880642
+    assert sub["vendor_usage"]["peak_daily_tokens"] == 48972770
+    assert sub["vendor_usage"]["current_streak_days"] == 4
+    assert sub["vendor_daily_tokens"][-1] == {"date": "2026-12-20", "tokens": 2000}
+
+
+def test_usage_ui_renders_chatgpt_credits_and_vendor_usage_panel():
+    from pathlib import Path
+    js = (Path(__file__).resolve().parents[1]
+          / "src/ui/templates/jinja/static/js/usage.js").read_text()
+    assert "function chatgptPanelHtml" in js
+    assert "Available Credits" in js
+    assert "Reset Credits" in js
+    assert "Vendor lifetime tokens" in js
+    assert "vType === 'chatgpt'" in js
+    assert "typeof chatgptPanelHtml" not in js
