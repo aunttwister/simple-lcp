@@ -820,9 +820,15 @@ def test_usage_ui_renders_chatgpt_credits_and_vendor_usage_panel():
     from pathlib import Path
     js = (Path(__file__).resolve().parents[1]
           / "src/ui/templates/jinja/static/js/usage.js").read_text()
-    assert "function chatgptPanelHtml" in js
-    assert "Available Credits" in js
-    assert "Reset Credits" in js
-    assert "Vendor lifetime tokens" in js
+    start = js.index("function chatgptPanelHtml")
+    end = js.index("\nwindow.refreshEngine", start)
+    panel = js[start:end]
+    for token in ("Reset Credits", "Plan", "Total Tokens", "Available Credits",
+                  "Rolling (5h)", "Weekly"):
+        assert token in panel, token
+    for token in ("Vendor lifetime tokens", "Peak daily tokens", "Current streak",
+                  "Flat subscription", "Estimated tokens (window)", "Turns",
+                  "Today", "This month"):
+        assert token not in panel, token
     assert "vType === 'chatgpt'" in js
     assert "typeof chatgptPanelHtml" not in js

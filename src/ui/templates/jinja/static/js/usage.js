@@ -319,24 +319,31 @@ function geminiPanelHtml(prov, stats, sub) {
 
 function chatgptPanelHtml(prov, stats, sub) {
   sub = sub || {};
-  var tot = stats.totals || {tokens: 0, requests: 0, prompt_tokens: 0, completion_tokens: 0, latency_ms: 0};
-  var note = sub.note || 'Flat-rate ChatGPT subscription — not metered per token.';
-  var sum = sub.summary || {};
-  var avgLat = (tot.requests > 0) ? Math.round(tot.latency_ms / tot.requests) : 0;
   var credits = sub.credits || null;
   var vu = sub.vendor_usage || null;
 
-  var cards = '<div class="stat-card"><div class="label">Estimated tokens (window)</div>'
-    + '<div class="value">' + formatTokens(tot.tokens) + '</div>'
-    + '<div class="sub">' + formatTokens(tot.prompt_tokens) + ' in / ' + formatTokens(tot.completion_tokens) + ' out · measured at the codex turn boundary</div></div>'
-    + '<div class="stat-card"><div class="label">Turns</div>'
-    + '<div class="value">' + (tot.requests || 0).toLocaleString() + '</div>'
-    + '<div class="sub">' + (avgLat ? 'avg ' + avgLat + ' ms' : 'this window') + '</div></div>';
-
-  // Billing/credits cards: the plan's own purchased-credit balance and its
-  // rate-limit reset credits. Shown even when zero, so a $0 balance is visible
-  // and never mistaken for a missing panel.
-  var creditCards = '';
+  // Keep the same compact card shape as the commandcode / opencode panels:
+  // reset credits, plan, total tokens, credits, then the two quota gauges.
+  var cards = '';
+  if (sub.reset_credits_available !== undefined && sub.reset_credits_available !== null) {
+    var rcSub = 'rate-limit reset credits available';
+    if (sub.reset_credits && sub.reset_credits.length) {
+      rcSub = escC(sub.reset_credits.map(function (c) { return c.title; }).join('; '));
+    }
+    cards += '<div class="stat-card"><div class="label">Reset Credits</div>'
+      + '<div class="value">' + Number(sub.reset_credits_available) + '</div>'
+      + '<div class="sub">' + rcSub + '</div></div>';
+  }
+  if (sub.plan_type) {
+    cards += '<div class="stat-card"><div class="label">Plan</div>'
+      + '<div class="value" style="text-transform:capitalize">' + escC(String(sub.plan_type)) + '</div>'
+      + '<div class="sub">ChatGPT subscription</div></div>';
+  }
+  if (vu) {
+    cards += '<div class="stat-card"><div class="label">Total Tokens</div>'
+      + '<div class="value">' + formatTokens(vu.lifetime_tokens || 0) + '</div>'
+      + '<div class="sub">lifetime reported by codex account/usage/read</div></div>';
+  }
   if (credits) {
     var creditVal, creditSub;
     if (credits.unlimited) {
@@ -350,51 +357,9 @@ function chatgptPanelHtml(prov, stats, sub) {
       creditVal = '$0.00';
       creditSub = 'no purchased credits — plan allowance only';
     }
-    creditCards += '<div class="stat-card"><div class="label">Available Credits</div>'
+    cards += '<div class="stat-card"><div class="label">Available Credits</div>'
       + '<div class="value">' + creditVal + '</div>'
       + '<div class="sub">' + creditSub + '</div></div>';
-  }
-  if (sub.plan_type) {
-    var pt = String(sub.plan_type);
-    creditCards += '<div class="stat-card"><div class="label">Plan</div>'
-      + '<div class="value" style="text-transform:capitalize">' + escC(pt) + '</div>'
-      + '<div class="sub">ChatGPT subscription</div></div>';
-  }
-  if (sub.reset_credits_available !== undefined && sub.reset_credits_available !== null) {
-    var rcSub = 'rate-limit reset credits available';
-    if (sub.reset_credits && sub.reset_credits.length) {
-      rcSub = escC(sub.reset_credits.map(function (c) { return c.title; }).join('; '));
-    }
-    creditCards += '<div class="stat-card"><div class="label">Reset Credits</div>'
-      + '<div class="value">' + Number(sub.reset_credits_available) + '</div>'
-      + '<div class="sub">' + rcSub + '</div></div>';
-  }
-
-  var winCards = '';
-  if (sum && Object.keys(sum).length) {
-    var order = [['daily', 'Today'], ['weekly', '7 days'], ['monthly', 'This month']];
-    order.forEach(function (w) {
-      var p = sum[w[0]];
-      if (!p) return;
-      winCards += '<div class="stat-card"><div class="label">' + w[1] + ' · tokens</div>'
-        + '<div class="value">' + formatTokens(p.tokens) + '</div>'
-        + '<div class="sub">' + (p.requests || 0) + ' requests · spend not computable</div></div>';
-    });
-  }
-
-  // Vendor lifetime/daily usage from account/usage/read. This is the plan's
-  // own accounting, separate from the gateway ledger above.
-  var usageCards = '';
-  if (vu) {
-    usageCards += '<div class="stat-card"><div class="label">Vendor lifetime tokens</div>'
-      + '<div class="value">' + formatTokens(vu.lifetime_tokens || 0) + '</div>'
-      + '<div class="sub">reported by codex account/usage/read</div></div>';
-    usageCards += '<div class="stat-card"><div class="label">Peak daily tokens</div>'
-      + '<div class="value">' + formatTokens(vu.peak_daily_tokens || 0) + '</div>'
-      + '<div class="sub">single-day high</div></div>';
-    usageCards += '<div class="stat-card"><div class="label">Current streak</div>'
-      + '<div class="value">' + (vu.current_streak_days || 0) + ' d</div>'
-      + '<div class="sub">longest ' + (vu.longest_streak_days || 0) + ' d</div></div>';
   }
 
   var quotaCards = '';
@@ -428,7 +393,7 @@ function chatgptPanelHtml(prov, stats, sub) {
       var canvasId = 'gauge-chatgpt-' + prov + '-' + w.key;
       _gaugeSeries[canvasId] = pct;
       cgGauges += '<div class="usage-bar-item usage-gauge-item">' +
-        '<div class="gauge-head"><span class="bar-label">ChatGPT quota · ' + w.label + '</span>' +
+        '<div class="gauge-head"><span class="bar-label">' + w.label + '</span>' +
         '<span class="bar-pct">' + pct.toFixed(0) + '%</span></div>' +
         '<div class="gauge-body">' +
           '<canvas id="' + canvasId + '" aria-hidden="true"></canvas>' +
@@ -440,14 +405,8 @@ function chatgptPanelHtml(prov, stats, sub) {
     if (cgGauges) quotaCards += '<div class="usage-bars">' + cgGauges + '</div>';
   }
 
-  return '<div class="stat-cards" style="margin-bottom:1rem">' + cards + '</div>'
-    + (creditCards ? '<div class="stat-cards" style="margin-bottom:1rem">' + creditCards + '</div>' : '')
-    + (usageCards ? '<div class="stat-cards" style="margin-bottom:1rem">' + usageCards + '</div>' : '')
-    + (winCards ? '<div class="stat-cards" style="margin-bottom:1rem">' + winCards + '</div>' : '')
-    + (quotaCards ? quotaCards : '')
-    + '<div class="stat-card" style="margin-bottom:1rem">'
-    + '<div class="label">Flat subscription</div>'
-    + '<div class="value" style="font-size:0.85rem;font-weight:400">' + escC(note) + '</div></div>';
+  return (cards ? '<div class="stat-cards" style="margin-bottom:1rem">' + cards + '</div>' : '')
+    + quotaCards;
 }
 
 window.refreshEngine = function (prov) {
