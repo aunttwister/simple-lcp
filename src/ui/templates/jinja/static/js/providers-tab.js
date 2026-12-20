@@ -100,9 +100,7 @@ function refreshProviderIdentity(){
     // provider that WAS signed in. The primary action is therefore driven by the
     // sign-in state: signed in offers Sign OUT, not sign-in again.
     var btn=document.getElementById('provIdentityStart');
-    if(btn){btn.textContent=signed?'Sign out':'Sign in with Google';
-            if(_provVendorWord()!=='Google'){btn.textContent=signed?'Sign out':('Sign in with '+_provVendorWord());}
-            btn.setAttribute('data-mode',signed?'out':'in');}
+    if(btn){btn.textContent=signed?'Sign out':'Sign in';btn.setAttribute('data-mode',signed?'out':'in');}
     var cancelBtn=document.getElementById('provIdentityCancel');
     if(cancelBtn){cancelBtn.style.display='none'}
     var bits=[];
@@ -118,7 +116,7 @@ var _codexPollTimer=null;
 function _provIdentityCopy(){
   var cg=(typeof _provVendorWord==='function' && _provVendorWord()==='ChatGPT');
   var t=document.getElementById('provIdentityTitle');
-  if(t) t.textContent=cg?'ChatGPT sign-in':'Google sign-in';
+  if(t) t.textContent='Sign in';
   var h=document.getElementById('provIdentityHelp');
   if(h){
     h.innerHTML=cg
@@ -146,7 +144,7 @@ function renderProviderLogin(login){
     document.getElementById('provIdentityCodeRow').style.display=show?'':'none';
   }
   var u=document.getElementById('provIdentityUrl');
-  if(login&&login.url){u.href=login.url;u.textContent='Open '+_provVendorWord()+' sign-in ↗'}
+  if(login&&login.url){u.href=login.url;u.textContent='Open sign-in ↗'}
   else if(show){u.href='#';u.textContent='no URL yet — try again'}
   var sup=document.getElementById('provIdentitySubmit');
   if(sup) sup.disabled=(st==='submitting');

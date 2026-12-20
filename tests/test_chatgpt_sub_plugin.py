@@ -616,6 +616,21 @@ def test_signin_panel_renders_the_device_code_from_the_login_payload():
     assert "provIdentityTitle" in tpl and "_provIdentityCopy" in js
     # waiting for OpenAI is automatic — the card polls itself while pending
     assert "refreshProviderIdentity()},3000)" in js
+    # labels stay vendor-neutral: "Sign in", never "Sign in with Google"
+    assert "btn.textContent=signed?'Sign out':'Sign in'" in js
+    assert "Sign in with Google" not in tpl
+    assert ">Sign in</button>" in tpl
+
+
+def test_choosing_a_subscription_type_enables_save_without_a_test():
+    """Sign-in needs the provider row saved first and Test needs the sign-in —
+    Save must not sit disabled waiting for a Test the operator cannot pass."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "src/ui/templates/jinja/static/js/providers-config.js").read_text()
+    assert "if(typeof _provIsSubscription==='function' && _provIsSubscription())" in js
+    assert "sb.disabled=false" in js
 
 
 def test_a_provider_named_like_the_vendor_still_owns_its_identity(tools_tree):
