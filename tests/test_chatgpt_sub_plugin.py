@@ -561,3 +561,39 @@ def test_wire_requires_a_sign_in_and_names_the_fix(tools_tree, monkeypatch):
     with pytest.raises(ProviderAuthError) as exc:
         forward_codex_exec(_wire_cfg(), body, headers={})
     assert "sign" in str(exc.value).lower()
+
+
+def test_login_banner_with_ansi_and_a_five_char_code_parses_fast(tmp_path, monkeypatch):
+    """codex-cli 0.179.0 colours the banner and prints codes like BK05-IXXWQ.
+
+    Regression for the live 2026-12-20 run: the 4-4 regex missed the 5-char
+    group and a blocking readline() on the waiting child never hit the deadline,
+    so POST /identity/login hung instead of returning URL + code.
+    """
+    import time
+
+    tools = tmp_path / "tools"
+    (tools / "codex" / "bin").mkdir(parents=True)
+    binary = tools / "codex" / "bin" / "codex"
+    binary.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "codex-cli 0.179.0"; exit 0; fi\n'
+        'if [ "$1" = "login" ] && [ "$2" = "status" ]; then echo "Not logged in"; exit 1; fi\n'
+        "printf '\x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\\n'\n"
+        "printf '   \x1b[94mBK05-IXXWQ\x1b[0m\\n'\n"
+        "sleep 30\n"
+    )
+    binary.chmod(0o755)
+    monkeypatch.setattr(codex_cli, "TOOLS_DIR", tools / "bin")
+    codex_identity.invalidate()
+    codex_login.cancel_all("test setup")
+    mgr = codex_login.manager_for("gpt-ansi")
+    t0 = time.time()
+    try:
+        out = mgr.start(force=True)
+        assert time.time() - t0 < 5
+        assert out["url"] == "https://auth.openai.com/codex/device"
+        assert out["code"] == "BK05-IXXWQ"
+        assert "\x1b" not in out["code"]
+    finally:
+        mgr.cancel("test done")

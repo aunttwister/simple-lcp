@@ -14,6 +14,7 @@ reports the truth — the login completes when the process exits 0 and
 from __future__ import annotations
 
 import os
+import queue
 import re
 import subprocess
 import threading
@@ -31,8 +32,13 @@ logger = get_logger("lcp.codex_login")
 SESSION_TTL_S = 900
 _LOCK = threading.RLock()
 
+#: The CLI styles its banner with ANSI colours even on a pipe; strip
+#: them before matching or the escapes end up glued to the code.
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _URL_RE = re.compile(r"https://\S*openai\.com/codex/device\S*")
-_CODE_RE = re.compile(r"\b([A-Z0-9]{4}-[A-Z0-9]{4})\b")
+#: Real codes are NOT always 4-4: codex-cli 0.179.0 printed "BK05-IXXWQ"
+#: (4-5) on 2026-12-20. Accept any two short alphanumeric groups.
+_CODE_RE = re.compile(r"\b([A-Z0-9]{4,8}-[A-Z0-9]{4,8})\b")
 
 
 class CodexLoginError(RuntimeError):
@@ -94,17 +100,47 @@ class CodexLoginManager:
         self._state._proc = None
 
     def _read_banner(self, proc: subprocess.Popen) -> None:
-        """Read stdout lines until URL + code are parsed (or the process ends)."""
+        """Read stdout lines until URL + code are parsed (or the process ends).
+
+        A blocking ``readline()`` on a quiet child (the CLI prints its banner
+        and then WAITS for the browser) never returns, so the deadline could
+        not fire: pump stdout on a reader thread and wait on a queue instead.
+        """
+        q: "queue.Queue[str]" = queue.Queue()
+
+        def _pump() -> None:
+            try:
+                stream = proc.stdout
+                if stream is None:
+                    return
+                for line in stream:
+                    q.put(line)
+            except Exception:  # noqa: BLE001 — EOF on a reaped child
+                pass
+            finally:
+                q.put("")
+
+        threading.Thread(target=_pump, name=f"codex-login-io-{self.provider}",
+                         daemon=True).start()
         deadline = time.time() + 60
-        while time.time() < deadline:
-            line = proc.stdout.readline() if proc.stdout else ""
-            if line == "" and proc.poll() is not None:
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
                 break
-            self._buf += line or ""
-            m = _URL_RE.search(self._buf)
+            try:
+                line = q.get(timeout=min(remaining, 1.0))
+            except queue.Empty:
+                if proc.poll() is not None and q.empty():
+                    break
+                continue
+            if line == "":
+                break
+            self._buf += line
+            clean = _ANSI_RE.sub("", self._buf)
+            m = _URL_RE.search(clean)
             if m:
                 self._state.url = m.group(0)
-            m2 = _CODE_RE.search(self._buf)
+            m2 = _CODE_RE.search(clean)
             if m2:
                 self._state.code = m2.group(1)
             if self._state.url and self._state.code:

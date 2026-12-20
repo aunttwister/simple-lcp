@@ -30,6 +30,10 @@ from typing import Optional
 
 from ..logging_config import get_logger
 
+#: Cloudflare rejects urllib's default UA with HTTP 403 on chatgpt.com; an
+#: honest product UA passes (verified 2026-12-20: 200, 45 KB).
+_USER_AGENT = "simple-lcp/0.7 (+codex-install)"
+
 logger = get_logger("lcp.tools.codex")
 
 #: Official installer (the same script a human would run).
@@ -139,7 +143,14 @@ def status() -> ToolStatus:
 
 
 def _download_installer(dest: Path) -> None:
-    with urllib.request.urlopen(INSTALLER_URL, timeout=120) as resp:  # noqa: S310 — fixed https URL
+    # chatgpt.com sits behind Cloudflare: urllib's default UA ("Python-urllib/x.y")
+    # gets HTTP 403. The same lesson as the Command Code classifier call — name
+    # ourselves honestly instead of hiding.
+    req = urllib.request.Request(
+        INSTALLER_URL,
+        headers={"User-Agent": _USER_AGENT},
+    )
+    with urllib.request.urlopen(req, timeout=120) as resp:  # noqa: S310 — fixed https URL
         body = resp.read()
     if not body or b"codex" not in body[:4096].lower():
         raise CodexToolError(
