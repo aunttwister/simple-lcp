@@ -59,6 +59,12 @@ FAKE_CODEX = textwrap.dedent("""\
           *'method":"thread/start'*)
             echo '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"thr_app"},"model":"gpt-5.1-codex"}}'
             ;;
+          *'The host returned the latest tool result above'*)
+            echo '{"jsonrpc":"2.0","id":3,"result":{"turn":{"id":"turn_app"}}}'
+            echo '{"method":"item/agentMessage/delta","params":{"threadId":"thr_app","turnId":"turn_app","itemId":"msg_1","delta":"live-verify"}}'
+            echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_app","turnId":"turn_app","tokenUsage":{"total":{"inputTokens":12,"cachedInputTokens":0,"outputTokens":3,"reasoningOutputTokens":0}}}}'
+            echo '{"method":"turn/completed","params":{"threadId":"thr_app","turn":{"id":"turn_app","status":"completed"}}}'
+            ;;
           *'method":"turn/start'*)
             echo '{"jsonrpc":"2.0","id":3,"result":{"turn":{"id":"turn_app"}}}'
             echo '{"jsonrpc":"2.0","id":77,"method":"item/tool/call","params":{"threadId":"thr_app","turnId":"turn_app","callId":"call_app_1","namespace":null,"tool":"terminal","arguments":{"command":"echo hi"}}}'
@@ -679,6 +685,31 @@ def test_tool_bearing_request_relays_a_caller_tool_call(tools_tree, monkeypatch)
     assert resp["usage"]["reasoning_tokens"] == 1
     assert resp["lcp_codex"]["tool_calls"] == 1
     assert "app-server" in resp["lcp_codex"]["transport"]
+
+
+def test_tool_result_turn_does_not_replay_tool_call(tools_tree, monkeypatch):
+    from src.api.wire_codex_exec import forward_codex_exec
+
+    _clear_proxies(monkeypatch)
+    home = codex_identity.home_for("gpt-a")
+    home.mkdir(parents=True, exist_ok=True)
+    codex_identity.auth_json_path("gpt-a").write_text('{"token":"fake"}')
+    body = _tool_body(False)
+    body["messages"] += [
+        {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "call_app_1", "type": "function",
+            "function": {"name": "terminal", "arguments": '{"command":"echo hi"}'},
+        }]},
+        {"role": "tool", "tool_call_id": "call_app_1", "name": "terminal",
+         "content": "live-verify\n"},
+    ]
+
+    resp, status = forward_codex_exec(_wire_cfg(), body, headers={})
+    assert status == 200
+    choice = resp["choices"][0]
+    assert choice["finish_reason"] == "stop"
+    assert choice["message"]["content"] == "live-verify"
+    assert not choice["message"].get("tool_calls")
 
 
 def test_tool_call_stream_emits_openai_tool_call_deltas(tools_tree, monkeypatch):

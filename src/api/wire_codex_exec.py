@@ -360,7 +360,10 @@ _CODEX_APP_SERVER_DEVELOPER = (
     "matching their schemas. When you need a tool result, issue the tool call "
     "and stop; do not describe the call in prose instead of making it. The "
     "host executes the call and sends its result on the next request. Do not "
-    "repeat a tool call for a step already requested."
+    "repeat a tool call for a step already requested. Every [Tool result ...] "
+    "message in the transcript is a completed result returned by the host: "
+    "never issue the same tool call again to obtain it; continue from that "
+    "result (answer the user or make a different next tool call)."
 )
 
 def _codex_dynamic_tool_name(name: str, used: set) -> str:
@@ -683,6 +686,14 @@ def _run_app_server_turn(provider_cfg: dict, body: dict, headers: dict | None,
                               warning_sink=warning_sink, has_images=bool(images))
     if images and not prompt.strip():
         prompt = "See the attached image(s)."
+    messages = body.get("messages") or []
+    last = messages[-1] if messages else {}
+    if isinstance(last, dict) and (last.get("role") or "").strip().lower() == "tool":
+        prompt += (
+            "\n\nThe host returned the latest tool result above. Do not repeat "
+            "the tool call that produced it; use the result to answer the user, "
+            "or make a different next tool call."
+        )
     wire_model = (body.get("model") or provider_cfg.get("model") or "").strip()
     if wire_model in ("default", "auto"):
         wire_model = ""
