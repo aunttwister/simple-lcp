@@ -111,7 +111,22 @@ class ChatGptSubCostPlugin(CostPlugin):
     def _identity(self) -> str:
         """Provider NAME this instance is bound to ("" = catalogue-level)."""
         name = (self.provider or "").strip()
-        return "" if name == self.provider_name else name
+        if not name:
+            return ""
+        if name != self.provider_name:
+            return name
+        # A configured provider may be named exactly like the vendor
+        # ("chatgpt"): the registry's vendor-keyed entry then serves it because
+        # add_bound cannot take the key. Tell that apart from the bare
+        # catalogue entry by the credential home — created when the provider
+        # row is saved, absent for a catalogue-only instance.
+        try:
+            from ..tools import codex_identity
+            if codex_identity.home_for(name).exists():
+                return name
+        except Exception:  # noqa: BLE001 — unreadable home is catalogue-level
+            pass
+        return ""
 
     def probe_connection(self) -> dict:
         """'Test connection' for a subscription: binary + sign-in, no HTTP."""

@@ -597,3 +597,79 @@ def test_login_banner_with_ansi_and_a_five_char_code_parses_fast(tmp_path, monke
         assert "\x1b" not in out["code"]
     finally:
         mgr.cancel("test done")
+
+
+# ── 9. setup UX: the sign-in panel shows the code and refreshes itself ────────
+
+
+def test_signin_panel_renders_the_device_code_from_the_login_payload():
+    """The API returned url+code but the UI only had a paste box — the code the
+    operator must type at auth.openai.com/codex/device was never displayed."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    tpl = (root / "src/ui/templates/jinja/sections/sec_providers.html").read_text()
+    js = (root / "src/ui/templates/jinja/static/js/providers-tab.js").read_text()
+    assert 'id="provIdentityDeviceCodeRow"' in tpl
+    assert 'id="provIdentityDeviceCode"' in tpl
+    assert "devCode.textContent=(login&&login.code)" in js
+    assert "provIdentityTitle" in tpl and "_provIdentityCopy" in js
+    # waiting for OpenAI is automatic — the card polls itself while pending
+    assert "refreshProviderIdentity()},3000)" in js
+
+
+def test_a_provider_named_like_the_vendor_still_owns_its_identity(tools_tree):
+    """Provider name \"chatgpt\" collides with the vendor-keyed catalogue entry,
+    which made probe/discover/Test see the catalogue (no identity) even after
+    the row was saved. The credential home disambiguates the two."""
+    plugin = ChatGptSubCostPlugin().bind_provider("chatgpt")
+    assert plugin._identity() == ""            # bare catalogue entry: no home yet
+    codex_identity.home_for("chatgpt").mkdir(parents=True)
+    assert plugin._identity() == "chatgpt"     # saved provider: identity is its own
+    # (the vendor-keyed catalogue instance resolves the same name/home — which
+    # is exactly the provider the operator saved)
+
+
+def test_discover_falls_back_to_the_plugin_model_family_when_signed_in(monkeypatch):
+    """codex has no models subcommand; a signed-in chatgpt provider must still
+    offer its documented model family instead of claiming there is no catalogue."""
+    from src.server.api import providers as prov_mod
+    from src.server.api.providers import ProviderEndpoints
+
+    class P:
+        def discover_models_local(self):
+            return None
+
+        def probe_connection(self):
+            return {"ok": True, "model": "codex"}
+
+        def get_supported_models(self):
+            return ["gpt-5.1-codex", "gpt-5.1-codex-mini"]
+
+    class Reg:
+        def for_provider(self, name):
+            return P()
+
+    monkeypatch.setattr(
+        prov_mod._ep, "resolve_service",
+        lambda name, *a, **k: Reg() if name == "pricing" else None, raising=False)
+    monkeypatch.setattr(prov_mod._ep, "_credential_store_for",
+                        lambda h: None, raising=False)
+
+    class H(ProviderEndpoints):
+        def __init__(self, body):
+            self._body = body
+            self.sent = None
+            self.code = None
+
+        def _read_body(self):
+            return self._body
+
+        def _send_json(self, payload, status=200):
+            self.sent, self.code = payload, status
+
+    h = H({"api_base": "", "provider": "chatgpt"})
+    h._serve_provider_discover()
+    assert h.code == 200, h.sent
+    assert h.sent["ok"] is True
+    assert h.sent["models"] == ["gpt-5.1-codex", "gpt-5.1-codex-mini"]

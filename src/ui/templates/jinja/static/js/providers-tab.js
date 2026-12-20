@@ -46,6 +46,8 @@ function refreshProviderIdentity(){
   if(!box) return;
   var name=document.getElementById('provName').value.trim();
   _provTypeSummary();
+  if(_codexPollTimer){clearTimeout(_codexPollTimer);_codexPollTimer=null}
+  if(typeof _provIdentityCopy==='function')_provIdentityCopy();
   if(!_provIsSubscription()){
     box.style.display='none';
     var _u=document.getElementById('provUrl');
@@ -103,26 +105,60 @@ function refreshProviderIdentity(){
             btn.setAttribute('data-mode',signed?'out':'in');}
     var cancelBtn=document.getElementById('provIdentityCancel');
     if(cancelBtn){cancelBtn.style.display='none'}
-    renderProviderLogin(d.login||{});
     var bits=[];
     if(signed) bits.push("this provider's own "+_provVendorWord()+" account");
     var _tool=(_provVendorWord()==='ChatGPT')?'codex':'agy';
     if(d.tools) bits.push(d.tools.installed?(_tool+' '+(d.tools.version||'installed')):(_tool+' not installed for this provider'));
     bits.push('credential dir: '+d.home);
     document.getElementById('provIdentityStatus').textContent=bits.join(' · ');
+    renderProviderLogin(d.login||{});
   }).catch(function(){st.textContent='error';st.className='sc-pill'});
+}
+var _codexPollTimer=null;
+function _provIdentityCopy(){
+  var cg=(typeof _provVendorWord==='function' && _provVendorWord()==='ChatGPT');
+  var t=document.getElementById('provIdentityTitle');
+  if(t) t.textContent=cg?'ChatGPT sign-in':'Google sign-in';
+  var h=document.getElementById('provIdentityHelp');
+  if(h){
+    h.innerHTML=cg
+      ? 'This subscription\'s own ChatGPT account. Sign-in is stored in this provider\'s private credential directory (<code>codex-home</code>), so several ChatGPT subscriptions can coexist — each with its own account.'
+      : 'This subscription\'s own account. Sign-in is stored in this provider\'s private credential directory, so several Gemini subscriptions can coexist — each with its own Google account and its own <code>agy</code> copy.';
+  }
+  var l=document.getElementById('provIdentityCodeLabel');
+  // (no separate label element — the Gemini paste row keeps its own label)
+  if(l) l.textContent='Authorization code';
 }
 function renderProviderLogin(login){
   var st=(login&&login.state)||'idle';
+  var cg=(typeof _provVendorWord==='function' && _provVendorWord()==='ChatGPT');
   var show=(st==='pending'||st==='failed'||st==='submitting');
   document.getElementById('provIdentityUrlRow').style.display=show?'':'none';
-  document.getElementById('provIdentityCodeRow').style.display=show?'':'none';
+  var devRow=document.getElementById('provIdentityDeviceCodeRow');
+  var devCode=document.getElementById('provIdentityDeviceCode');
+  if(cg){
+    document.getElementById('provIdentityCodeRow').style.display='none';
+    var hasCode=!!(login&&login.code);
+    if(devRow) devRow.style.display=(show&&hasCode)?'':'none';
+    if(devCode) devCode.textContent=(login&&login.code)||'';
+  } else {
+    if(devRow) devRow.style.display='none';
+    document.getElementById('provIdentityCodeRow').style.display=show?'':'none';
+  }
   var u=document.getElementById('provIdentityUrl');
   if(login&&login.url){u.href=login.url;u.textContent='Open '+_provVendorWord()+' sign-in ↗'}
   else if(show){u.href='#';u.textContent='no URL yet — try again'}
   var sup=document.getElementById('provIdentitySubmit');
   if(sup) sup.disabled=(st==='submitting');
   if(login&&login.detail) document.getElementById('provIdentityStatus').textContent=login.detail;
+  else if(cg && st==='pending'){
+    var _sb=document.getElementById('provIdentityStatus');
+    if(_sb) _sb.textContent='Open the link above, enter the code shown here, then wait — this card refreshes itself.';
+  }
+  if(_codexPollTimer){clearTimeout(_codexPollTimer);_codexPollTimer=null}
+  if(cg&&st==='pending'){
+    _codexPollTimer=setTimeout(function(){refreshProviderIdentity()},3000);
+  }
 }
 function providerIdentityStart(){
   var name=document.getElementById('provName').value.trim();
@@ -149,7 +185,9 @@ function providerIdentityStart(){
   api('POST','/api/providers/'+encodeURIComponent(name)+'/identity/login',{}).then(function(d){
     if(d.error){s.textContent=d.error;return}
     renderProviderLogin(d);
-    if(d.url){s.textContent='Open the link above, sign in, then paste the code below.'}
+    if(d.url){s.textContent=((_provVendorWord()==='ChatGPT')
+      ? 'Open the link above, enter the code shown here, then wait — this card refreshes itself.'
+      : 'Open the link above, sign in, then paste the code below.')}
   });
 }
 function providerIdentitySubmit(){

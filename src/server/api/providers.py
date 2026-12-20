@@ -1225,6 +1225,17 @@ class ProviderEndpoints:
                 # would send the operator to add a URL that cannot exist.
                 probe = (plugin_disc.probe_connection()
                          if hasattr(plugin_disc, "probe_connection") else {})
+                if probe.get("ok") and hasattr(plugin_disc, "get_supported_models"):
+                    # A signed-in stdio vendor with no catalogue command still
+                    # documents its model family (codex: gpt-5.1-codex ...).
+                    # Return that list instead of claiming there is nothing to
+                    # read — the operator picks models from it in the form.
+                    supported = plugin_disc.get_supported_models() or []
+                    if supported:
+                        self._send_json({"ok": True, "models": supported,
+                                         "has_metadata": False,
+                                         "count": len(supported), "via": "plugin"})
+                        return
                 self._send_json({
                     "ok": False,
                     "error": probe.get("error") or
