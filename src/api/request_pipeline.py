@@ -14,7 +14,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, Optional, TypeVar
 
 from .capabilities import prepare_body
 from .circuit_breaker import get_circuit_breaker
@@ -247,6 +247,51 @@ def _read_available(resp, limit: int) -> bytes:
         if not ready:
             break
     return b"".join(parts)
+
+
+def _wait_for_capacity_slot(provider_name: str, profile_name: str, provider_cfg: Any,
+                            base_url: str, cap: int, self_token: Optional[str],
+                            client_socket: Any, *, tick_s: Optional[float] = None
+                            ) -> tuple[bool, float, int]:
+    """Wait for an in-flight streaming slot on *provider_name*.
+
+    Returns ``(admitted, waited_s, on_wire)``. The wait budget comes from
+    measurements (``capacity.py``) or the provider's explicit ``capacity_wait_s``;
+    0 means do not wait. Raises ``ClientDisconnectedError`` the moment a queued
+    client has gone (matrix row 17) — the queue wait is released immediately and
+    the request is not failed over for nobody.
+    """
+    override = provider_capacity.configured_wait(provider_cfg)
+    if override is not None:
+        budget, why = float(override), "configured"
+    else:
+        budget, why = provider_capacity.budget_and_reason(base_url)
+    waited = 0.0
+    on_wire = in_flight.streams_active_for_provider(provider_name, exclude=self_token)
+    if on_wire < cap:
+        return True, 0.0, on_wire
+    if budget <= 0:
+        provider_capacity.note(provider_name, "skipped:" + str(why))
+    while budget > 0 and waited < budget:
+        if client_socket is not None and _peer_eof(client_socket):
+            provider_capacity.note(provider_name, "cancelled", waited)
+            logger.info(
+                "provider_capacity_cancelled",
+                provider=provider_name,
+                profile=profile_name,
+                waited_s=round(waited, 3),
+            )
+            raise ClientDisconnectedError(
+                f"client disconnected while queued for {provider_name} "
+                f"({waited:.1f}s waited)")
+        tick = min(tick_s if tick_s is not None else _POOL_TICK_S, budget - waited)
+        time.sleep(tick)
+        waited += tick
+        on_wire = in_flight.streams_active_for_provider(provider_name,
+                                                        exclude=self_token)
+        if on_wire < cap:
+            break
+    return on_wire < cap, waited, on_wire
 
 
 def _peer_eof(sock) -> bool:
@@ -1914,7 +1959,8 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
               self_token: str | None = None,
               client_socket: Any = None,
               headers: Any = None,
-              budget_gate=None) -> tuple[dict | Any, int, str, str]:
+              budget_gate=None,
+              agent_hints: dict | None = None) -> tuple[dict | Any, int, str, str]:
     """Try each provider in the chain. Returns (response, status, provider, model).
 
     ``warning_sink`` (optional): a list that receives human-readable warnings
@@ -2029,7 +2075,15 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
     # Per-profile gating: a profile override (routing_enabled:<profile>) wins,
     # then the global toggle. select_step re-reads policy/rules per profile.
     router = resolve_service("dynamic_router", fallback=get_dynamic_router)
+    # Auto Intent v2: the decision trace lets us record WHICH provider actually
+    # served the request of the decision row (failover visible, not inferred).
+    _decision_trace: dict = {}
     if router.is_enabled(config, profile_name) and chain_len > 0:
+        try:
+            _in_flight_provider = lambda prov: in_flight.streams_active_for_provider(  # noqa: E731
+                prov, exclude=self_token)
+        except Exception:  # noqa: BLE001
+            _in_flight_provider = None
         reordered = router.select_step(
             messages=body.get("messages", []),
             tools=body.get("tools"),
@@ -2038,6 +2092,10 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
             profile=profile_name,
             config=config,
             conversation_id=session_id,
+            budget_gate=budget_gate,
+            in_flight_provider=_in_flight_provider,
+            hints=agent_hints,
+            trace=_decision_trace,
         )
         if reordered:
             chain = reordered  # apply to the local copy only
@@ -2211,24 +2269,14 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                     # provider), when no service time has been measured, and
                     # when the engine reports memory pressure — queueing makes
                     # pressure worse.
-                    _override = provider_capacity.configured_wait(
-                        (config.providers or {}).get(provider_name))
-                    if _override is not None:
-                        _budget, _why = _override, "configured"
-                    else:
-                        _budget, _why = provider_capacity.budget_and_reason(base_url)
-                    _waited = 0.0
-                    if _budget <= 0:
-                        provider_capacity.note(provider_name, "skipped:" + _why)
-                    while _budget > 0 and _waited < _budget:
-                        _tick = min(_POOL_TICK_S, _budget - _waited)
-                        time.sleep(_tick)
-                        _waited += _tick
-                        _on_wire = in_flight.streams_active_for_provider(
-                            provider_name, exclude=self_token)
-                        if _on_wire < _cap:
-                            break
-                    if _on_wire < _cap:
+                    # Auto Intent v2: the wait loop lives in _wait_for_capacity_slot
+                    # so the client-cancellation behaviour (matrix row 17) is unit
+                    # testable without a live provider.
+                    _admitted, _waited, _on_wire = _wait_for_capacity_slot(
+                        provider_name, profile_name,
+                        (config.providers or {}).get(provider_name),
+                        base_url, _cap, self_token, client_socket)
+                    if _admitted:
                         provider_capacity.note(provider_name, "admitted", _waited)
                         logger.info(
                             "provider_capacity_waited",
@@ -2443,6 +2491,11 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                                              provider_name, base_url,
                                              profile_name, cb)
             cb.record_success(provider_name, base_url, profile_name)
+            if _decision_trace.get("decision_id") is not None:
+                try:
+                    router.record_served(_decision_trace["decision_id"], provider_name, model)
+                except Exception:  # noqa: BLE001 — observability never breaks a request
+                    pass
             logger.info(
                 "chain_success",
                 profile=profile_name,

@@ -444,10 +444,16 @@ class SettingsEndpoints:
         profs = {}
         for pname in sorted((getattr(self.config, "profiles", None) or {}).keys()):
             profs[pname] = sr.get_profile_smart_config(self.config, pname)
+        try:
+            cache_snap = sr.classification_cache_snapshot()
+        except Exception:  # noqa: BLE001
+            cache_snap = {}
         self._send_json({
             "classifier": sr.get_classifier_config(self.config),
             "profiles": profs,
             "available_models": sr.available_classifier_models(self.config),
+            "backends": sr._ic.BACKENDS,
+            "classification_cache": cache_snap,
         })
 
     def _serve_smart_routing_classifier_api(self):
@@ -467,12 +473,14 @@ class SettingsEndpoints:
                 provider=body.get("provider", ""),
                 model=body.get("model", ""),
                 timeout_ms=body.get("timeout_ms", sr.DEFAULT_TIMEOUT_MS),
+                backend=body.get("backend") or sr._ic.DEFAULT_BACKEND,
             )
         except ValueError as exc:
             self._send_json({"error": str(exc)}, 400)
             return
-        self._audit("routing.smart_classifier", provider=saved["provider"],
-                    model=saved["model"], timeout_ms=saved["timeout_ms"])
+        self._audit("routing.smart_classifier", backend=saved["backend"],
+                    provider=saved["provider"], model=saved["model"],
+                    timeout_ms=saved["timeout_ms"])
         self._send_json({"ok": True, "classifier": saved})
 
     def _serve_smart_routing_test_api(self):
@@ -504,6 +512,7 @@ class SettingsEndpoints:
             "latency_ms": res.latency_ms,
             "provider": res.provider,
             "model": res.model,
+            "backend": res.backend,
             "raw": res.raw,
             "error": res.error,
         })
@@ -551,7 +560,8 @@ class SettingsEndpoints:
             model_override=body.get("model") if "model" in body else None,
             timeout_ms_override=body.get("timeout_ms") if "timeout_ms" in body else None,
             allowed_labels=labels,
-            descriptions=sr._intent_descriptions(intents, labels),
+            descriptions=(smart.get("intent_descriptions") if isinstance(smart, dict) else None)
+            or sr._intent_descriptions(intents, labels),
         )
         self._audit("routing.smart_intent_test", profile=profile, proposed=res.proposed)
         self._send_json({
@@ -562,6 +572,8 @@ class SettingsEndpoints:
             "latency_ms": res.latency_ms,
             "provider": res.provider,
             "model": res.model,
+            "backend": res.backend,
+            "cost_usd": res.cost_usd,
             "usage": res.usage if isinstance(res.usage, dict) else {},
             "raw": res.raw,
             "error": res.error,
@@ -591,13 +603,15 @@ class SettingsEndpoints:
                 intents=body.get("intents"),
                 default=body.get("default"),
                 margin_gate=body.get("margin_gate"),
+                shadow=body.get("shadow") if "shadow" in body else None,
             )
         except ValueError as exc:
             self._send_json({"error": str(exc)}, 400)
             return
         self._audit("routing.smart_profile", profile=profile, mode=saved["mode"],
                     tiers=saved["tiers"], intents=saved.get("intents"),
-                    default=saved.get("default"), margin_gate=saved.get("margin_gate"))
+                    default=saved.get("default"), margin_gate=saved.get("margin_gate"),
+                    shadow=saved.get("shadow"))
         self._send_json({"ok": True, "profile": profile, "smart": saved})
 
     def _serve_smart_routing_intent_proposals_api(self):
@@ -613,6 +627,33 @@ class SettingsEndpoints:
         profile = (qs.get("profile") or [""])[0].strip()
         proposals = intent_proposals(self.config, profile=profile, limit=10) if profile else []
         self._send_json({"profile": profile, "proposals": proposals})
+
+    def _serve_routing_intent_metrics_api(self):
+        """GET /api/routing/intent-metrics?hours=24 — Auto Intent v2 JSON snapshot.
+
+        Live in-process counters (classifier calls, cache hits, coalesced calls,
+        exclusions, selections, fallbacks, cache occupancy) plus the DB-window
+        aggregate over routing_decisions. ?reset=1 drops the in-process counters
+        (tests / operator after a config change).
+        """
+        from urllib.parse import parse_qs, urlparse
+        from ...api import intent_metrics as im
+        from ...api.classification_cache import get_default_cache
+        qs = parse_qs(urlparse(self.path or "").query)
+        try:
+            hours = max(1, min(168, int((qs.get("hours") or ["24"])[0])))
+        except (TypeError, ValueError):
+            hours = 24
+        if (qs.get("reset") or ["0"])[0] in ("1", "true", "yes"):
+            im.reset()
+        cache_snap = {}
+        try:
+            cache_snap = get_default_cache().snapshot()
+        except Exception:  # noqa: BLE001
+            pass
+        snap = im.snapshot(self.engine, hours=hours)
+        snap["classification_cache"] = cache_snap
+        self._send_json(snap)
 
     def _serve_routing_rules_api(self):
         """POST /api/routing/rules {rules: [...], profile?} — validate + persist.

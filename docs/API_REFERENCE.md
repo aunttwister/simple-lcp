@@ -75,13 +75,14 @@ Optional client headers:
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/routing/smart` | Global classifier config, per-profile 3-mode configs, and selectable `(provider, model)` list. |
-| `POST` | `/api/routing/smart/classifier` | Save global classifier (`provider`, `model`, `timeout_ms`). |
+| `GET` | `/api/routing/smart` | Global classifier config (incl. `backends` and `classification_cache` snapshot), per-profile 3-mode configs, and selectable `(provider, model)` list. |
+| `POST` | `/api/routing/smart/classifier` | Save global classifier (`backend`, `provider`, `model`, `timeout_ms`). `backend` ∈ `chat_completion` (default), `embedding`, `decision_model`. |
 | `POST` | `/api/routing/smart/test` | Live-test the global classifier on a sample prompt (`{"prompt": "..."}`). |
 | `POST` | `/api/routing/smart/profile` | Set a profile's mode (`static` / `auto_tier` / `auto_intent`), tier map, and (auto_intent) intent→model map + default + margin gate. |
 | `GET` | `/api/routing/smart/intent-proposals?profile=` | Most→least proposed intents for a profile (auto_intent), for rule recommendations. |
 | `POST` | `/api/routing/smart/intent-test` | Live ranked-intent classification: `{profile, message}` → proposed intent + full percentage ranking. Read-only; requires the profile to have intents configured. |
 | `GET` | `/api/routing/status` | Routing snapshot including `per_profile` modes and recent `routing_decisions`. |
+| `GET` | `/api/routing/intent-metrics?hours=24&reset=1` | Auto Intent v2 observability: live classification/selection/exclusion counters + DB window (source/intent/selection-reason distributions, classifier latency p50/p95, served-mismatch rate). `reset=1` zeroes the live counters. |
 | `POST` | `/api/routing/rules` | Save deterministic `prefer` / `block` rules. |
 | `GET` / `POST` | `/api/settings` | Read or update gateway runtime settings (cost-cache TTL, stream admission limits). |
 | `GET` / `POST` | `/api/settings/conversations` | Read or update automatic conversation titling schedule and model. |

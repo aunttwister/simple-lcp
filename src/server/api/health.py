@@ -1071,6 +1071,23 @@ class HealthEndpoints:
         except Exception:  # noqa: BLE001
             pass
 
+        # Auto Intent v2: classification outcomes (classifier / cache / coalesced /
+        # error / shadow), classifier latency + cost, governance exclusions, routing
+        # selections and fallbacks (live counters) plus a restart-proof window over
+        # routing_decisions (24 h). A cache hit and a governance exclusion are both
+        # invisible in the decision row alone — they exist only as counters.
+        try:
+            from ...api import intent_metrics as _intent_metrics
+            from ...api.classification_cache import get_default_cache as _get_cls_cache
+            try:
+                _cls_cache = _get_cls_cache()
+            except Exception:  # noqa: BLE001
+                _cls_cache = None
+            lines.extend(_intent_metrics.metric_lines(
+                cache=_cls_cache, engine=self.engine if hasattr(self, "engine") else None))
+        except Exception:  # noqa: BLE001
+            pass
+
 
         body = "\n".join(lines) + "\n"
         self.send_response(200)

@@ -210,14 +210,14 @@ class CapabilityRouter:
 
     # ── Decision persistence ─────────────────────────────────────────────────
 
-    def _record_decision(self, decision: dict) -> None:
+    def _record_decision(self, decision: dict) -> Optional[int]:
         self._decisions.append(decision)
         if len(self._decisions) > 50:
             self._decisions = self._decisions[-50:]
         try:
             from .models import RoutingDecision, get_engine as _get_engine, get_session
             with get_session(_get_engine(self.db_path)) as session:
-                session.add(RoutingDecision(
+                row = RoutingDecision(
                     ts=decision.get("ts") or datetime.now(timezone.utc).isoformat(),
                     profile=decision.get("profile") or "",
                     task=decision.get("task") or "",
@@ -241,10 +241,24 @@ class CapabilityRouter:
                     taxonomy_version=decision.get("taxonomy_version"),
                     base_intent=decision.get("base_intent"),
                     arena_board=decision.get("arena_board"),
-                ))
+                    # Auto Intent v2 (alembic 046)
+                    classification_source=decision.get("classification_source"),
+                    confidence=decision.get("confidence"),
+                    margin=decision.get("margin"),
+                    classification_latency_ms=decision.get("classification_latency_ms"),
+                    classifier_backend=decision.get("classifier_backend"),
+                    classifier_provider=decision.get("classifier_provider"),
+                    classifier_model=decision.get("classifier_model"),
+                    classifier_cost_usd=decision.get("classifier_cost_usd"),
+                    selection_reason=decision.get("selection_reason"),
+                    excluded_json=decision.get("excluded_json"),
+                    agent_role=decision.get("agent_role"),
+                )
+                session.add(row)
                 session.commit()
+                return int(row.id)
         except Exception:  # noqa: BLE001 — persistence must never break routing
-            pass
+            return None
 
     def recent_decisions(self, limit: int = 25) -> list[dict]:
         """Return the most recent routing decisions, newest first."""
@@ -282,6 +296,21 @@ class CapabilityRouter:
                         "arena_board": r.arena_board,
                         "taxonomy_id": r.taxonomy_id,
                         "taxonomy_version": r.taxonomy_version,
+                        # Auto Intent v2 observability (alembic 046)
+                        "classification_source": r.classification_source,
+                        "confidence": r.confidence,
+                        "margin": r.margin,
+                        "classification_latency_ms": r.classification_latency_ms,
+                        "classifier_backend": r.classifier_backend,
+                        "classifier_provider": r.classifier_provider,
+                        "classifier_model": r.classifier_model,
+                        "classifier_cost_usd": r.classifier_cost_usd,
+                        "selection_reason": r.selection_reason,
+                        "excluded": (json.loads(r.excluded_json) if r.excluded_json else None),
+                        "agent_role": r.agent_role,
+                        "served_provider": r.served_provider,
+                        "served_model": r.served_model,
+                        "served_after_fallback": r.served_after_fallback,
                     } for r in rows]
         except Exception:  # noqa: BLE001 — fall back to in-memory buffer
             pass
@@ -293,10 +322,11 @@ class CapabilityRouter:
         Reads ``RoutingDecision`` rows written by ``auto_intent`` and counts
         ``base_intent`` occurrences, also reporting the model the profile's
         intent map currently assigns to each (for the one-click rule prefill).
-        Only rows where the classifier actually produced a ranked proposal are
-        counted (``path`` in ``auto_intent`` / ``auto_intent_margin_gate``); the
-        Turn-1 cache path is excluded so a long conversation cannot inflate a
-        single proposal into dozens of counts.
+        Counts rows where the classifier produced a ranked proposal: ``auto_intent``
+        (fresh classification), ``auto_intent_cached`` (request-scoped content cache
+        hit — same request content, one real decision) and ``auto_intent_margin_gate``.
+        The v1 Turn-1 conversation cache path is gone, so nothing here can inflate a
+        single classification into a conversation's worth of counts.
         Never raises — a broken read returns ``[]``.
         """
         from collections import Counter
@@ -310,7 +340,7 @@ class CapabilityRouter:
                     .filter(RoutingDecision.policy == "auto_intent")
                     .filter(RoutingDecision.base_intent.isnot(None))
                     .filter(RoutingDecision.path.in_(
-                        ("auto_intent", "auto_intent_margin_gate")))
+                        ("auto_intent", "auto_intent_cached", "auto_intent_margin_gate")))
                     .all()
                 )
             counts = Counter()
@@ -332,14 +362,41 @@ class CapabilityRouter:
 
     # ── Provider availability & context window guards ────────────────────────
 
+    @staticmethod
+    def _step_base_url(step: dict, config: Optional[object] = None) -> str:
+        """The base URL a chain step will be called at (breaker identity).
+
+        Same resolution as request_pipeline's wire path: an explicit step
+        ``base_url`` wins, else the provider's configured ``api_base``.
+        """
+        base = str((step or {}).get("base_url") or "").strip()
+        if base:
+            return base
+        providers = getattr(config, "providers", None) or {}
+        pdata = providers.get((step or {}).get("provider")) if isinstance(providers, dict) else None
+        if isinstance(pdata, dict):
+            return str(pdata.get("api_base") or "").strip()
+        return ""
+
     def _provider_available(self, step: dict, profile: Optional[str] = None,
                             config: Optional[object] = None) -> bool:
+        """Is this step's provider available per the circuit breaker?
+
+        The breaker is keyed per (provider, base_url, profile) — the same tuple the
+        wire path records successes/failures against. Passing the MODEL id here
+        (what this method did before Auto Intent v2) produced a key that had never
+        been tracked, and CircuitBreaker.is_available() reports untracked keys as
+        available, so the routing-time gate never excluded a tripped provider.
+        """
         try:
             from .circuit_breaker import get_circuit_breaker
             cb = get_circuit_breaker(config)
             if cb is None:
                 return True
-            return bool(cb.is_available(step["provider"], step.get("model"), profile=profile))
+            base_url = self._step_base_url(step, config)
+            if not base_url:
+                return True
+            return bool(cb.is_available(step["provider"], base_url, profile or ""))
         except Exception:  # noqa: BLE001
             return True
 
@@ -592,8 +649,18 @@ class CapabilityRouter:
         profile: Optional[str] = None,
         config: Optional[object] = None,
         conversation_id: Optional[str] = None,
+        budget_gate: Optional[Any] = None,
+        in_flight_provider: Optional[Any] = None,
+        hints: Optional[dict] = None,
+        trace: Optional[dict] = None,
     ) -> Optional[list[dict]]:
-        """Reorder *chain* using the profile's 3-mode Smart Routing configuration."""
+        """Reorder *chain* using the profile's 3-mode Smart Routing configuration.
+
+        ``conversation_id`` is accepted for call compatibility and is NOT a routing
+        or cache input (Auto Intent v2 caches by request content). ``budget_gate`` /
+        ``in_flight_provider`` feed the per-request governance constraints and
+        ``hints`` carries trusted worker-role headers (non-authoritative).
+        """
         chain = list(chain or [])
         if not chain or not profile or config is None:
             return None
@@ -608,12 +675,39 @@ class CapabilityRouter:
                 profile=profile,
                 config=config,
                 conversation_id=conversation_id,
+                budget_gate=budget_gate,
+                in_flight_provider=in_flight_provider,
+                hints=hints,
+                trace=trace,
             )
             if handled:
                 return reordered
         except Exception as exc:  # noqa: BLE001 — fail open to static chain
             logger.warning("smart_routing_fallback", profile=profile, error=str(exc))
         return None
+
+    def record_served(self, decision_id: int, provider: str, model: str) -> bool:
+        """Record which provider/model actually served the request of *decision_id*.
+
+        Called by the pipeline after a step succeeds. ``served_after_fallback`` is
+        True when the serving provider differs from the one the decision selected —
+        that is the failover the metrics read as ``served_mismatch``.
+        """
+        try:
+            from .models import RoutingDecision, get_engine as _get_engine, get_session
+            with get_session(_get_engine(self.db_path)) as session:
+                row = session.query(RoutingDecision).filter(
+                    RoutingDecision.id == int(decision_id)).first()
+                if row is None:
+                    return False
+                row.served_provider = str(provider or "") or None
+                row.served_model = str(model or "") or None
+                row.served_after_fallback = bool(
+                    row.provider and row.served_provider and row.provider != row.served_provider)
+                session.commit()
+                return True
+        except Exception:  # noqa: BLE001 — observability must never break a request
+            return False
 
 
 # ── Singleton & Runtime component ────────────────────────────────────────────
@@ -706,6 +800,7 @@ def _status_for_profile(router: CapabilityRouter, config: Optional[object],
         "intents": smart_cfg.get("intents") or {},
         "default": smart_cfg.get("default") or "",
         "margin_gate": smart_cfg.get("margin_gate") or 0.0,
+        "shadow": bool(smart_cfg.get("shadow")),
         "rules": [],
         "has_override": mode != "static",
     }

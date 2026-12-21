@@ -968,6 +968,9 @@ class LCPHandler(
                 # cap is skipped so the chain falls over, instead of the whole
                 # request being refused because one provider ran out of money.
                 budget_gate=self.provider_budget_gate,
+                # Trusted worker-role headers (Auto Intent v2): hints only, never
+                # permissions. Empty unless the caller authenticated or is trusted.
+                agent_hints=self._agent_hints(),
             )
             if _warning_sink:
                 self._pending_headers["X-LCP-Context-Warning"] = " | ".join(_warning_sink)
@@ -1337,6 +1340,20 @@ class LCPHandler(
             self._send_json({"error": "not found"}, 404)
 
     # ── Budget Enforcement ────────────────────────────────────────────────
+
+    def _agent_hints(self) -> dict:
+        """Parse trusted worker-role headers into classification hints.
+
+        Hints only: they enter the classifier's input (and the decision row) and can
+        never change governance or exclude a provider. Trust comes from presenting an
+        authenticated API key; anonymous callers get nothing.
+        """
+        try:
+            from ..api.routing_governance import parse_agent_headers
+            key_id = getattr(self, "_current_key_id", None)
+            return parse_agent_headers(self.headers, trusted=key_id is not None)
+        except Exception:  # noqa: BLE001 — hints never break a request
+            return {}
 
     def _check_budget_block(self, profile: str, key_id: int | None = None) -> str | None:
         """Check the request-level budgets (profile/key) before routing.
@@ -1931,6 +1948,9 @@ def _build_routes() -> RouteTable:
            lambda h, p: h._serve_smart_routing_intent_test_api())
     t.post("api.routing.smart.profile", exact("/api/routing/smart/profile"),
            lambda h, p: h._serve_smart_routing_profile_api())
+    # Auto Intent v2 observability as JSON (same blocks as the Prometheus series).
+    t.get("api.routing.intent_metrics", exact("/api/routing/intent-metrics"),
+          lambda h, p: h._serve_routing_intent_metrics_api())
 
     t.post("api.circuit-breaker.reset", prefix("/api/circuit-breaker/reset"),
            lambda h, p: h._serve_circuit_breaker_reset())

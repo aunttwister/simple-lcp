@@ -338,6 +338,27 @@ class RoutingDecision(Base):
     to_deployment_id = Column(Integer, nullable=True)
     registry_version = Column(Integer, nullable=True)
 
+    # ── Auto Intent v2 observability (alembic 046) ──────────────────────────
+    # classification_* describes the cached UNDERSTANDING (what the request meant and
+    # what the classifier cost); selection_* / excluded_* describe what governance and
+    # selection then did. Kept apart because the first is cacheable and the second is
+    # never. served_* is written after a step answers, so "selected deepseek, served
+    # local-sparks" is visible as a failover rather than inferred from timestamps.
+    classification_source = Column(String, nullable=True)   # classifier|cache|coalesced|skipped|error|shadow
+    confidence = Column(Float, nullable=True)               # top-1 fraction
+    margin = Column(Float, nullable=True)                   # top-1 minus top-2
+    classification_latency_ms = Column(Integer, nullable=True)
+    classifier_backend = Column(String, nullable=True)
+    classifier_provider = Column(String, nullable=True)
+    classifier_model = Column(String, nullable=True)
+    classifier_cost_usd = Column(Float, nullable=True)
+    selection_reason = Column(String, nullable=True)
+    excluded_json = Column(Text, nullable=True)
+    agent_role = Column(String, nullable=True)
+    served_provider = Column(String, nullable=True)
+    served_model = Column(String, nullable=True)
+    served_after_fallback = Column(Boolean, nullable=True)
+
     # ── Label space (alembic 041) ───────────────────────────────────────────
     # Which label space decided this row, and where the request landed in it. Under
     # Arena routing the board IS the intent, and it is not derivable from `task`

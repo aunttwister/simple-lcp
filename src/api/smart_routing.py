@@ -1,39 +1,58 @@
-"""Smart Routing — 3-mode Deterministic Smart Chains + Turn-1 Classifiers.
+"""Smart Routing — request-scoped classification + governance-aware chains.
 
-Three clean, mutually exclusive routing modes per profile:
-  * ``static``      — walk the profile's ordered pool strictly top-to-bottom.
-  * ``auto_tier``   — on Turn 1 of a conversation, send one tiny non-streaming
-                      chat.completions call to a configured fast/cheap provider
-                      already registered in LCP to classify effort into
-                      ``trivial | standard | complex``, cache that tier for the
-                      conversation (protecting prompt-cache hits), map it to
-                      the profile's chosen model for that tier, and pick the
-                      cheapest healthy provider serving it.
-  * ``auto_intent`` — same Turn-1 call, but the closed label set is the
-                      profile's user-defined intents with per-intent model
-                      mappings. The classifier returns a full percentage
-                      ranking plus a proposed (argmax) intent; the proposed
-                      intent is persisted to ``RoutingDecision.base_intent`` and
-                      the ranking to ``semantic_json`` so the UI can recommend
-                      a deterministic rule for the most-frequently proposed
-                      intents (sorted most → least proposed).
+Three mutually exclusive routing modes per profile:
 
-Configuration lives in ``config.raw["dynamic_routing"]`` (already persisted by
-``config.save()`` in the DB-backed ``settings`` table), so no new migration is
-needed:
+  * ``static``      — walk the profile's ordered pool top-to-bottom (unchanged).
+  * ``auto_tier``   — classify the newest genuine user instruction into
+                      ``trivial | standard | complex`` and map the tier to a
+                      model.
+  * ``auto_intent`` — classify the instruction over the profile's closed intent
+                      label set; the classifier returns a full percentage
+                      ranking plus a proposed (argmax) intent, which is recorded
+                      on ``RoutingDecision.base_intent`` / ``semantic_json``.
+
+Auto Intent v2 (this module) changes three things about the v1 classifier path:
+
+1. **Request-scoped classification cache** (``classification_cache.py``).
+   v1 cached the Turn-1 label per ``(profile, conversation_id)`` and replayed it
+   for the rest of the conversation, including across 50 tool calls and in
+   unrelated new topics. v2 keys the cache on the classification INPUT (profile,
+   mode, intent text, labels, descriptions, classifier backend/provider/model,
+   prompt version) — never on ``conversation_id``, timestamps, balances or
+   capacity. TTL 300 s, max 8192 entries, LRU, single-flight.
+
+2. **Classification is not a decision.** The cached value is the classifier
+   output (proposed label + full ranking + latency + usage). Hard governance
+   constraints (breaker keyed on the RESOLVED base_url, vision support, context
+   window, provider budget, capacity pooling) run on EVERY request — a cache hit
+   cannot skip them because they are evaluated in ``routing_governance`` before
+   and independently of classification. The confidence-margin gate is likewise
+   re-applied per request from the current ranking.
+
+3. **Swappable classifier.** ``classify_intent`` / ``classify_effort`` delegate
+   to an ``IntentClassifier`` backend (``chat_completion`` | ``embedding`` |
+   ``decision_model``) defined in ``intent_classifier.py``. The configured model
+   (DeepSeek Flash today) is inventory, not code.
+
+Configuration lives in ``config.raw["dynamic_routing"]``:
 
     dynamic_routing:
       smart_classifier:
+        backend: "chat_completion"      # chat_completion | embedding | decision_model
         provider: "deepseek"
-        model: "deepseek-v4-flash"
+        model: "deepseek-flash"
         timeout_ms: 1500
       smart_profiles:
-        l2:
-          mode: "auto_tier"
-          tiers:
-            trivial: "deepseek-v4-flash"
-            standard: "deepseek-v4-pro"
-            complex: "claude-sonnet-5"
+        coder:
+          mode: "auto_intent"
+          shadow: false                 # true = classify + record, do not reorder
+          margin_gate: 0.15
+          intents:
+            implementation: "DeepSeek-V4.1-Flash-1214-DERISKED"
+            qa:
+              model: "deepseek-flash"
+              description: "review, audit, tests, verification of existing work"
+          default: "implementation"
 """
 
 from __future__ import annotations
@@ -48,6 +67,23 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from . import intent_classifier as _ic
+from . import intent_metrics as _metrics
+from . import routing_governance as _gov
+from .classification_cache import PROMPT_VERSION, get_default_cache
+# The prompt builders / parsers / HTTP helper live in intent_classifier.py; they are
+# re-exported here under their v1 names because callers and tests patch them on this
+# module.
+from .intent_classifier import (
+    _TIER_DESCRIPTIONS,
+    build_classifier as _build_classifier,
+    build_effort_prompt as _build_effort_prompt,
+    build_intent_prompt as _build_intent_prompt,
+    intent_descriptions as _intent_descriptions,
+    normalise_labels as _normalise_allowed_labels,
+    parse_intent_ranks as _parse_intent_ranks,
+    parse_tier_from_content as _parse_tier_from_content,
+)
 from .logging_config import get_logger
 from .message_norm import _content_text, _extract_intent_text
 
@@ -63,15 +99,48 @@ MAX_CACHE_ENTRIES = 4096
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_\-]+")
 
-# Thread-safe bounded LRU cache for Turn-1 conversation tier stickiness:
-# (profile, conversation_id) -> tier ("trivial" | "standard" | "complex")
-_tier_cache_lock = threading.Lock()
-_tier_cache: OrderedDict[tuple[str, str], str] = OrderedDict()
+# ── Request-scoped classification cache (Auto Intent v2) ─────────────────────
+#
+# v1 kept two conversation-sticky caches here ((profile, conversation_id) -> label).
+# They are gone: see classification_cache.py for the content-addressed replacement.
+# The wrappers below survive only so old callers/tests keep importing cleanly.
 
-# Same cache shape, separate namespace, for auto_intent: the proposed intent
-# label chosen on Turn 1 sticks for the rest of the conversation, exactly like
-# the tier does for auto_tier (protects prompt-cache hits on later turns).
-_intent_cache: OrderedDict[tuple[str, str], str] = OrderedDict()
+def get_cached_tier(profile: str, conversation_id: Optional[str]) -> Optional[str]:  # noqa: ARG001
+    """Deprecated no-op: labels are cached by request content, never by conversation."""
+    return None
+
+
+def set_cached_tier(profile: str, conversation_id: Optional[str], tier: str) -> None:  # noqa: ARG001
+    """Deprecated no-op."""
+    return None
+
+
+def get_cached_intent(profile: str, conversation_id: Optional[str]) -> Optional[str]:  # noqa: ARG001
+    """Deprecated no-op."""
+    return None
+
+
+def set_cached_intent(profile: str, conversation_id: Optional[str], label: str) -> None:  # noqa: ARG001
+    """Deprecated no-op."""
+    return None
+
+
+def clear_tier_cache() -> None:
+    """Drop every cached classification (tier + intent share one content cache)."""
+    get_default_cache().clear()
+
+
+def clear_intent_cache() -> None:
+    """Drop every cached classification (alias of clear_tier_cache)."""
+    get_default_cache().clear()
+
+
+def clear_classification_cache() -> None:
+    get_default_cache().clear()
+
+
+def classification_cache_snapshot() -> dict:
+    return get_default_cache().snapshot()
 
 
 @dataclass
@@ -85,6 +154,9 @@ class EffortResult:
     raw: str = ""
     error: str = ""
     cached: bool = False
+    backend: str = ""
+    usage: dict = field(default_factory=dict)
+    cost_usd: float = 0.0
 
 
 @dataclass
@@ -106,62 +178,8 @@ class IntentResult:
     raw: str = ""
     error: str = ""
     cached: bool = False
-
-
-# ── Turn-1 Conversation Tier Cache ───────────────────────────────────────────
-
-def get_cached_tier(profile: str, conversation_id: Optional[str]) -> Optional[str]:
-    if not profile or not conversation_id:
-        return None
-    key = (str(profile), str(conversation_id))
-    with _tier_cache_lock:
-        val = _tier_cache.get(key)
-        if val is not None:
-            _tier_cache.move_to_end(key)
-        return val
-
-
-def set_cached_tier(profile: str, conversation_id: Optional[str], tier: str) -> None:
-    if not profile or not conversation_id or tier not in TIERS:
-        return
-    key = (str(profile), str(conversation_id))
-    with _tier_cache_lock:
-        _tier_cache[key] = tier
-        _tier_cache.move_to_end(key)
-        while len(_tier_cache) > MAX_CACHE_ENTRIES:
-            _tier_cache.popitem(last=False)
-
-
-def clear_tier_cache() -> None:
-    with _tier_cache_lock:
-        _tier_cache.clear()
-
-
-def get_cached_intent(profile: str, conversation_id: Optional[str]) -> Optional[str]:
-    if not profile or not conversation_id:
-        return None
-    key = (str(profile), str(conversation_id))
-    with _tier_cache_lock:
-        val = _intent_cache.get(key)
-        if val is not None:
-            _intent_cache.move_to_end(key)
-        return val
-
-
-def set_cached_intent(profile: str, conversation_id: Optional[str], label: str) -> None:
-    if not profile or not conversation_id or not label:
-        return
-    key = (str(profile), str(conversation_id))
-    with _tier_cache_lock:
-        _intent_cache[key] = str(label)
-        _intent_cache.move_to_end(key)
-        while len(_intent_cache) > MAX_CACHE_ENTRIES:
-            _intent_cache.popitem(last=False)
-
-
-def clear_intent_cache() -> None:
-    with _tier_cache_lock:
-        _intent_cache.clear()
+    backend: str = ""
+    cost_usd: float = 0.0
 
 
 # ── Config Accessors (DB-backed via config.raw["dynamic_routing"]) ───────────
@@ -187,13 +205,21 @@ def clamp_timeout_ms(value: Any) -> int:
 
 
 def get_classifier_config(config: Any) -> dict:
-    """Return ``{provider, model, timeout_ms, configured}``."""
+    """Return ``{backend, provider, model, timeout_ms, configured}``.
+
+    ``backend`` is the IntentClassifier implementation (``chat_completion`` default,
+    or ``embedding`` / ``decision_model``). An unknown value is returned verbatim so
+    the decision record can show what was configured; ``intent_classifier`` degrades
+    it to chat_completion at build time.
+    """
     dr = _dr_dict(config)
     raw = dr.get("smart_classifier") if isinstance(dr.get("smart_classifier"), dict) else {}
     provider = str(raw.get("provider") or "").strip()
     model = str(raw.get("model") or "").strip()
+    backend = str(raw.get("backend") or _ic.DEFAULT_BACKEND).strip().lower() or _ic.DEFAULT_BACKEND
     timeout_ms = clamp_timeout_ms(raw.get("timeout_ms", DEFAULT_TIMEOUT_MS))
     return {
+        "backend": backend,
         "provider": provider,
         "model": model,
         "timeout_ms": timeout_ms,
@@ -202,11 +228,15 @@ def get_classifier_config(config: Any) -> dict:
 
 
 def set_classifier_config(config: Any, provider: str, model: str,
-                          timeout_ms: int = DEFAULT_TIMEOUT_MS) -> dict:
+                          timeout_ms: int = DEFAULT_TIMEOUT_MS,
+                          backend: str = _ic.DEFAULT_BACKEND) -> dict:
     """Persist the global Smart Routing classifier into ``config.raw``."""
     prov = str(provider or "").strip()
     mod = str(model or "").strip()
     t_ms = clamp_timeout_ms(timeout_ms)
+    be = str(backend or _ic.DEFAULT_BACKEND).strip().lower()
+    if be not in _ic.BACKENDS:
+        raise ValueError(f"Unknown classifier backend {be!r}; expected one of {', '.join(_ic.BACKENDS)}")
     if prov and mod:
         providers = getattr(config, "providers", None) or {}
         if prov not in providers:
@@ -219,11 +249,15 @@ def set_classifier_config(config: Any, provider: str, model: str,
         dr = {}
         config.raw["dynamic_routing"] = dr
     dr["smart_classifier"] = {
+        "backend": be,
         "provider": prov,
         "model": mod,
         "timeout_ms": t_ms,
     }
     config.save()
+    # The classifier identity is part of the cache key, so old entries are already
+    # unreachable; clear anyway so a swap does not leave dead entries in the LRU.
+    clear_classification_cache()
     return get_classifier_config(config)
 
 
@@ -248,14 +282,29 @@ def get_profile_smart_config(config: Any, profile: str) -> dict:
         # preserve insertion order (the operator's most-important-first ordering).
         raw_intents = entry.get("intents")
         intents: dict[str, str] = {}
+        intent_descriptions: dict[str, str] = {}
         if isinstance(raw_intents, dict):
-            for lbl, mdl in raw_intents.items():
+            for lbl, val in raw_intents.items():
                 l = str(lbl or "").strip().lower()
-                m = str(mdl or "").strip()
+                # Two accepted shapes: {label: "model"} and
+                # {label: {"model": m, "description": d}}.
+                if isinstance(val, dict):
+                    m = str(val.get("model") or "").strip()
+                    d = str(val.get("description") or "").strip()
+                else:
+                    m = str(val or "").strip()
+                    d = ""
                 if l and m:
                     intents[l] = m
+                    if d:
+                        intent_descriptions[l] = d[:120]
+                elif l and isinstance(val, dict):
+                    # label with no model is unusable for routing; keep the label out.
+                    continue
+                elif l:
+                    # Tolerate the legacy label-list shape: labels with no model mapping.
+                    intents.setdefault(l, "")
         elif isinstance(raw_intents, list):
-            # Tolerate the legacy label-list shape: labels with no model mapping.
             for lbl in raw_intents:
                 l = str(lbl or "").strip().lower()
                 if l:
@@ -271,8 +320,10 @@ def get_profile_smart_config(config: Any, profile: str) -> dict:
             "mode": mode,
             "tiers": tiers,
             "intents": intents,
+            "intent_descriptions": intent_descriptions,
             "default": default,
             "margin_gate": margin_gate,
+            "shadow": bool(entry.get("shadow", False)),
             "explicit": True,
         }
 
@@ -281,8 +332,10 @@ def get_profile_smart_config(config: Any, profile: str) -> dict:
         "mode": "static",
         "tiers": {t: "" for t in TIERS},
         "intents": {},
+        "intent_descriptions": {},
         "default": "",
         "margin_gate": 0.0,
+        "shadow": False,
         "explicit": False,
     }
 
@@ -309,7 +362,8 @@ def set_profile_smart_config(config: Any, profile: str, mode: str,
                              tiers: Optional[dict] = None,
                              intents: Optional[dict] = None,
                              default: Optional[str] = None,
-                             margin_gate: Optional[float] = None) -> dict:
+                             margin_gate: Optional[float] = None,
+                             shadow: Optional[bool] = None) -> dict:
     """Persist per-profile Smart Routing mode, tier→model map, and (auto_intent) intent→model map.
 
     ``intents`` is a ``{label: model}`` mapping for ``auto_intent``; labels are
@@ -330,13 +384,18 @@ def set_profile_smart_config(config: Any, profile: str, mode: str,
     # ── intent→model map (auto_intent) ──────────────────────────────────────
     from .config import INTENTS_MAX, INTENT_MAX_LEN
     pool = _pool_models_for_profile(config, profile)
-    clean_intents: dict[str, str] = {}
+    clean_intents: dict[str, Any] = {}
     if isinstance(intents, dict):
         if len(intents) > INTENTS_MAX:
             raise ValueError(f"Too many intents: {len(intents)} > {INTENTS_MAX}")
-        for raw_lbl, raw_mdl in intents.items():
+        for raw_lbl, raw_val in intents.items():
             lbl = str(raw_lbl or "").strip().lower()
-            mdl = str(raw_mdl or "").strip()
+            if isinstance(raw_val, dict):
+                mdl = str(raw_val.get("model") or "").strip()
+                desc = str(raw_val.get("description") or "").strip()
+            else:
+                mdl = str(raw_val or "").strip()
+                desc = ""
             if not lbl:
                 raise ValueError("Every intent needs a non-empty label")
             if len(lbl) > INTENT_MAX_LEN:
@@ -348,9 +407,13 @@ def set_profile_smart_config(config: Any, profile: str, mode: str,
                     f"Intent '{lbl}' maps to model {mdl!r} which is not in the "
                     f"routing pool for profile '{profile}'"
                 )
+            if desc and len(desc) > 120:
+                raise ValueError(f"Intent '{lbl}' description exceeds 120 chars")
             if lbl in clean_intents:
                 raise ValueError(f"Duplicate intent label: {lbl}")
-            clean_intents[lbl] = mdl
+            # Store the rich shape only when a description exists so {label: model}
+            # rows stay byte-identical to what v1 wrote.
+            clean_intents[lbl] = {"model": mdl, "description": desc} if desc else mdl
 
     clean_default = str(default or "").strip().lower()
     if clean_default and clean_intents and clean_default not in clean_intents:
@@ -376,13 +439,22 @@ def set_profile_smart_config(config: Any, profile: str, mode: str,
     if not isinstance(sp, dict):
         sp = {}
         dr["smart_profiles"] = sp
-    sp[profile] = {
+    prev_shadow = False
+    prev = sp.get(profile) if isinstance(sp.get(profile), dict) else {}
+    prev_shadow = bool(prev.get("shadow", False))
+    entry_out: dict[str, Any] = {
         "mode": norm_mode,
         "tiers": clean_tiers,
         "intents": clean_intents,
         "default": clean_default,
         "margin_gate": clean_gate,
     }
+    if shadow is not None:
+        entry_out["shadow"] = bool(shadow)
+    elif prev_shadow:
+        # An edit that omits `shadow` must not silently switch shadow mode off.
+        entry_out["shadow"] = True
+    sp[profile] = entry_out
     config.save()
 
     # Keep the legacy per-profile router enabled switch in sync so
@@ -395,12 +467,13 @@ def set_profile_smart_config(config: Any, profile: str, mode: str,
     except Exception:  # noqa: BLE001
         pass
 
-    # Clear cached conversation labels for this profile so new mappings apply immediately.
-    with _tier_cache_lock:
-        for k in [k for k in _tier_cache if k[0] == profile]:
-            _tier_cache.pop(k, None)
-        for k in [k for k in _intent_cache if k[0] == profile]:
-            _intent_cache.pop(k, None)
+    # No cache invalidation needed: the request-scoped cache is keyed on the label
+    # space, so a changed intent map produces different keys while unchanged
+    # classifications stay valid. Expired entries are pruned opportunistically.
+    try:
+        get_default_cache().purge_expired()
+    except Exception:  # noqa: BLE001 — housekeeping must never fail a save
+        pass
 
     return get_profile_smart_config(config, profile)
 
@@ -423,93 +496,52 @@ def available_classifier_models(config: Any) -> list[dict]:
     return out
 
 
-# ── Effort / Closed-Set Classifier HTTP Call ────────────────────────────────
+# ── Classifier entry points (delegating to IntentClassifier backends) ──────
+#
+# The prompt builders, parsers and the HTTP helpers live in intent_classifier.py
+# (re-exported at the top of this module so existing callers/patches keep
+# working). These two functions stay here because they are the seam the router
+# calls and the tests patch; they resolve the configured backend and translate
+# the backend result into the long-standing EffortResult / IntentResult shapes.
 
-_TIER_DESCRIPTIONS: dict[str, str] = {
-    "trivial": "greetings, short factual lookups, quick rewrites, simple formatting",
-    "standard": "normal coding, single-file edits, debugging, explanations",
-    "complex": "multi-file architecture, subtle bugs, deep reasoning, system design",
-}
 _STRUCTURAL_TASKS = frozenset({"*", "vision", "has_tools", "short_turn"})
-_LABEL_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]*", re.IGNORECASE)
-
-
-def _normalise_allowed_labels(allowed_labels: Optional[list[str] | tuple[str, ...]]) -> list[str]:
-    if not allowed_labels:
-        return list(TIERS)
-    out: list[str] = []
-    seen: set[str] = set()
-    for raw in allowed_labels:
-        lbl = str(raw or "").strip().lower()
-        if lbl and lbl not in seen:
-            seen.add(lbl)
-            out.append(lbl)
-    return out or list(TIERS)
-
-
-def _build_effort_prompt(text: str, allowed_labels: Optional[list[str] | tuple[str, ...]] = None) -> str:
-    clipped = (text or "").strip()[:MAX_PROMPT_CHARS]
-    labels = _normalise_allowed_labels(allowed_labels)
-    choices_str = ", ".join(labels)
-    bullet_lines = []
-    for lbl in labels:
-        if lbl in _TIER_DESCRIPTIONS:
-            bullet_lines.append(f"- {lbl}: {_TIER_DESCRIPTIONS[lbl]}")
-        else:
-            bullet_lines.append(f"- {lbl}: requests specifically about or requiring {lbl.replace('_', ' ')}")
-    bullets = "\n".join(bullet_lines)
-    return (
-        f"Classify this user request into ONE label from this exact list: {choices_str}.\n"
-        f"{bullets}\n"
-        f"Reply with ONLY one label from [{choices_str}] and nothing else.\n\n"
-        f"Request: {clipped}"
-    )
-
-
-def _parse_tier_from_content(content: str,
-                             allowed_labels: Optional[list[str] | tuple[str, ...]] = None) -> Optional[str]:
-    if not isinstance(content, str) or not content.strip():
-        return None
-    labels = _normalise_allowed_labels(allowed_labels)
-    allowed_set = set(labels)
-    tokens = [t.lower() for t in _LABEL_TOKEN_RE.findall(content)]
-    hits = [lbl for lbl in labels if lbl in tokens]
-    if len(hits) == 1:
-        return hits[0]
-    # Also accept first token if the model added brief punctuation/explanation
-    if tokens and tokens[0] in allowed_set:
-        return tokens[0]
-    return None
 
 
 def _resolve_provider_api_key(provider_name: str, pdata: dict, engine: Any = None) -> Optional[str]:
-    try:
-        from .credential_store import get_credential_store
-        store = get_credential_store(engine)
-        if store is not None:
-            stored = store.get(provider_name)
-            if stored:
-                return stored
-    except Exception:  # noqa: BLE001
-        pass
-    env_name = pdata.get("api_key_env") or ""
-    if env_name:
-        return os.environ.get(env_name) or None
-    return None
+    return _ic.resolve_provider_api_key(provider_name, pdata, engine=engine)
 
 
 def _post_chat_completions(url: str, payload: dict, api_key: Optional[str],
                            timeout_s: float) -> tuple[int, str]:
+    """Single outbound HTTP seam for classifier calls (kept here; tests patch it)."""
     data = json.dumps(payload).encode("utf-8")
     # Cloudflare-fronted providers (commandcode*) block the default
     # "Python-urllib/x.y" User-Agent with 403 / error 1010 before auth is even
     # evaluated — always send a product UA instead.
-    headers = {"Content-Type": "application/json", "User-Agent": "simple-lcp/0.7"}
+    headers = {"Content-Type": "application/json", "User-Agent": "simple-lcp/0.8"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout_s) as resp:
         return resp.status, resp.read().decode("utf-8", errors="replace")
+
+
+def _backend_for(config: Any, engine: Any = None,
+                 provider_override: Optional[str] = None,
+                 model_override: Optional[str] = None,
+                 timeout_ms_override: Optional[int] = None):
+    """The IntentClassifier for this call (configured backend, or an explicit override)."""
+    cfg = get_classifier_config(config)
+    if provider_override is None and model_override is None and timeout_ms_override is None:
+        return _build_classifier(config, engine=engine)
+    prov = (provider_override if provider_override is not None else cfg["provider"]).strip()
+    mod = (model_override if model_override is not None else cfg["model"]).strip()
+    if not prov or not mod:
+        return None
+    t_ms = clamp_timeout_ms(
+        timeout_ms_override if timeout_ms_override is not None else cfg["timeout_ms"])
+    cls = _ic._BACKEND_CLASSES.get(cfg["backend"]) or _ic.ChatCompletionClassifier
+    return cls(config, prov, mod, timeout_ms=t_ms, engine=engine)
 
 
 def classify_effort(
@@ -521,188 +553,24 @@ def classify_effort(
     timeout_ms_override: Optional[int] = None,
     allowed_labels: Optional[list[str] | tuple[str, ...]] = None,
 ) -> EffortResult:
-    """Call the configured fast/cheap provider to classify *text* into *allowed_labels*.
+    """Classify *text* into one label of *allowed_labels* through the configured backend.
 
-    Defaults to ``("trivial", "standard", "complex")``. Never raises.
-    Respects the gateway's SSRF guard on ``api_base``.
+    Never raises. Respects the gateway's SSRF guard on ``api_base``.
     """
-    t0 = time.monotonic()
     labels = _normalise_allowed_labels(allowed_labels)
-    cfg = get_classifier_config(config)
-    prov = (provider_override if provider_override is not None else cfg["provider"]).strip()
-    mod = (model_override if model_override is not None else cfg["model"]).strip()
-    t_ms = clamp_timeout_ms(timeout_ms_override if timeout_ms_override is not None else cfg["timeout_ms"])
-
-    if not prov or not mod:
+    backend = _backend_for(config, engine, provider_override, model_override, timeout_ms_override)
+    if backend is None:
         return EffortResult(tier=None, error="No classifier model configured in Settings.")
-    if not (text or "").strip():
-        return EffortResult(tier=None, provider=prov, model=mod, error="Empty message.")
-
-    providers = getattr(config, "providers", None) or {}
-    pdata = providers.get(prov)
-    if not isinstance(pdata, dict):
-        return EffortResult(tier=None, provider=prov, model=mod,
-                            error=f"Provider {prov!r} is not registered.")
-
-    api_base = str(pdata.get("api_base") or "").strip().rstrip("/")
-    if not api_base:
-        return EffortResult(tier=None, provider=prov, model=mod,
-                            error=f"Provider {prov!r} has no api_base URL.")
-
-    # SSRF guard: every outbound operator-configured fetch goes through the same check.
-    try:
-        from ..server.endpoints import _validate_api_base_destination
-        ssrf_err = _validate_api_base_destination(api_base)
-        if ssrf_err:
-            return EffortResult(tier=None, provider=prov, model=mod,
-                                error=f"api_base blocked by SSRF guard: {ssrf_err}")
-    except Exception:  # noqa: BLE001
-        pass
-
-    api_key = _resolve_provider_api_key(prov, pdata, engine=engine)
-    url = api_base if api_base.endswith("/chat/completions") else (api_base + "/chat/completions")
-    payload = {
-        "model": mod,
-        "messages": [{"role": "user", "content": _build_effort_prompt(text, labels)}],
-        "temperature": 0,
-        "max_tokens": 10,
-        "stream": False,
-        "chat_template_kwargs": {"enable_thinking": False},
-    }
-
-    try:
-        status, body = _post_chat_completions(url, payload, api_key, t_ms / 1000.0)
-    except Exception as exc:  # noqa: BLE001 — fail open on any network/timeout error
-        lat = int((time.monotonic() - t0) * 1000)
-        logger.warning("smart_classifier_failed", provider=prov, model=mod,
-                       latency_ms=lat, error=str(exc)[:200])
-        return EffortResult(tier=None, latency_ms=lat, provider=prov, model=mod,
-                            error=str(exc)[:240])
-
-    lat = int((time.monotonic() - t0) * 1000)
-    if status != 200:
-        return EffortResult(tier=None, latency_ms=lat, provider=prov, model=mod,
-                            error=f"HTTP {status} from {prov}")
-
-    try:
-        doc = json.loads(body)
-        content = doc["choices"][0]["message"]["content"]
-    except Exception:
-        return EffortResult(tier=None, latency_ms=lat, provider=prov, model=mod,
-                            raw=body[:240], error="Unexpected response shape (missing choices[0].message.content)")
-
-    tier = _parse_tier_from_content(content or "", labels)
-    if tier is None:
-        return EffortResult(tier=None, latency_ms=lat, provider=prov, model=mod,
-                            raw=str(content)[:240],
-                            error=f"Classifier returned unrecognized label (allowed={labels}): {str(content)[:80]!r}")
-
-    logger.info("smart_classifier_ok", provider=prov, model=mod, tier=tier, latency_ms=lat)
-    return EffortResult(tier=tier, latency_ms=lat, provider=prov, model=mod,
-                        raw=str(content)[:240])
-
-
-# ── Ranked-Intent Classifier (auto_intent) ──────────────────────────────────
-
-_MAX_INTENT_DESC_CHARS = 120
-
-
-def _intent_descriptions(intents: Optional[dict], labels: list[str]) -> dict[str, str]:
-    """Pull any per-intent ``description`` text out of the intents mapping.
-
-    Accepts either ``{label: model}`` (no descriptions) or
-    ``{label: {"model": m, "description": d}}`` (rich). Returns label→description
-    for labels that have one.
-    """
-    out: dict[str, str] = {}
-    if not isinstance(intents, dict):
-        return out
-    for lbl in labels:
-        v = intents.get(lbl)
-        if isinstance(v, dict):
-            d = str(v.get("description") or "").strip()
-            if d:
-                out[lbl] = d[:_MAX_INTENT_DESC_CHARS]
-    return out
-
-
-def _build_intent_prompt(text: str, labels: Optional[list[str] | tuple[str, ...]] = None,
-                         descriptions: Optional[dict[str, str]] = None) -> str:
-    """Ask the model to rank *all* labels as percentages plus propose one winner."""
-    clipped = (text or "").strip()[:MAX_PROMPT_CHARS]
-    labels = _normalise_allowed_labels(labels)
-    descs = descriptions or {}
-    choices_str = ", ".join(labels)
-    bullet_lines = []
-    for lbl in labels:
-        if lbl in descs:
-            bullet_lines.append(f"- {lbl}: {descs[lbl]}")
-        else:
-            bullet_lines.append(f"- {lbl}: requests specifically about or requiring {lbl.replace('_', ' ')}")
-    bullets = "\n".join(bullet_lines)
-    return (
-        f"Score how well this user request matches EACH intent from this exact list: {choices_str}.\n"
-        f"{bullets}\n"
-        f"Give a whole-number percentage for every intent (they should add up to about 100), "
-        f"one per line as `label: NN%`. Then give one final line `proposed: <label>` naming the "
-        f"single best-matching intent.\n"
-        f"Use ONLY labels from [{choices_str}]. Do not explain.\n\n"
-        f"Request: {clipped}"
-    )
-
-
-_INTENT_LINE_RE = re.compile(
-    r"^\s*[-*]?\s*([a-z0-9][a-z0-9_-]*)\s*[:=]?\s*(\d{1,3})\s*%?\s*$",
-    re.IGNORECASE,
-)
-_PROPOSED_RE = re.compile(r"proposed\s*[:=]\s*([a-z0-9][a-z0-9_-]*)", re.IGNORECASE)
-
-
-def _parse_intent_ranks(content: str,
-                        allowed_labels: Optional[list[str] | tuple[str, ...]] = None,
-                        ) -> tuple[Optional[str], list]:
-    """Parse a ranked-intent reply into ``(proposed_label, [(label, fraction), ...])``.
-
-    Returns ``(None, [])`` on any parse failure so the caller fail-opens. Fractions
-    are normalized to sum ~1.0. ``proposed`` is the explicit ``proposed:`` line when
-    it names an allowed label, else the argmax of the ranking.
-    """
-    if not isinstance(content, str) or not content.strip():
-        return None, []
-    labels = _normalise_allowed_labels(allowed_labels)
-    allowed = set(labels)
-
-    scores: dict[str, float] = {}
-    for raw in content.splitlines():
-        line = raw.strip()
-        if not line or line.lower().startswith("proposed"):
-            continue
-        m = _INTENT_LINE_RE.match(line)
-        if not m:
-            continue
-        lbl = m.group(1).lower()
-        pct = float(m.group(2))
-        if lbl in allowed and pct <= 100.0:
-            # Keep the highest reading if the model repeats a label.
-            scores[lbl] = max(scores.get(lbl, 0.0), pct)
-
-    if not scores:
-        return None, []
-
-    total = sum(scores.values())
-    if total <= 0:
-        return None, []
-    ranking = sorted(
-        [(lbl, round(pct / total, 4)) for lbl, pct in scores.items()],
-        key=lambda t: t[1],
-        reverse=True,
-    )
-
-    m = _PROPOSED_RE.search(content)
-    proposed = m.group(1).lower() if m else None
-    if proposed not in allowed:
-        proposed = ranking[0][0] if ranking else None
-    return proposed, ranking
+    res = backend.classify(text, labels, single_label=True)
+    if res.error:
+        logger.warning("smart_classifier_failed", provider=res.provider, model=res.model,
+                       latency_ms=res.latency_ms, error=res.error[:200])
+    else:
+        logger.info("smart_classifier_ok", provider=res.provider, model=res.model,
+                    tier=res.label, latency_ms=res.latency_ms)
+    return EffortResult(tier=res.label, latency_ms=res.latency_ms, provider=res.provider,
+                        model=res.model, raw=res.raw, error=res.error,
+                        backend=res.backend, usage=res.usage or {}, cost_usd=res.cost_usd)
 
 
 def classify_intent(
@@ -715,99 +583,27 @@ def classify_intent(
     allowed_labels: Optional[list[str] | tuple[str, ...]] = None,
     descriptions: Optional[dict[str, str]] = None,
 ) -> IntentResult:
-    """Call the configured fast/cheap provider to RANK *text* over *allowed_labels*.
+    """Rank *text* over *allowed_labels* through the configured backend.
 
-    Returns the proposed (argmax) intent plus the full normalized ranking. Never
-    raises; respects the gateway's SSRF guard on ``api_base``. Unlike
-    ``classify_effort`` this asks for a distribution, so ``max_tokens`` scales with
-    the label count.
+    Returns the proposed (argmax) intent plus the full normalised ranking. Never
+    raises; respects the gateway's SSRF guard on ``api_base``.
     """
-    t0 = time.monotonic()
     labels = _normalise_allowed_labels(allowed_labels)
-    cfg = get_classifier_config(config)
-    prov = (provider_override if provider_override is not None else cfg["provider"]).strip()
-    mod = (model_override if model_override is not None else cfg["model"]).strip()
-    t_ms = clamp_timeout_ms(timeout_ms_override if timeout_ms_override is not None else cfg["timeout_ms"])
-
-    if not prov or not mod:
+    backend = _backend_for(config, engine, provider_override, model_override, timeout_ms_override)
+    if backend is None:
         return IntentResult(proposed=None, error="No classifier model configured in Settings.")
-    if not (text or "").strip():
-        return IntentResult(proposed=None, provider=prov, model=mod, error="Empty message.")
-
-    providers = getattr(config, "providers", None) or {}
-    pdata = providers.get(prov)
-    if not isinstance(pdata, dict):
-        return IntentResult(proposed=None, provider=prov, model=mod,
-                            error=f"Provider {prov!r} is not registered.")
-
-    api_base = str(pdata.get("api_base") or "").strip().rstrip("/")
-    if not api_base:
-        return IntentResult(proposed=None, provider=prov, model=mod,
-                            error=f"Provider {prov!r} has no api_base URL.")
-
-    try:
-        from ..server.endpoints import _validate_api_base_destination
-        ssrf_err = _validate_api_base_destination(api_base)
-        if ssrf_err:
-            return IntentResult(proposed=None, provider=prov, model=mod,
-                                error=f"api_base blocked by SSRF guard: {ssrf_err}")
-    except Exception:  # noqa: BLE001
-        pass
-
-    api_key = _resolve_provider_api_key(prov, pdata, engine=engine)
-    url = api_base if api_base.endswith("/chat/completions") else (api_base + "/chat/completions")
-    # Reasoning-capable classifiers can spend several hundred tokens thinking
-    # before writing the ranking (commandcode2 deepseek-v4-flash burned ~300 on
-    # the 100-call live study, up to 410; the old 40+18n floor starved them
-    # into empty content). 250 + 60n leaves reasoning headroom; a larger cap
-    # costs nothing — completion tokens are billed as used, not as capped.
-    max_tokens = min(1000, 250 + 60 * len(labels))
-    payload = {
-        "model": mod,
-        "messages": [{"role": "user", "content": _build_intent_prompt(text, labels, descriptions)}],
-        "temperature": 0,
-        "max_tokens": max_tokens,
-        "stream": False,
-        "chat_template_kwargs": {"enable_thinking": False},
-    }
-
-    try:
-        status, body = _post_chat_completions(url, payload, api_key, t_ms / 1000.0)
-    except Exception as exc:  # noqa: BLE001 — fail open on any network/timeout error
-        lat = int((time.monotonic() - t0) * 1000)
-        logger.warning("smart_intent_classifier_failed", provider=prov, model=mod,
-                       latency_ms=lat, error=str(exc)[:200])
-        return IntentResult(proposed=None, latency_ms=lat, provider=prov, model=mod,
-                            error=str(exc)[:240])
-
-    lat = int((time.monotonic() - t0) * 1000)
-    if status != 200:
-        return IntentResult(proposed=None, latency_ms=lat, provider=prov, model=mod,
-                            error=f"HTTP {status} from {prov}")
-
-    try:
-        doc = json.loads(body)
-        content = doc["choices"][0]["message"]["content"]
-    except Exception:
-        return IntentResult(proposed=None, latency_ms=lat, provider=prov, model=mod,
-                            raw=body[:240],
-                            error="Unexpected response shape (missing choices[0].message.content)")
-
-    proposed, ranking = _parse_intent_ranks(content or "", labels)
-    if proposed is None:
-        return IntentResult(proposed=None, latency_ms=lat, provider=prov, model=mod,
-                            usage=doc.get("usage") if isinstance(doc, dict) else {},
-                            raw=str(content)[:240],
-                            error=f"Intent classifier returned no usable ranking (labels={labels}): {str(content)[:80]!r}")
-
-    logger.info("smart_intent_classifier_ok", provider=prov, model=mod,
-                proposed=proposed, labels=len(ranking), latency_ms=lat)
-    return IntentResult(proposed=proposed, ranking=ranking, latency_ms=lat,
-                        provider=prov, model=mod,
-                        usage=doc.get("usage") if isinstance(doc, dict) else {},
-                        raw=str(content)[:240])
-
-
+    res = backend.classify(text, labels, descriptions=descriptions)
+    if res.error:
+        logger.warning("smart_intent_classifier_failed", provider=res.provider, model=res.model,
+                       latency_ms=res.latency_ms, error=res.error[:200])
+    else:
+        logger.info("smart_intent_classifier_ok", provider=res.provider, model=res.model,
+                    proposed=res.proposed, labels=len(res.ranking or []),
+                    latency_ms=res.latency_ms)
+    return IntentResult(proposed=res.proposed, ranking=list(res.ranking or []) or None,
+                        latency_ms=res.latency_ms, provider=res.provider, model=res.model,
+                        usage=res.usage or {}, raw=res.raw, error=res.error,
+                        backend=res.backend, cost_usd=res.cost_usd)
 
 
 def extract_structural_signals(messages: list[dict], tools: Optional[list[dict]] = None) -> dict:
@@ -887,6 +683,30 @@ def _profile_classifier_space(
 
 # ── Unified Smart Chain Resolver ─────────────────────────────────────────────
 
+def _request_tokens(messages: list[dict], tools: Optional[list[dict]]) -> int:
+    """Token estimate for the context-window constraint (0 when unavailable)."""
+    try:
+        from .cost_estimator import count_tokens
+        from .router import _strip_client_context_from_messages
+        return int(count_tokens(_strip_client_context_from_messages(messages or []), tools))
+    except Exception:  # noqa: BLE001 — a missing estimator just skips the constraint
+        return 0
+
+
+def _append_tail(result: list[dict], tail: list[dict]) -> list[dict]:
+    """Re-append soft-deprioritised steps (capacity) not already in *result*."""
+    if not tail:
+        return result
+    present = {(s.get("provider"), s.get("model")) for s in result}
+    out = list(result)
+    for step in tail:
+        k = (step.get("provider"), step.get("model"))
+        if k not in present:
+            out.append(step)
+            present.add(k)
+    return out
+
+
 def resolve_smart_chain(
     router: Any,
     chain: list[dict],
@@ -894,14 +714,25 @@ def resolve_smart_chain(
     tools: Optional[list[dict]],
     profile: str,
     config: Any,
-    conversation_id: Optional[str] = None,
+    conversation_id: Optional[str] = None,  # noqa: ARG001 — kept for call compatibility; NOT a cache key
     engine: Any = None,
+    budget_gate: Optional[Any] = None,
+    in_flight_provider: Optional[Any] = None,
+    hints: Optional[dict] = None,
+    trace: Optional[dict] = None,
 ) -> tuple[bool, Optional[list[dict]]]:
     """Handle ``static`` / ``auto_tier`` / ``auto_intent`` when explicitly configured.
 
-    Returns ``(handled, reordered_chain)``. When ``handled`` is False, the profile
-    has no explicit Smart Routing config yet and the caller may fall through to
-    its existing router path for full backward compatibility.
+    Returns ``(handled, reordered_chain)``. When ``handled`` is False the profile has
+    no explicit Smart Routing config yet and the caller may fall through to its
+    existing router path.
+
+    Order of operations (v2): governance constraints → deterministic rules →
+    classification (request-scoped cache) → margin gate → selection. Governance
+    and the gate run on every request, including cache hits.
+
+    ``trace`` (when a dict) is filled with ``decision_id``/``selected_provider``/
+    ``selected_model`` so the pipeline can record which provider actually served.
     """
     scfg = get_profile_smart_config(config, profile)
     if not scfg["explicit"]:
@@ -911,23 +742,41 @@ def resolve_smart_chain(
     if mode == "static" or not chain:
         return True, None
 
-    # 1. Circuit breaker gate — drop dead/tripped providers first.
-    avail = [s for s in chain if router._provider_available(s, profile, config)]
-    if not avail:
-        return True, None
-
+    # ── 1. Governance: hard constraints, evaluated per request, never cached ──
     sig = extract_structural_signals(messages, tools)
+    request_tokens = _request_tokens(messages, tools)
+    hints = hints if isinstance(hints, dict) else {}
+    gv = _gov.apply_hard_constraints(chain, config, _gov.make_context(
+        config, profile=profile, has_vision=sig["has_vision"],
+        request_tokens=request_tokens, tool_count=sig["tool_count"],
+        budget_gate=budget_gate,
+        provider_available=lambda step: router._provider_available(step, profile, config),
+        in_flight_provider=in_flight_provider,
+        agent_role=hints.get("role"),
+    ))
+    _metrics.note_exclusions(gv.reason_counts())
+    avail = list(gv.eligible)
+    soft_tail = list(gv.deprioritised)
+    if not avail:
+        if soft_tail:
+            # Everything eligible is only capacity-busy: keep them as fallbacks.
+            avail, soft_tail = list(soft_tail), []
+        else:
+            _metrics.note_fallback(profile, "no_eligible_candidates")
+            return True, None
+
     signal_tag = (
         "vision" if sig["has_vision"]
         else ("has_tools" if sig["has_tools"] else ("short_turn" if sig["short_turn"] else "*"))
     )
 
-    # 2. Deterministic block rules.
+    # ── 2. Deterministic block rules. ────────────────────────────────────────
     avail, fired_blocks, _, _ = router._apply_blocks(avail, signal_tag, profile, config)
     if not avail:
+        _metrics.note_fallback(profile, "all_blocked")
         return True, None
 
-    # 3. Deterministic prefer rules (explicit operator rules always win).
+    # ── 3. Deterministic prefer rules (operator intent outranks the classifier). ──
     target_model, preferred_provider, fired_prefer = router._resolve_prefer(
         avail, signal_tag, profile, config
     )
@@ -938,8 +787,39 @@ def resolve_smart_chain(
     note = ""
     base_intent_label: Optional[str] = None
     intent_ranking: list = []
+    selection_reason = "rule_prefer" if fired_prefer else "static_head"
+    csrc: Optional[str] = "skipped"
+    clat: Optional[int] = None
+    cconf: Optional[float] = None
+    cmargin: Optional[float] = None
+    cbackend: Optional[str] = None
+    cprov: Optional[str] = None
+    cmodel: Optional[str] = None
+    ccost: Optional[float] = None
 
-    # 4. Target model selection.
+    def _note_classification(res: Any, source: str, error: bool) -> None:
+        nonlocal csrc, clat, cconf, cmargin, cbackend, cprov, cmodel, ccost
+        csrc = "error" if error else source
+        cbackend = getattr(res, "backend", None) or None
+        cprov = getattr(res, "provider", None) or None
+        cmodel = getattr(res, "model", None) or None
+        if source == "classifier":
+            clat = getattr(res, "latency_ms", None)
+            ccost = getattr(res, "cost_usd", 0.0) or 0.0
+        _metrics.note_classification(
+            csrc, latency_ms=(getattr(res, "latency_ms", 0) or 0) if source == "classifier" else 0,
+            cost_usd=(getattr(res, "cost_usd", 0.0) or 0.0) if source == "classifier" else 0.0,
+            error=error,
+        )
+
+    # A trusted role hint is part of the classification INPUT (and therefore of the
+    # cache key); untrusted callers pass hints={} so nothing changes.
+    hint_text = _gov.role_hint_text(hints)
+    cls_text = (hint_text + sig["intent_text"]) if hint_text else sig["intent_text"]
+    cache = get_default_cache()
+    ccfg = get_classifier_config(config)
+
+    # ── 4. Target model selection. ───────────────────────────────────────────
     if target_model is None:
         if mode == "auto_tier":
             mapped_tiers, custom_rule_tasks, distinct_models = _profile_classifier_space(
@@ -947,42 +827,46 @@ def resolve_smart_chain(
             )
             pool_models = {s.get("model") for s in avail}
 
-            # Skip the classifier completely when <=1 distinct model is mapped and
-            # there are no custom rule labels to distinguish (0 ms, 0 tokens).
+            # Skip the classifier when <=1 distinct model is mapped and there are no
+            # custom rule labels to distinguish (0 ms, 0 tokens).
             if not custom_rule_tasks and len(distinct_models) <= 1:
                 sole_tier = mapped_tiers[0] if mapped_tiers else "standard"
                 sole_model = (scfg["tiers"].get(sole_tier) or "").strip()
                 target_model = sole_model if (sole_model and sole_model in pool_models) else avail[0]["model"]
                 chosen_task = sole_tier
                 chosen_path = "auto_tier_skipped"
+                selection_reason = "tier_skip_sole"
                 note = f"Skipped classifier (<=1 distinct tier model) -> {target_model}"
             else:
-                # Build the strict closed label set: only mapped tiers + active custom rule labels.
                 tier_choices = mapped_tiers if len(distinct_models) > 1 else (mapped_tiers[:1] or ["standard"])
                 allowed_labels = list(custom_rule_tasks) + [t for t in tier_choices if t not in custom_rule_tasks]
 
-                cached = get_cached_tier(profile, conversation_id)
-                if cached and cached in allowed_labels:
-                    label = cached
-                    chosen_path = "auto_tier_cached"
-                    note = f"Turn-1 cached label={label}"
+                ckey = cache.build_key({
+                    "kind": "tier", "version": PROMPT_VERSION, "profile": profile, "mode": mode,
+                    "text": cls_text, "labels": allowed_labels,
+                    "backend": ccfg["backend"], "provider": ccfg["provider"],
+                    "model": ccfg["model"],
+                })
+                res, source = cache.get_or_compute(
+                    ckey, lambda: classify_effort(sig["intent_text"] if not hint_text else cls_text,
+                                                  config, engine=engine, allowed_labels=allowed_labels),
+                )
+                _note_classification(res, source, bool(res.error))
+                if res.tier and res.tier in allowed_labels:
+                    label = res.tier
+                    chosen_path = "auto_tier_cached" if source in ("cache", "coalesced") else "auto_tier"
+                    selection_reason = "tier_map"
+                    note = (f"Classified label={label} via {res.provider}/{res.model} "
+                            f"({res.latency_ms}ms, {csrc})")
                 else:
-                    res = classify_effort(
-                        sig["intent_text"], config, engine=engine, allowed_labels=allowed_labels
-                    )
-                    if res.tier and res.tier in allowed_labels:
-                        label = res.tier
-                        set_cached_tier(profile, conversation_id, label)
-                        chosen_path = "auto_tier"
-                        note = f"Classified label={label} via {res.provider}/{res.model} ({res.latency_ms}ms)"
-                    else:
-                        label = "standard" if "standard" in mapped_tiers else (mapped_tiers[0] if mapped_tiers else "standard")
-                        chosen_path = "auto_tier_fallback"
-                        note = f"Classifier fallback -> {label} ({res.error})"
+                    label = "standard" if "standard" in mapped_tiers else (mapped_tiers[0] if mapped_tiers else "standard")
+                    chosen_path = "auto_tier_fallback"
+                    selection_reason = "tier_fallback"
+                    _metrics.note_fallback(profile, "classifier_error")
+                    note = f"Classifier fallback -> {label} ({res.error})"
 
                 chosen_task = label
                 if label in custom_rule_tasks:
-                    # Evaluate block/prefer rules for the matched custom intent label.
                     avail_after, rule_blocks, _, _ = router._apply_blocks(avail, label, profile, config)
                     if avail_after:
                         avail = avail_after
@@ -994,10 +878,13 @@ def resolve_smart_chain(
                     if r_model:
                         target_model = r_model
                         preferred_provider = r_prov
+                        selection_reason = "tier_rule"
                         note += f"; matched rule ({label}) -> {target_model}"
 
                 if target_model is None:
-                    fallback_tier = label if label in TIERS else ("standard" if "standard" in mapped_tiers else (mapped_tiers[0] if mapped_tiers else "standard"))
+                    fallback_tier = label if label in TIERS else (
+                        "standard" if "standard" in mapped_tiers
+                        else (mapped_tiers[0] if mapped_tiers else "standard"))
                     mapped = (scfg["tiers"].get(fallback_tier) or scfg["tiers"].get("standard") or "").strip()
                     pool_models = {s.get("model") for s in avail}
                     if mapped and mapped in pool_models:
@@ -1006,133 +893,185 @@ def resolve_smart_chain(
                         target_model = avail[0]["model"]
                         if mapped:
                             note += f"; mapped model {mapped!r} not in active pool, using {target_model}"
+
         elif mode == "auto_intent":
             intents_map = dict(scfg.get("intents") or {})  # {label: model}
-            pool_models = {s.get("model") for s in avail if s.get("model")}
-            # Only intents whose model is actually in the active pool are candidates.
-            usable = {lbl: mdl for lbl, mdl in intents_map.items()
-                      if (mdl or "").strip() in pool_models}
+            # Spec §8: classify against the profile's CONFIGURED taxonomy, never against
+            # whichever models happen to be eligible right now. If the model mapped to
+            # the winning intent is unavailable the task is still that intent; the
+            # SELECTION step picks an alternative eligible model (below). That also
+            # keeps the request-scoped cache key stable across provider outages.
+            taxonomy = {lbl: mdl for lbl, mdl in intents_map.items() if (mdl or "").strip()}
             default_lbl = (scfg.get("default") or "").strip()
             gate = float(scfg.get("margin_gate") or 0.0)
 
-            if not usable:
-                # Nothing mapped to the live pool — behave exactly like static.
+            if not taxonomy:
                 target_model = avail[0]["model"]
                 chosen_path = "auto_intent_skipped"
-                note = "No usable intents mapped to the active pool -> static head"
+                selection_reason = "no_intents_configured"
+                note = "No intents configured -> static head"
             else:
-                cached = get_cached_intent(profile, conversation_id)
-                ranking: list = []
+                labels = list(taxonomy.keys())
+                descs = dict(scfg.get("intent_descriptions") or {})
+                ckey = cache.build_key({
+                    "kind": "intent", "version": PROMPT_VERSION, "profile": profile, "mode": mode,
+                    "text": cls_text, "labels": labels,
+                    "descriptions": [descs.get(l, "") for l in labels],
+                    "backend": ccfg["backend"], "provider": ccfg["provider"],
+                    "model": ccfg["model"],
+                })
+                res, source = cache.get_or_compute(
+                    ckey, lambda: classify_intent(
+                        sig["intent_text"] if not hint_text else cls_text, config, engine=engine,
+                        allowed_labels=labels, descriptions=descs,
+                    ),
+                )
+                _note_classification(res, source, bool(res.error))
+                ranking = list(res.ranking or [])
+                intent_ranking = ranking
+                cconf = ranking[0][1] if ranking else None
+                cmargin = (ranking[0][1] - ranking[1][1]) if len(ranking) >= 2 else None
                 int_label: Optional[str] = None
-                if cached and cached in usable:
-                    int_label = cached
-                    chosen_path = "auto_intent_cached"
-                    note = f"Turn-1 cached intent={int_label}"
+                if res.proposed and res.proposed in taxonomy:
+                    int_label = res.proposed
+                    chosen_path = "auto_intent_cached" if source in ("cache", "coalesced") else "auto_intent"
+                    note = (f"Proposed intent={int_label} via {res.provider}/{res.model} "
+                            f"({res.latency_ms}ms, {csrc})")
                 else:
-                    descs = _intent_descriptions(intents_map, list(usable.keys()))
-                    res = classify_intent(
-                        sig["intent_text"], config, engine=engine,
-                        allowed_labels=list(usable.keys()), descriptions=descs,
-                    )
-                    ranking = list(res.ranking or [])
-                    if res.proposed and res.proposed in usable:
-                        int_label = res.proposed
-                        set_cached_intent(profile, conversation_id, int_label)
-                        chosen_path = "auto_intent"
-                        note = (f"Proposed intent={int_label} via {res.provider}/{res.model} "
-                                f"({res.latency_ms}ms)")
-                    else:
-                        int_label = default_lbl if default_lbl in usable else None
-                        chosen_path = "auto_intent_fallback"
-                        note = f"Intent classifier fallback ({res.error})"
+                    int_label = default_lbl if default_lbl in taxonomy else None
+                    chosen_path = "auto_intent_fallback"
+                    selection_reason = "intent_fallback"
+                    _metrics.note_fallback(profile, "classifier_error")
+                    note = f"Intent classifier fallback ({res.error})"
 
-                # Margin gate: if the top two sit closer than the gate, this is a
-                # coin flip — do not reorder, the static chain head stands.
+                # Margin gate: applied from the CURRENT ranking on every request, so a
+                # cache hit cannot walk past it either. Top two sitting closer than the
+                # gate is a coin flip -> do not reorder, the static head stands.
                 suppress = False
                 if gate > 0.0 and len(ranking) >= 2:
                     if (ranking[0][1] - ranking[1][1]) < gate:
                         suppress = True
-
                 if suppress:
                     target_model = avail[0]["model"]
                     chosen_path = "auto_intent_margin_gate"
+                    selection_reason = "margin_gate"
+                    _metrics.note_fallback(profile, "margin_gate")
                     note = (f"Margin gate: top two within {gate} "
                             f"({ranking[0][0]} {ranking[0][1]:.2f} vs "
                             f"{ranking[1][0]} {ranking[1][1]:.2f}) -> static head")
                     chosen_task = ranking[0][0]
                     base_intent_label = ranking[0][0]
-                    intent_ranking = ranking
                 elif int_label is not None:
                     chosen_task = int_label
                     base_intent_label = int_label
-                    intent_ranking = ranking
-                    mapped = (usable.get(int_label) or "").strip()
+                    mapped = (taxonomy.get(int_label) or "").strip()
                     # Deterministic rules on the intent label win over the mapping.
-                    avail_after, rule_blocks, _, _ = router._apply_blocks(
-                        avail, int_label, profile, config)
+                    avail_after, rule_blocks, _, _ = router._apply_blocks(avail, int_label, profile, config)
                     if avail_after:
                         avail = avail_after
                     fired_desc.extend(f["action"] for f in rule_blocks)
-                    r_model, r_prov, r_prefer = router._resolve_prefer(
-                        avail, int_label, profile, config)
+                    r_model, r_prov, r_prefer = router._resolve_prefer(avail, int_label, profile, config)
                     if r_prefer:
                         fired_prefer = list(fired_prefer) + list(r_prefer)
                         fired_desc.extend(f["action"] for f in r_prefer)
                     if r_model:
                         target_model = r_model
                         preferred_provider = r_prov
+                        selection_reason = "intent_rule"
                         note += f"; matched rule ({int_label}) -> {target_model}"
                     else:
                         pool_after = {s.get("model") for s in avail}
                         if mapped and mapped in pool_after:
                             target_model = mapped
+                            selection_reason = "intent_map"
                         else:
-                            target_model = avail[0]["model"]
+                            # Alternative eligible model (§8): the default intent's
+                            # model when it can serve, else the static head. Recorded
+                            # as intent_map_unavailable, never as a re-classification.
+                            alt = (taxonomy.get(default_lbl) or "").strip() if default_lbl else ""
+                            if alt and alt in pool_after:
+                                target_model = alt
+                                selection_reason = "intent_map_unavailable_default"
+                            else:
+                                target_model = avail[0]["model"]
+                                selection_reason = "intent_map_unavailable"
                             if mapped:
                                 note += (f"; mapped model {mapped!r} not in active "
                                          f"pool, using {target_model}")
                 else:
-                    # Fail-open with no default: static head.
                     target_model = avail[0]["model"]
                     chosen_path = "auto_intent_fallback"
+                    selection_reason = "no_default_intent"
                     note += "; no default intent -> static head"
                     base_intent_label = None
-                    intent_ranking = ranking
     else:
+        selection_reason = "rule_prefer"
         note = f"Matched deterministic rule ({signal_tag}) -> {target_model}"
 
-    # 5. Build provider-optimized chain for target_model + remaining pool fallback.
+    # ── 5. Build chain for target_model, keeping capacity-limited steps as tail. ──
     result = router._build_chain_for_model(
         avail, target_model, preferred_provider, profile, config, task=chosen_task
     )
     if not result:
+        _metrics.note_fallback(profile, "chain_build_empty")
         return True, None
+    result = _append_tail(result, soft_tail)
 
     head = result[0]
     head_unchanged = (head["provider"] == chain[0]["provider"]
                       and head["model"] == chain[0]["model"])
+    shadow = bool(scfg.get("shadow"))
+    if shadow:
+        # Shadow mode: classification, governance and selection all ran and were
+        # measured, but the upstream chain is NOT reordered.
+        shadow_path = f"{mode}_shadow"
+        shadow_note = f"shadow: would pick {head['provider']}/{head['model']} ({selection_reason}); {note}"
+    else:
+        shadow_path = chosen_path
+        shadow_note = note
+
     try:
         from .router import ClassifyResult
         detail = ClassifyResult(
             task=chosen_task,
-            path=chosen_path,
+            path=shadow_path,
             intent_text=sig["intent_text"][:200],
             tool_count=sig["tool_count"],
         )
-        router._record_decision({
-            **router._decision_base(detail, messages, profile, mode, note, fired_desc),
-            "action": "prefer" if fired_prefer else ("keep_default" if head_unchanged else "reorder"),
+        decision = {
+            **router._decision_base(detail, messages, profile, mode, shadow_note, fired_desc),
+            "action": "shadow" if shadow else ("prefer" if fired_prefer else "keep_default" if head_unchanged else "reorder"),
             "model": head["model"],
             "provider": head["provider"],
             "score": 1.0,
             "from_model": chain[0]["model"],
             "from_provider": chain[0]["provider"],
-            # auto_intent telemetry: the proposed intent + the full ranking feed
-            # the rule-recommendation loop (aggregated most→least proposed).
             "base_intent": base_intent_label,
             "semantic_json": (json.dumps(intent_ranking) if intent_ranking else None),
-        })
+            "classification_source": csrc,
+            "confidence": cconf,
+            "margin": cmargin,
+            "classification_latency_ms": clat,
+            "classifier_backend": cbackend,
+            "classifier_provider": cprov,
+            "classifier_model": cmodel,
+            "classifier_cost_usd": ccost,
+            "selection_reason": "shadow" if shadow else selection_reason,
+            "excluded_json": (json.dumps(gv.exclusions) if gv.exclusions else None),
+            "agent_role": hints.get("role") or None,
+        }
+        decided = router._record_decision(decision)
+        if isinstance(trace, dict):
+            trace["selected_provider"] = head["provider"]
+            trace["selected_model"] = head["model"]
+            if isinstance(decided, int):
+                trace["decision_id"] = decided
+        if shadow:
+            _metrics.note_classification("shadow")
     except Exception:  # noqa: BLE001 — telemetry must never block a request
         pass
+    _metrics.note_selection(profile, "shadow" if shadow else selection_reason)
 
+    if shadow:
+        return True, None
     return True, result

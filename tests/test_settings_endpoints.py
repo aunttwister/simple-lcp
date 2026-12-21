@@ -212,6 +212,39 @@ class TestSettingsApi:
         assert "classifier" in body
         assert "recent_decisions" in body
 
+    def test_routing_status_api_exposes_classifier_backends_and_cache(self, engine, mock_config):
+        init_settings(engine)
+        h = TestHandler(path="/api/routing/smart", engine=engine)
+        h.config = mock_config
+        h.do_GET()
+        assert _status(h) == 200
+        body = _json_body(h)
+        assert set(body["backends"]) == {
+            "chat_completion", "embedding", "decision_model"}
+        assert body["classifier"]["backend"] == "chat_completion"
+        cache = body["classification_cache"]
+        assert cache["max_entries"] == 8192 and cache["ttl_s"] == 300.0
+
+    def test_routing_intent_metrics_api(self, engine, mock_config):
+        init_settings(engine)
+        from src.api import intent_metrics as im
+        im.reset()
+        im.note_classification("cache")
+        h = TestHandler(path="/api/routing/intent-metrics", engine=engine)
+        h.config = mock_config
+        h.do_GET()
+        assert _status(h) == 200
+        body = _json_body(h)
+        assert body["live"]["classifications"]["cache"] == 1
+        assert body["window"]["hours"] == 24
+        # reset=1 zeroes the live counters
+        h = TestHandler(path="/api/routing/intent-metrics?reset=1", engine=engine)
+        h.config = mock_config
+        h.do_GET()
+        assert _status(h) == 200
+        body = _json_body(h)
+        assert body["live"]["classifications"] == {}
+
     def test_routing_policy_update(self, engine, mock_config):
         init_settings(engine)
         h = TestHandler(path="/api/routing/policy", method="POST", engine=engine,
