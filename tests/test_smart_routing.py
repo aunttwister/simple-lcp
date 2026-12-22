@@ -81,7 +81,7 @@ def test_classify_effort_parses_and_fails_open(tmp_path):
         assert res.tier == "complex"
         assert res.error == ""
         sent_payload = mock_post.call_args[0][1]
-        assert sent_payload["max_tokens"] == 10
+        assert sent_payload["max_tokens"] == 900  # reasoning-capable classifiers need headroom
         assert sent_payload["temperature"] == 0
         assert sent_payload["chat_template_kwargs"] == {"enable_thinking": False}
 

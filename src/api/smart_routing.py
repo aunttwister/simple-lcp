@@ -41,7 +41,7 @@ Configuration lives in ``config.raw["dynamic_routing"]``:
         backend: "chat_completion"      # chat_completion | embedding | decision_model
         provider: "deepseek"
         model: "deepseek-flash"
-        timeout_ms: 1500
+        timeout_ms: 5000  # deepseek-v4-flash reasoning tail observed to 3.2s (staging)
       smart_profiles:
         coder:
           mode: "auto_intent"
@@ -91,7 +91,7 @@ logger = get_logger("lcp.smart_routing")
 
 MODES = ("static", "auto_tier", "auto_intent")
 TIERS = ("trivial", "standard", "complex")
-DEFAULT_TIMEOUT_MS = 1500
+DEFAULT_TIMEOUT_MS = 5000  # reasoning classifier p95 ~2s, max 3.2s observed on staging
 MIN_TIMEOUT_MS = 200
 MAX_TIMEOUT_MS = 15000
 MAX_PROMPT_CHARS = 500

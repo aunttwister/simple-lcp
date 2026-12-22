@@ -59,7 +59,7 @@ logger = get_logger("lcp.intent_classifier")
 
 BACKENDS = ("chat_completion", "embedding", "decision_model")
 DEFAULT_BACKEND = "chat_completion"
-DEFAULT_TIMEOUT_MS = 1500
+DEFAULT_TIMEOUT_MS = 5000  # reasoning classifier p95 ~2s, max 3.2s observed on staging
 MIN_TIMEOUT_MS = 200
 MAX_TIMEOUT_MS = 15000
 MAX_PROMPT_CHARS = 500
@@ -401,7 +401,10 @@ class ChatCompletionClassifier(BaseClassifier):
                 "model": self.model,
                 "messages": [{"role": "user", "content": build_effort_prompt(text, labels)}],
                 "temperature": 0,
-                "max_tokens": 10,
+                # Reasoning-capable classifiers (deepseek-v4-flash) spend the budget on
+                # reasoning_content first; 10 tokens produced an empty content and a
+                # guaranteed fail-open on staging. Billed as used, never as capped.
+                "max_tokens": 900,
                 "stream": False,
                 "chat_template_kwargs": {"enable_thinking": False},
             }
@@ -409,7 +412,9 @@ class ChatCompletionClassifier(BaseClassifier):
             # Reasoning-capable classifiers can spend several hundred tokens thinking
             # before writing the ranking (measured up to 410 on the 100-call study);
             # 250 + 60n leaves headroom and is billed as used, not as capped.
-            max_tokens = min(1000, 250 + 60 * len(labels))
+            # Reasoning-capable classifiers (deepseek-v4-flash) emit reasoning_content
+            # before content; a 370-token budget returned empty content on staging.
+            max_tokens = max(900, min(2000, 250 + 200 * len(labels)))
             payload = {
                 "model": self.model,
                 "messages": [{"role": "user",

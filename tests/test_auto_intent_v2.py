@@ -732,9 +732,12 @@ def test_chat_completion_backend_parses_ranking(tmp_path):
     sr.set_classifier_config(cfg, "deepseek", MODEL_CHEAP, timeout_ms=1200)
     body = json.dumps({"choices": [{"message": {"content": "proposed: code\ncode: 70\nqa: 30"}}],
                        "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
-    with patch("src.api.smart_routing._post_chat_completions", return_value=(200, body)), \
+    with patch("src.api.smart_routing._post_chat_completions", return_value=(200, body)) as mock_post, \
          patch("src.server.endpoints._validate_api_base_destination", return_value=None):
         res = sr.classify_intent("fix it", cfg, allowed_labels=["code", "qa"])
+    blob = json.dumps([list(mock_post.call_args.args), mock_post.call_args.kwargs],
+                      default=str)
+    assert '"max_tokens": 900' in blob  # reasoning headroom (deepseek-v4-flash)
     assert res.proposed == "code"
     assert res.ranking == [("code", 0.7), ("qa", 0.3)]
     assert res.backend == "chat_completion" and res.error == ""
