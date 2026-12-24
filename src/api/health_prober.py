@@ -181,7 +181,8 @@ def _targets_from_config(config: Any) -> list[dict]:
                 continue
             out[(prov, base, profile)] = {"provider": prov, "base_url": base, "profile": profile,
                                           "model": step.get("model") or "",
-                                          "wire": pcfg.get("wire") or ""}
+                                          "wire": pcfg.get("wire") or "",
+                                          "plan_status": pcfg.get("plan_status") or ""}
     return list(out.values())
 
 
@@ -377,6 +378,14 @@ class HealthProber:
         HAZARD 7 (below) is the expensive one: a probe is a BILLED request, and
         the pairs that most need probing are exactly the ones nothing calls.
         """
+        # A cancelled plan is not a broken provider: probing it spends (or tries to
+        # spend) a subscription that no longer exists, and every 401/timeout would
+        # be recorded as a provider FAILURE for a vendor the operator has already
+        # left on purpose. Skip it with the reason, so the panel says "cancelled"
+        # rather than "dead". Checked first: it outranks credential/breaker state,
+        # both of which are meaningless for an account that cannot serve.
+        if str(t.get("plan_status") or "").strip().lower() == "cancelled":
+            return "plan cancelled — not probed"
         # A stdio wire (agy_acp) has no HTTP endpoint to call. Probing it would
         # mean spawning the vendor binary and burning a subscription turn every
         # interval; that is neither cheap nor what this prober is for. Report it

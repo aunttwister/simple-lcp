@@ -24,6 +24,47 @@ from .common import *  # noqa: F401, F403
 
 logger = get_logger("lcp.server")
 
+_PLAN_STATUS_VALUES = ("active", "cancelled")
+
+
+def _apply_plan_status(pdata: dict, body: dict) -> str:
+    """Write the provider's subscription state from the request body.
+
+    ``plan_status`` is the only field that turns the switch; ``cancelled_at``
+    (ISO timestamp) and ``cancelled_note`` ride along with it. "cancelled" is a
+    fact about the ACCOUNT (the subscription is gone), not a kill switch: the
+    router records the step as excluded with reason ``plan_cancelled``, the
+    wire-time gate never attempts it (no retry, no breaker failure), and the
+    health prober stops probing it. Clearing (""/"active"/null) is the way back
+    after a renewal. An absent key means "unchanged".
+
+    Returns an error string, or "" on success.
+    """
+    if "plan_status" not in body:
+        return ""
+    raw = body.get("plan_status")
+    val = str(raw).strip().lower() if raw is not None else ""
+    if val in ("", "active"):
+        pdata.pop("plan_status", None)
+        pdata.pop("cancelled_at", None)
+        pdata.pop("cancelled_note", None)
+        return ""
+    if val != "cancelled":
+        return "plan_status must be 'active' or 'cancelled'"
+    at = body.get("cancelled_at")
+    note = body.get("cancelled_note")
+    pdata["plan_status"] = "cancelled"
+    pdata["cancelled_at"] = (
+        str(at).strip()[:40] if at
+        else (str(pdata.get("cancelled_at") or "") or
+              _ep.datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    )
+    if note is not None and str(note).strip():
+        pdata["cancelled_note"] = str(note).strip()[:160]
+    elif "cancelled_note" in body:
+        pdata.pop("cancelled_note", None)
+    return ""
+
 
 class ProviderEndpoints:
     """Provider CRUD, testing, chain reorder."""
@@ -63,6 +104,15 @@ class ProviderEndpoints:
                 # Explicit wait budget at the max_streams ceiling: 0 = spill to
                 # the next chain step at once, null = derive from the relay.
                 "capacity_wait_s": pdata.get("capacity_wait_s"),
+                # Subscription state. "cancelled" means the plan no longer exists:
+                # routing skips the provider (reason plan_cancelled), nothing is
+                # attempted and it is not probed. Mirrored here so the UI/API can
+                # show it without reading the raw config blob.
+                "plan_status": ("cancelled"
+                                if str(pdata.get("plan_status") or "").strip().lower()
+                                == "cancelled" else "active"),
+                "cancelled_at": pdata.get("cancelled_at"),
+                "cancelled_note": pdata.get("cancelled_note"),
             }
         profile_chains = {}
         for pname, pcfg in cfg.profiles.items():
@@ -216,6 +266,10 @@ class ProviderEndpoints:
                     400)
                 return
             provider_data["capacity_wait_s"] = _cw
+        _ps_err = _apply_plan_status(provider_data, body)
+        if _ps_err:
+            self._send_json({"error": _ps_err}, 400)
+            return
         cfg.raw.setdefault("providers", {})[name] = provider_data
         cfg.save()
         # The type is a HARD value in the provider_types table (alembic 029),
@@ -368,6 +422,10 @@ class ProviderEndpoints:
                         400)
                     return
                 pdata["capacity_wait_s"] = val_cw
+        _ps_err = _apply_plan_status(pdata, body)
+        if _ps_err:
+            self._send_json({"error": _ps_err}, 400)
+            return
         cfg.save()
         # Best-effort: refresh the models' served context windows.
         _ep._auto_learn_model_contexts(cfg, name, pdata.get("api_base", ""))

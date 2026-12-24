@@ -75,11 +75,41 @@ REASON_CONTEXT = "context_too_small"
 REASON_BUDGET = "budget_exhausted"
 REASON_CAPACITY = "at_capacity"
 REASON_UNREGISTERED = "provider_disabled"
+# The provider's paid plan/subscription is cancelled (provider config
+# ``plan_status: "cancelled"``, see PLAN_STATUS_* below). Distinct from
+# ``provider_disabled`` on purpose: that is an operator kill switch, this is a
+# billing fact about the account, and the decision log has to tell them apart.
+REASON_PLAN_CANCELLED = "plan_cancelled"
 
 EXCLUSION_REASONS = (
-    REASON_DISABLED, REASON_UNREGISTERED, REASON_BREAKER, REASON_VISION,
-    REASON_CONTEXT, REASON_BUDGET, REASON_CAPACITY,
+    REASON_DISABLED, REASON_UNREGISTERED, REASON_PLAN_CANCELLED, REASON_BREAKER,
+    REASON_VISION, REASON_CONTEXT, REASON_BUDGET, REASON_CAPACITY,
 )
+
+# Provider-level subscription state, stored on the provider's config entry
+# (``gateway_config:providers.<name>``) so it needs no schema change and is read
+# by every consumer of the config (routing, wire-time gate, health prober, UI).
+# Absent / "active" == the normal case; "cancelled" == the plan is cancelled and
+# no request may be sent to it. ``cancelled_at`` (ISO date) is set alongside so a
+# cancelled plan can be attributed a cut-off in spend records.
+PLAN_STATUS_KEY = "plan_status"
+PLAN_STATUS_ACTIVE = "active"
+PLAN_STATUS_CANCELLED = "cancelled"
+
+
+def plan_status_of(provider_cfg: Any) -> str:
+    """Normalised plan status for one provider config entry: 'cancelled' | 'active'."""
+    if not isinstance(provider_cfg, dict):
+        return PLAN_STATUS_ACTIVE
+    raw = str(provider_cfg.get(PLAN_STATUS_KEY) or "").strip().lower()
+    return PLAN_STATUS_CANCELLED if raw == PLAN_STATUS_CANCELLED else PLAN_STATUS_ACTIVE
+
+
+def provider_plan_cancelled(config: Any, provider: str) -> bool:
+    """True when *provider*'s plan is marked cancelled in the live config."""
+    providers = getattr(config, "providers", None) or {}
+    pcfg = providers.get(provider) if isinstance(providers, dict) else None
+    return plan_status_of(pcfg) == PLAN_STATUS_CANCELLED
 
 
 @dataclass
@@ -293,6 +323,16 @@ def apply_hard_constraints(chain: list[dict], config: Any,
         # may carry inline base_url steps and unit fixtures use synthetic providers.
         if isinstance(pdata, dict) and pdata.get("enabled") is False:
             _exclude(REASON_UNREGISTERED)
+            continue
+
+        # Cancelled plan: the account cannot serve (the subscription is gone), so
+        # the step is not a candidate. Recorded with its own reason so the decision
+        # row says "cancelled" instead of inventing a failure (breaker/budget) that
+        # never happened. Checked before the breaker so a cancelled vendor's stale
+        # dead breaker row cannot mask the real reason.
+        if plan_status_of(pdata) == PLAN_STATUS_CANCELLED:
+            _exclude(REASON_PLAN_CANCELLED,
+                     f"cancelled_at={str((pdata or {}).get('cancelled_at') or 'unknown')}")
             continue
 
         if ctx.provider_available is not None:

@@ -682,6 +682,14 @@ class HealthEndpoints:
 
         model_limits = self.config.model_limits
 
+        # A provider whose plan is cancelled cannot serve, so it must not be
+        # advertised as an option: a client that saw it would size/select against
+        # a lane that always falls through. Same fact the router records as
+        # reason "plan_cancelled".
+        def _plan_cancelled(provider: str) -> bool:
+            pdata = (getattr(self.config, "providers", None) or {}).get(provider) or {}
+            return str(pdata.get("plan_status") or "").strip().lower() == "cancelled"
+
         profiles_iter = (
             [(profile, self.config.profiles[profile])]
             if profile
@@ -692,6 +700,8 @@ class HealthEndpoints:
             for step in prof_cfg["chain"]:
                 mid = step["model"]
                 provider = step["provider"]
+                if _plan_cancelled(provider):
+                    continue
 
                 if mid not in model_provider_seen:
                     model_provider_seen[mid] = set()
@@ -709,6 +719,12 @@ class HealthEndpoints:
         # ── Emit profile entries as virtual models ──
         for prof_name, prof_cfg in profiles_iter:
             chain = prof_cfg.get("chain", [])
+            if not chain:
+                continue
+            # Only the steps that can actually serve count: a cancelled plan is
+            # dropped before the floor is computed and before the option list is
+            # built. A profile with nothing live left is not advertised at all.
+            chain = [s for s in chain if not _plan_cancelled(s["provider"])]
             if not chain:
                 continue
 

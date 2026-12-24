@@ -2048,6 +2048,11 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
     # (e.g. a json_schema response_format against a text-only provider). Like a rejection, this
     # means "no provider here can answer this", not "the gateway is broken".
     unservable = 0
+    # Steps skipped because the provider's plan is cancelled (provider config
+    # plan_status == "cancelled"). Like capacity/budget this is NOT a failure: the
+    # account is gone, so nothing is attempted, no retry is burned and the breaker
+    # is never touched — the chain falls through to the next live provider.
+    cancelled_skipped = 0
 
     # Per-chain memory of providers that rejected THIS request body as invalid.
     # Cleared here (concurrent chains each track their own) so a 400 on one
@@ -2198,6 +2203,30 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                 errors.append(f"{provider_name}/{model}: model does not support vision/image input")
                 failed_providers.append(provider_name)
                 continue
+
+        # Check plan status — a provider whose subscription is cancelled cannot
+        # serve. Skip it BEFORE the breaker so no failure is recorded against a
+        # dead account (the breaker would otherwise log a trip/failover for a
+        # vendor we are not paying), and so the record says why it was skipped.
+        _pcfg_cancelled = (config.providers.get(provider_name) or {})
+        if str(_pcfg_cancelled.get("plan_status") or "").strip().lower() == "cancelled":
+            cancelled_skipped += 1
+            _cancelled_at = str(_pcfg_cancelled.get("cancelled_at") or "")
+            logger.warning(
+                "provider_skipped_plan_cancelled",
+                profile=profile_name,
+                provider=provider_name,
+                model=model,
+                cancelled_at=_cancelled_at or None,
+                attempt=i + 1,
+                chain_len=chain_len,
+            )
+            errors.append(
+                f"{provider_name}: plan cancelled"
+                + (f" ({_cancelled_at})" if _cancelled_at else "")
+            )
+            failed_providers.append(provider_name)
+            continue
 
         # Check circuit breaker
         if not cb.is_available(provider_name, base_url, profile_name):
@@ -2769,6 +2798,16 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
             f"All {chain_len} provider(s) in profile {profile_name} are over their spending "
             f"budget: {'; '.join(errors)}",
             provider=_attribute(failed_providers),
+        )
+
+    # Every step in the chain has a cancelled plan: no live provider is left, and
+    # no request was attempted. Logged as its own event so the ledger shows a
+    # configuration fact ("all plans cancelled") rather than a provider outage.
+    if attempted == 0 and cancelled_skipped and cancelled_skipped == chain_len:
+        logger.warning(
+            "all_providers_plan_cancelled",
+            profile=profile_name,
+            steps=chain_len,
         )
 
     # Every step that was actually tried refused because the provider was full.

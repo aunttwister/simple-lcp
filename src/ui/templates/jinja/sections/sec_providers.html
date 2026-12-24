@@ -144,6 +144,21 @@
       <div class="form-help">How long the relay waits with NO bytes at all before abandoning a step. Minimum 30. Generous values cost you a held slot when something hangs; tight values kill slow generations. Set per provider when they differ — a local cold start and a cloud API do.</div>
     </div>
   </div>
+  <div class="form-row">
+    <div class="form-field">
+      <label class="form-label" for="provPlanStatus">Plan status</label>
+      <select class="form-select" id="provPlanStatus" autocomplete="off">
+        <option value="active">active — subscription valid, may serve</option>
+        <option value="cancelled">cancelled — subscription ended, never routed to</option>
+      </select>
+      <div class="form-help">A cancelled plan is skipped by the router and never attempted: no retries, no breaker failures, no health probes. Recorded as reason <code>plan_cancelled</code> wherever it is skipped, so API-call records say why. Set back to active after a renewal.</div>
+    </div>
+    <div class="form-field">
+      <label class="form-label" for="provPlanNote">Cancellation note <span style="font-weight:400;color:hsl(var(--muted-foreground))">(optional)</span></label>
+      <input class="form-input" id="provPlanNote" type="text" maxlength="160" placeholder="e.g. subscription ended 2026-12-23" autocomplete="off">
+      <div class="form-help">Shown next to the cancelled marker; kept with the provider, cleared when the plan is set back to active.</div>
+    </div>
+  </div>
   <div class="form-field">
     <label class="form-label">Selected models</label>
     <div id="selectedModels" class="chip-row" style="max-width:none;min-height:1.5rem"></div>
@@ -205,7 +220,7 @@
   <th scope="col">Name</th><th scope="col">Type</th><th scope="col">Base URL</th><th scope="col">Key</th><th scope="col">Models</th><th scope="col">Actions</th>
 </tr></thead><tbody id="providersBody">
 {% if providers %}{% for name, pdata in providers.items() %}
-<tr><td><b>{{ name }}</b></td>
+<tr><td><b>{{ name }}</b>{% if pdata.get('plan_status') == 'cancelled' %}<br><span class="badge" style="background:hsl(var(--destructive));color:#fff;text-transform:none" title="cancelled_at={{ pdata.get('cancelled_at', '') }}{% if pdata.get('cancelled_note') %} · {{ pdata.get('cancelled_note') }}{% endif %}">plan cancelled</span>{% endif %}</td>
 {% set _pt = provider_types.get(name, '') %}
 <td class="prov-type-cell">{% if _pt %}<span class="badge badge-success" style="text-transform:none">{{ _pt }}</span>{% if not provider_type_declared.get(name) %}<span class="prov-inferred" title="Not declared on this provider — read from the name">inferred</span>{% endif %}{% else %}<span class="badge" style="background:hsl(var(--secondary));color:hsl(var(--muted-foreground));text-transform:none">unclassified</span>{% endif %}</td>
 <td class="mono prov-url" title="{{ pdata.get('api_base', '') }}">{{ pdata.get('api_base', '—') }}</td><td>{% if provider_has_keys.get(name) %}<span class="badge badge-success">stored</span>{% else %}<span class="muted-sm">—</span>{% endif %}</td>
