@@ -33,6 +33,8 @@ def config():
         side_effect=lambda name: {
             "deepseek": "deepseek", "commandcode": "commandcode",
             "opencode": "opencode", "local-zgx": "local",
+            "codex-hiyas": "chatgpt", "gemini-sub": "gemini",
+            "gemini-api": "gemini_api",
         }.get(name, ""))
     cfg.profiles = {
         "l2": {"chain": [{"provider": "opencode", "model": "m"}]},
@@ -144,6 +146,29 @@ def test_cost_splits_by_billing_family(config, headers, temp_db):
     assert ctx["subs_cost_fmt"] == "$3.50"
     assert ctx["local_cost_fmt"] == "$0.10"
     assert ctx["usage_value_fmt"] == "$6.60"
+
+
+def test_chatgpt_and_gemini_types_land_in_their_buckets(config, headers, temp_db):
+    """A declared type the allowlists omit falls through to 'unknown' (Unclassified)."""
+    import json
+    _, engine = temp_db
+    with get_session(engine) as s:
+        s.add_all([
+            _row(provider="codex-hiyas", cost=2.0, prompt_tokens=100,
+                 completion_tokens=10),                      # chatgpt -> subs
+            _row(provider="gemini-sub", cost=1.0),           # gemini -> subs
+            _row(provider="gemini-api", cost=0.5),           # gemini_api -> metered
+        ])
+        s.commit()
+    ctx = dashboard_context(config, engine, headers, period="14")
+    b = json.loads(ctx["breakdown_json"])
+    families = {p["provider"]: p["family"] for p in b["cost"]["providers"]}
+    assert families == {
+        "codex-hiyas": "subs", "gemini-sub": "subs", "gemini-api": "metered",
+    }
+    assert b["cost"]["totals"]["subs"] == 3.0
+    assert b["cost"]["totals"]["metered"] == 0.5
+    assert b["cost"]["totals"]["unknown"] == 0.0
 
 
 def test_error_rows_do_not_pollute_the_split(config, headers, temp_db):

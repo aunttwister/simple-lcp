@@ -9,8 +9,9 @@ A ChatGPT plan is a SIGN-IN, not an API key. The provider IS the official
   * declares the preset the form saves: ``type: chatgpt``, ``wire: codex_exec``,
     ``api_base: ""`` (by design — nothing is fetched over HTTP by LCP);
   * answers "Test connection" from the binary + sign-in, not an HTTP probe;
-  * leaves pricing undeclared: a flat subscription has no sourced per-token
-    rate, so spend stays "not computable" instead of inventing a number.
+  * prices gpt-6.3-astra at OpenAI API Standard LIST PRICE as a usage
+    VALUATION (not billed spend — the plan itself is flat-rate). Models without
+    a sourced list-price row stay unpriced instead of inventing a number.
 
 Auth mode
 ---------
@@ -49,6 +50,25 @@ _SUPPORTED_MODELS: list[str] = [
     "gpt-6-luna",
     "gpt-5.6-luna",
 ]
+
+#: OpenAI API Standard list price per 1M tokens, USD, for a LIST-PRICE
+#: VALUATION of flat-rate subscription usage (the plan bills a flat fee, not
+#: tokens). Source: https://developers.openai.com/api/docs/models/gpt-6.3-astra
+#: read 2026-12-24.
+#:
+#: Standard tier only (not Fast 2x, Batch 0.5x, regional +10%). Above 272,000
+#: input tokens the LONG rates apply to the whole request. Cache-write premiums
+#: ($10/$20 per 1M) are not separable here because the ledger stores cache
+#: reads/misses only — the valuation is reads + uncached input + output.
+#: Add a model only with a cited rate: a wrong number silently corrupts every
+#: report touching it.
+_PRICING: dict[str, dict[str, float]] = {
+    "gpt-6.3-astra": {
+        "short_cache_hit": 0.40, "short_cache_miss": 8.00, "short_output": 40.00,
+        "long_cache_hit": 0.80, "long_cache_miss": 16.00, "long_output": 60.00,
+        "long_context_threshold": 272_000,
+    },
+}
 
 
 class ChatGptSubCostPlugin(CostPlugin):
@@ -106,12 +126,41 @@ class ChatGptSubCostPlugin(CostPlugin):
         return codex_identity.models_for(ident)
 
     def get_pricing(self, model: str) -> Optional[dict]:
-        """None: a flat subscription has no sourced per-token rate."""
-        return None
+        """Short-context Standard list rates, or None when unsourced.
+
+        Callers that need the actual request cost (including the long-context
+        tier above 272k input tokens) must use ``calculate_cost``.
+        """
+        row = _PRICING.get(model)
+        if row is None:
+            return None
+        return {
+            "cache_hit": row["short_cache_hit"],
+            "cache_miss": row["short_cache_miss"],
+            "output": row["short_output"],
+        }
 
     def calculate_cost(self, model: str, usage: dict) -> Optional[float]:
-        """None: token counts do not price a flat subscription."""
-        return None
+        """List-price VALUATION of a turn; None when the model is unsourced."""
+        row = _PRICING.get(model)
+        if row is None:
+            return None
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        cache_hit = int(usage.get("prompt_cache_hit_tokens") or 0)
+        cache_miss = int(usage.get("prompt_cache_miss_tokens")
+                         or max(0, prompt_tokens - cache_hit))
+        output_tokens = int(usage.get("completion_tokens") or 0)
+        if prompt_tokens > row["long_context_threshold"]:
+            hit_rate, miss_rate, out_rate = (
+                row["long_cache_hit"], row["long_cache_miss"], row["long_output"])
+        else:
+            hit_rate, miss_rate, out_rate = (
+                row["short_cache_hit"], row["short_cache_miss"], row["short_output"])
+        return (
+            (cache_hit / 1_000_000) * hit_rate
+            + (cache_miss / 1_000_000) * miss_rate
+            + (output_tokens / 1_000_000) * out_rate
+        )
 
     # ── engine binding (same contract as the gemini plugin) ────────────────
 
@@ -280,12 +329,14 @@ class ChatGptSubCostPlugin(CostPlugin):
         base: dict[str, Any] = {
             "billing": "flat",
             "metered": False,
+            "valuation": "OpenAI API Standard list-price valuation (gpt-6.3-astra; short/long context tier)",
             "summary": summary,
             "note": (
-                "Flat-rate ChatGPT subscription — no per-token price; spend is "
-                "not computable. Tokens here are measured at the codex turn "
-                "boundary. Plan quota and vendor usage come from the signed-in "
-                "codex app-server (account/rateLimits/read, account/usage/read)."
+                "Flat-rate ChatGPT subscription — no per-token bill; per-token "
+                "dollars are an OpenAI API Standard list-price valuation. Tokens "
+                "here are measured at the codex turn boundary. Plan quota and "
+                "vendor usage come from the signed-in codex app-server "
+                "(account/rateLimits/read, account/usage/read)."
             ),
         }
         snap = self._account_snapshot()

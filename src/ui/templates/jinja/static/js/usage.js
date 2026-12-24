@@ -71,8 +71,8 @@ var TYPE_NOTES = {
         + 'spend is reported as not computable.',
   gemini_api: 'Gemini AI Studio — metered API key, no subscription sign-in.',
   chatgpt: 'ChatGPT subscription — flat-rate, not metered per token. Tokens are measured at the codex turn boundary; '
-         + 'spend is reported as not computable. Plan quota, purchased credits, reset credits and lifetime/daily usage are '
-         + 'reported by the signed-in codex app-server.'
+         + 'dollars shown are an OpenAI API Standard list-price valuation, not billed spend. Plan quota, purchased credits, '
+         + 'reset credits and lifetime/daily usage are reported by the signed-in codex app-server.'
 };
 
 // A cancelled subscription is an account fact, not a rate limit: the router

@@ -40,8 +40,8 @@ from .render import render_page
 # CUR-330: billing-model families. A provider's family decides which bucket of
 # the cost card its spend lands in. Declared `type` (the provider_types store)
 # wins; the name heuristics only catch what was never classified.
-_METERED_TYPES = {"deepseek"}
-_SUB_TYPES = {"opencode", "commandcode"}
+_METERED_TYPES = {"deepseek", "gemini_api"}
+_SUB_TYPES = {"opencode", "commandcode", "chatgpt", "gemini"}
 _LOCAL_TYPES = {"local"}
 # Providers that never name a real route: error rows and unrouted failures.
 _NON_ROUTE_PROVIDERS = {"error", "unknown", ""}
@@ -112,6 +112,8 @@ def dashboard_context(config, engine, headers, profile_filter=None, period="14")
         if name.startswith("local") or name == "llamacpp":
             return "local"
         if name.startswith("commandcode") or name.startswith("opencode"):
+            return "subs"
+        if name.startswith("chatgpt") or name.startswith("codex"):
             return "subs"
         if "deepseek" in name:
             return "metered"

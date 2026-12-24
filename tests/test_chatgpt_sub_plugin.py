@@ -970,6 +970,7 @@ def test_chatgpt_fetch_subscription_surfaces_plan_quota_credits_and_vendor_usage
     sub = plugin.fetch_subscription()
     assert sub is not None
     assert sub["billing"] == "flat" and sub["metered"] is False
+    assert "list-price valuation" in sub["valuation"]
     assert sub["plan_type"] == "plus"
     assert sub["five_hour_pct"] == 23.0
     assert sub["weekly_pct"] == 7.0
@@ -981,6 +982,27 @@ def test_chatgpt_fetch_subscription_surfaces_plan_quota_credits_and_vendor_usage
     assert sub["vendor_usage"]["peak_daily_tokens"] == 48972770
     assert sub["vendor_usage"]["current_streak_days"] == 4
     assert sub["vendor_daily_tokens"][-1] == {"date": "2026-12-20", "tokens": 2000}
+
+
+def test_gpt63_astra_is_valued_at_openai_list_price():
+    p = ChatGptSubCostPlugin().bind_provider("gpt-a")
+    assert p.get_pricing("gpt-6.3-astra") == {
+        "cache_hit": 0.40, "cache_miss": 8.00, "output": 40.00,
+    }
+    assert p.calculate_cost("gpt-6.3-astra", {
+        "prompt_tokens": 200_000, "prompt_cache_hit_tokens": 50_000,
+        "prompt_cache_miss_tokens": 150_000, "completion_tokens": 20_000,
+    }) == pytest.approx(2.02)
+    # above 272k prompt tokens the long-context rates price the whole request
+    assert p.calculate_cost("gpt-6.3-astra", {
+        "prompt_tokens": 300_000, "prompt_cache_hit_tokens": 100_000,
+        "prompt_cache_miss_tokens": 200_000, "completion_tokens": 50_000,
+    }) == pytest.approx(6.28)
+    # a model with no sourced list-price row stays unpriced (None, not 0.0)
+    assert p.calculate_cost("gpt-6.2-sol", {
+        "prompt_tokens": 1000, "completion_tokens": 10,
+    }) is None
+    assert p.get_pricing("gpt-6.2-sol") is None
 
 
 def test_usage_ui_renders_chatgpt_credits_and_vendor_usage_panel():
