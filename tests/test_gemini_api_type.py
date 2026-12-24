@@ -136,7 +136,7 @@ def test_the_type_select_offers_both_gemini_surfaces():
 
 def test_a_signed_in_provider_is_offered_sign_out_not_sign_in():
     html = _render()
-    assert "btn.textContent=signed?'Sign out':'Sign in with Google'" in html, (
+    assert "btn.textContent=signed?'Sign out':'Sign in'" in html, (
         "the card still offers Sign in on an already-signed-in provider, which "
         "reads as though the sign-in had been lost"
     )

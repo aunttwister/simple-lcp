@@ -28,6 +28,8 @@ Same return contract as ``forward_request``: non-streaming returns
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import os
 import queue
@@ -265,6 +267,85 @@ def _looks_like_funding_banner(text: str, markers: tuple) -> bool:
     return _f(text, markers)
 
 
+def _extract_inline_images(messages) -> list[bytes]:
+    """Collect inline ``data:image/...`` parts from OpenAI messages.
+
+    Codex exec accepts local image files via ``--image=<path>``; the wire
+    writes each decoded data URL into the per-turn workdir. Remote URLs are
+    refused rather than fetched (no outbound download from inside a request).
+    """
+    from .exceptions import ProviderBadRequestError
+
+    out: list[bytes] = []
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") not in ("image_url", "input_image"):
+                continue
+            url = part.get("image_url")
+            if isinstance(url, dict):
+                url = url.get("url")
+            if not isinstance(url, str) or not url:
+                continue
+            if not url.startswith("data:"):
+                raise ProviderBadRequestError(
+                    "codex_exec wire supports inline data: image URLs only "
+                    "(remote image URLs cannot be fetched inside a request)."
+                )
+            _header, _, data = url.partition(",")
+            if not data:
+                continue
+            try:
+                raw = base64.b64decode(data, validate=False)
+            except (ValueError, binascii.Error) as exc:
+                raise ProviderBadRequestError(
+                    f"codex_exec wire could not decode an inline image: {exc}"
+                ) from exc
+            if raw:
+                out.append(raw)
+    return out
+
+
+def _image_ext(raw: bytes) -> str:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ".webp"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    return ".png"
+
+
+def _write_inline_images(workdir: str, images: list[bytes]) -> list[str]:
+    """Write images into the turn workdir, mode 600; return their paths."""
+    from .exceptions import ProviderBadRequestError
+
+    paths: list[str] = []
+    if len(images) > 8:
+        raise ProviderBadRequestError(
+            f"codex_exec wire accepts at most 8 images per request (got {len(images)})"
+        )
+    for idx, raw in enumerate(images, 1):
+        if len(raw) > 15 * 1024 * 1024:
+            raise ProviderBadRequestError(
+                f"codex_exec wire image {idx} is too large ({len(raw)} bytes; max 15 MB)"
+            )
+        path = os.path.join(workdir, f"image-{idx:02d}{_image_ext(raw)}")
+        with open(path, "wb") as fh:
+            fh.write(raw)
+        os.chmod(path, 0o600)
+        paths.append(path)
+    return paths
+
+
 #: Codex app-server's isolated mode strips the vendor's own instructions and
 #: built-in tools; both instruction strings MUST be explicit or thread/start is
 #: rejected. The caller's actual system prompt is still in the flattened prompt.
@@ -279,7 +360,10 @@ _CODEX_APP_SERVER_DEVELOPER = (
     "matching their schemas. When you need a tool result, issue the tool call "
     "and stop; do not describe the call in prose instead of making it. The "
     "host executes the call and sends its result on the next request. Do not "
-    "repeat a tool call for a step already requested."
+    "repeat a tool call for a step already requested. Every [Tool result ...] "
+    "message in the transcript is a completed result returned by the host: "
+    "never issue the same tool call again to obtain it; continue from that "
+    "result (answer the user or make a different next tool call)."
 )
 
 def _codex_dynamic_tool_name(name: str, used: set) -> str:
@@ -376,17 +460,19 @@ def _prepare_messages_for_codex(messages) -> list[dict]:
 
 
 def _flatten_and_fit(provider_cfg: dict, body: dict, provider_name: str,
-                     warning_sink=None) -> str:
+                     warning_sink=None, *, has_images: bool = False) -> str:
     from .exceptions import ProviderBadRequestError
     from .wire_agy_acp import fit_prompt, flatten_messages
 
     messages = _prepare_messages_for_codex(body.get("messages") or [])
     system_text, body_text = flatten_messages(messages)
     if not (system_text or body_text).strip():
-        raise ProviderBadRequestError(
-            f"Provider {provider_name}: the request carries no text content the "
-            f"codex_exec wire can send (image-only prompts are not supported here)."
-        )
+        if not has_images:
+            raise ProviderBadRequestError(
+                f"Provider {provider_name}: the request carries no text content the "
+                f"codex_exec wire can send (image-only prompts are not supported here)."
+            )
+        body_text = "See the attached image(s)."
     non_system = [m for m in messages if (m.get("role") or "").strip().lower() != "system"]
     limit = int(provider_cfg.get("prompt_byte_limit") or CODEX_PROMPT_BYTE_LIMIT)
     prompt, stats = fit_prompt(system_text, non_system, limit=limit)
@@ -411,16 +497,19 @@ def _flatten_and_fit(provider_cfg: dict, body: dict, provider_name: str,
     return prompt
 
 
-def _build_argv(binary: str, model: str, workdir: str) -> list[str]:
+def _build_argv(binary: str, model: str, workdir: str,
+                image_paths: list[str] | None = None) -> list[str]:
     argv = [
         binary, "exec", "--json",
         "--skip-git-repo-check", "--ephemeral",
         "--color", "never", "--sandbox", "read-only",
-        "--cd", workdir, "-",
+        "--cd", workdir,
     ]
     if model:
-        # Insert before the trailing "-" (the prompt-from-stdin marker).
-        argv[-1:-1] = ["-m", model]
+        argv += ["-m", model]
+    for path in image_paths or []:
+        argv.append(f"--image={path}")
+    argv.append("-")
     return argv
 
 
@@ -592,8 +681,19 @@ def _run_app_server_turn(provider_cfg: dict, body: dict, headers: dict | None,
             f"(codex login --device-auth) for this provider and approve it in a browser."
         )
 
+    images = _extract_inline_images(body.get("messages") or [])
     prompt = _flatten_and_fit(provider_cfg, body, provider_name,
-                              warning_sink=warning_sink)
+                              warning_sink=warning_sink, has_images=bool(images))
+    if images and not prompt.strip():
+        prompt = "See the attached image(s)."
+    messages = body.get("messages") or []
+    last = messages[-1] if messages else {}
+    if isinstance(last, dict) and (last.get("role") or "").strip().lower() == "tool":
+        prompt += (
+            "\n\nThe host returned the latest tool result above. Do not repeat "
+            "the tool call that produced it; use the result to answer the user, "
+            "or make a different next tool call."
+        )
     wire_model = (body.get("model") or provider_cfg.get("model") or "").strip()
     if wire_model in ("default", "auto"):
         wire_model = ""
@@ -602,6 +702,11 @@ def _run_app_server_turn(provider_cfg: dict, body: dict, headers: dict | None,
     workroot = home / "work"
     workroot.mkdir(parents=True, exist_ok=True)
     workdir = tempfile.mkdtemp(prefix="turn-", dir=str(workroot))
+    try:
+        image_paths = _write_inline_images(workdir, images)
+    except Exception:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise
     env = _spawn_env(provider_name)
     argv = [str(binary), "app-server", "--listen", "stdio://"]
 
@@ -680,11 +785,14 @@ def _run_app_server_turn(provider_cfg: dict, body: dict, headers: dict | None,
             )
         thread_model = str(thread_result.get("model") or thread.get("model") or "")
 
+        turn_input: list[dict] = [{"type": "text", "text": prompt}]
+        for path in image_paths:
+            turn_input.append({"type": "localImage", "path": path})
         session.send({
             "jsonrpc": "2.0", "id": 3, "method": "turn/start",
             "params": {
                 "threadId": thread_id,
-                "input": [{"type": "text", "text": prompt}],
+                "input": turn_input,
             },
         })
         turn_result = _wait_response(3, "turn/start")
@@ -850,6 +958,7 @@ def _run_app_server_turn(provider_cfg: dict, body: dict, headers: dict | None,
         "usage_source": "codex app-server thread/tokenUsage/updated (measured)",
         "tool_calls": len(calls),
         "dynamic_tools": len(dynamic_tools),
+        "images": len(image_paths),
     }
     detail["prompt_tokens"] = usage.get("prompt_tokens", 0)
     detail["completion_tokens"] = usage.get("completion_tokens", 0)
@@ -937,8 +1046,9 @@ def _run_turn(provider_cfg: dict, body: dict, headers: dict | None,
             f"(codex login --device-auth) for this provider and approve it in a browser."
         )
 
+    images = _extract_inline_images(body.get("messages") or [])
     prompt = _flatten_and_fit(provider_cfg, body, provider_name,
-                              warning_sink=warning_sink)
+                              warning_sink=warning_sink, has_images=bool(images))
     wire_model = (body.get("model") or provider_cfg.get("model") or "").strip()
     if wire_model in ("default", "auto"):
         wire_model = ""
@@ -948,7 +1058,12 @@ def _run_turn(provider_cfg: dict, body: dict, headers: dict | None,
     workroot.mkdir(parents=True, exist_ok=True)
     workdir = tempfile.mkdtemp(prefix="turn-", dir=str(workroot))
     env = _spawn_env(provider_name)
-    argv = _build_argv(str(binary), wire_model, workdir)
+    try:
+        image_paths = _write_inline_images(workdir, images)
+    except Exception:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise
+    argv = _build_argv(str(binary), wire_model, workdir, image_paths)
 
     turn = _Turn()
     started = time.time()
@@ -1014,6 +1129,7 @@ def _run_turn(provider_cfg: dict, body: dict, headers: dict | None,
         "model_requested": wire_model,
         "interactive_only": interactive_only,
         "prompt_bytes": len(prompt.encode("utf-8")),
+        "images": len(image_paths),
         "thread_id": turn.thread_id,
         "events": turn.event_count,
         "exit_code": rc,

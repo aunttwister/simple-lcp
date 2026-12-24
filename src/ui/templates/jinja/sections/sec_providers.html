@@ -178,22 +178,21 @@
   <div id="provIdentity" style="display:none;margin-top:0.9rem;border-top:1px solid hsl(var(--card-border));padding-top:0.9rem">
     <div class="pd-head-row" style="justify-content:space-between;align-items:flex-start">
       <div>
-        <b style="font-size:0.83rem">Google sign-in</b>
-        <div class="form-help" style="margin-top:0.15rem">
+        <b id="provIdentityTitle" style="font-size:0.83rem">Sign in</b>
+        <div class="form-help" id="provIdentityHelp" style="margin-top:0.15rem">
           This subscription's own account. Sign-in is stored in this provider's private credential
-          directory, so several Gemini subscriptions can coexist — each with its own Google account
-          and its own <code>agy</code> copy.
+          directory, so several subscriptions can coexist — each with its own account.
         </div>
       </div>
       <span class="sc-pill" id="provIdentityState">unknown</span>
     </div>
     <div class="pd-head-row" style="margin-top:0.5rem">
-      <button class="btn btn-outline btn-sm" id="provIdentityStart" onclick="providerIdentityStart()">Sign in with Google</button>
+      <button class="btn btn-outline btn-sm" id="provIdentityStart" onclick="providerIdentityStart()">Sign in</button>
       <button class="btn btn-outline btn-sm" id="provIdentityCancel" onclick="providerIdentityCancel()">Cancel sign-in</button>
     </div>
     <div id="provIdentityUrlRow" style="display:none;margin-top:0.6rem">
       <label class="form-label">Authorize URL</label>
-      <a id="provIdentityUrl" href="#" target="_blank" rel="noopener noreferrer">Open Google sign-in</a>
+      <a id="provIdentityUrl" href="#" target="_blank" rel="noopener noreferrer">Open sign-in</a>
     </div>
     <div id="provIdentityCodeRow" style="display:none;margin-top:0.6rem">
       <label class="form-label" for="provIdentityCode">Authorization code</label>
@@ -201,6 +200,14 @@
              placeholder="paste the code or the full redirect URL">
       <div class="pd-head-row" style="margin-top:0.4rem">
         <button class="btn btn-primary btn-sm" id="provIdentitySubmit" onclick="providerIdentitySubmit()">Finish sign-in</button>
+      </div>
+    </div>
+    <div id="provIdentityDeviceCodeRow" style="display:none;margin-top:0.6rem">
+      <label class="form-label">One-time code</label>
+      <div><code id="provIdentityDeviceCode" style="font-size:1.05rem;padding:2px 8px;border:1px solid hsl(var(--card-border));border-radius:4px;user-select:all"></code></div>
+      <div class="form-help" style="margin-top:0.25rem">
+        Open the sign-in link above and enter this code. The codex process polls OpenAI itself —
+        the status pill turns "signed in" when it finishes; nothing to paste back here.
       </div>
     </div>
     <div class="form-help" id="provIdentityStatus" role="status" aria-live="polite" style="margin-top:0.35rem"></div>

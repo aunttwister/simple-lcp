@@ -5,8 +5,14 @@ var _discoverPlan=null; // {id, status, error} from /api/providers/discover for 
 // Keep the sign-in panel honest about the CURRENT type selection: an API
 // vendor has no Google sign-in to offer, a subscription has nothing else.
 document.addEventListener('change',function(ev){
-  if(ev.target && ev.target.id==='provType' && typeof refreshProviderIdentity==='function'){
-    refreshProviderIdentity();
+  if(ev.target && ev.target.id==='provType'){
+    if(typeof refreshProviderIdentity==='function')refreshProviderIdentity();
+    // A subscription has no credential to Test until its sign-in is finished,
+    // and the sign-in needs the provider row saved first — so Save must not wait
+    // for a passing Test on sign-in types.
+    if(typeof _provIsSubscription==='function' && _provIsSubscription()){
+      var sb=document.getElementById('provSaveBtn'); if(sb) sb.disabled=false;
+    }
   }
 });
 function loadPresets(){api('GET','/api/providers/presets').then(function(d){var s=document.getElementById('provPreset');Object.keys(d.presets||{}).forEach(function(k){s.innerHTML+='<option value="'+k+'">'+k+'</option>'})})}

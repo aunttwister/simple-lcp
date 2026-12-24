@@ -44,13 +44,34 @@ FAKE_CODEX = textwrap.dedent("""\
     if [ "$1" = "app-server" ]; then
       while IFS= read -r line; do
         case "$line" in
-          *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"fake"}}' ;;
-          *'"method":"thread/start"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"thr_app"},"model":"gpt-5.1-codex"}}' ;;
-          *'"method":"turn/start"'*)
+          *'initialize'*)
+            echo '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"fake"}}'
+            ;;
+          *'model/list'*)
+            echo '{"id":2,"result":{"data":[{"id":"gpt-6.3-astra","displayName":"GPT-6.3-Astra","hidden":false},{"id":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","hidden":false},{"id":"gpt-reserve","displayName":"GPT-Reserve","hidden":true}],"nextCursor":null}}'
+            ;;
+          *'account/rateLimits/read'*)
+            echo '{"id":2,"result":{"ordinaryUsageAllowed":true,"rateLimits":{"limitId":"codex","primary":{"usedPercent":23,"windowDurationMins":300,"resetsAt":1797780000},"secondary":{"usedPercent":7,"windowDurationMins":10080,"resetsAt":1798300000},"credits":{"hasCredits":false,"unlimited":false,"balance":"0"},"planType":"plus"},"rateLimitResetCredits":{"availableCount":1,"credits":[{"title":"Full reset (Weekly + 5 hr)","status":"available","expiresAt":1798262213}]}}}'
+            ;;
+          *'account/usage/read'*)
+            echo '{"id":3,"result":{"summary":{"lifetimeTokens":120880642,"peakDailyTokens":48972770,"longestRunningTurnSec":12657,"currentStreakDays":4,"longestStreakDays":11},"dailyUsageBuckets":[{"startDate":"2026-12-19","tokens":1000},{"startDate":"2026-12-20","tokens":2000}]}}'
+            ;;
+          *'method":"thread/start'*)
+            echo '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"thr_app"},"model":"gpt-5.1-codex"}}'
+            ;;
+          *'The host returned the latest tool result above'*)
+            echo '{"jsonrpc":"2.0","id":3,"result":{"turn":{"id":"turn_app"}}}'
+            echo '{"method":"item/agentMessage/delta","params":{"threadId":"thr_app","turnId":"turn_app","itemId":"msg_1","delta":"live-verify"}}'
+            echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_app","turnId":"turn_app","tokenUsage":{"total":{"inputTokens":12,"cachedInputTokens":0,"outputTokens":3,"reasoningOutputTokens":0}}}}'
+            echo '{"method":"turn/completed","params":{"threadId":"thr_app","turn":{"id":"turn_app","status":"completed"}}}'
+            ;;
+          *'method":"turn/start'*)
             echo '{"jsonrpc":"2.0","id":3,"result":{"turn":{"id":"turn_app"}}}'
             echo '{"jsonrpc":"2.0","id":77,"method":"item/tool/call","params":{"threadId":"thr_app","turnId":"turn_app","callId":"call_app_1","namespace":null,"tool":"terminal","arguments":{"command":"echo hi"}}}'
             ;;
-          *'"method":"turn/interrupt"'*) echo '{"jsonrpc":"2.0","id":"lcp-interrupt","result":{}}' ;;
+          *'method":"turn/interrupt'*)
+            echo '{"jsonrpc":"2.0","id":"lcp-interrupt","result":{}}'
+            ;;
           *'"id":77'*)
             echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_app","turnId":"turn_app","tokenUsage":{"total":{"inputTokens":10,"cachedInputTokens":2,"outputTokens":5,"reasoningOutputTokens":1}}}}'
             echo '{"method":"turn/completed","params":{"threadId":"thr_app","turn":{"id":"turn_app","status":"interrupted"}}}'
@@ -508,6 +529,50 @@ def test_wire_argv_carries_the_documented_flags():
     assert argv[-1] == "-"
 
 
+def test_wire_builds_image_args_before_the_stdin_marker(tmp_path):
+    from src.api.wire_codex_exec import _build_argv
+
+    argv = _build_argv("/bin/codex", "gpt-6.3-astra", "/tmp/w",
+                       [str(tmp_path / "image-01.png")])
+    assert argv[-1] == "-"
+    assert f"--image={tmp_path / 'image-01.png'}" in argv
+    assert argv.index(f"--image={tmp_path / 'image-01.png'}") < argv.index("-")
+
+
+def test_wire_extracts_inline_data_url_images():
+    from src.api.wire_codex_exec import _extract_inline_images
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+    url = "data:image/png;base64," + __import__("base64").b64encode(png).decode()
+    msgs = [{"role": "user", "content": [
+        {"type": "text", "text": "read this"},
+        {"type": "image_url", "image_url": {"url": url}},
+    ]}]
+    assert _extract_inline_images(msgs) == [png]
+
+
+def test_wire_refuses_remote_image_urls():
+    from src.api.exceptions import ProviderBadRequestError
+    from src.api.wire_codex_exec import _extract_inline_images
+
+    msgs = [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+    ]}]
+    with pytest.raises(ProviderBadRequestError):
+        _extract_inline_images(msgs)
+
+
+def test_wire_writes_inline_images_into_the_turn_dir(tmp_path):
+    import os
+    from src.api.wire_codex_exec import _write_inline_images
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+    paths = _write_inline_images(str(tmp_path), [png])
+    assert len(paths) == 1 and paths[0].endswith(".png")
+    assert os.path.getsize(paths[0]) == len(png)
+    assert (os.stat(paths[0]).st_mode & 0o777) == 0o600
+
+
 def test_wire_interactive_gate_only_bites_when_enabled():
     from src.api.wire_codex_exec import NotInteractiveError, assert_interactive
 
@@ -620,6 +685,31 @@ def test_tool_bearing_request_relays_a_caller_tool_call(tools_tree, monkeypatch)
     assert resp["usage"]["reasoning_tokens"] == 1
     assert resp["lcp_codex"]["tool_calls"] == 1
     assert "app-server" in resp["lcp_codex"]["transport"]
+
+
+def test_tool_result_turn_does_not_replay_tool_call(tools_tree, monkeypatch):
+    from src.api.wire_codex_exec import forward_codex_exec
+
+    _clear_proxies(monkeypatch)
+    home = codex_identity.home_for("gpt-a")
+    home.mkdir(parents=True, exist_ok=True)
+    codex_identity.auth_json_path("gpt-a").write_text('{"token":"fake"}')
+    body = _tool_body(False)
+    body["messages"] += [
+        {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "call_app_1", "type": "function",
+            "function": {"name": "terminal", "arguments": '{"command":"echo hi"}'},
+        }]},
+        {"role": "tool", "tool_call_id": "call_app_1", "name": "terminal",
+         "content": "live-verify\n"},
+    ]
+
+    resp, status = forward_codex_exec(_wire_cfg(), body, headers={})
+    assert status == 200
+    choice = resp["choices"][0]
+    assert choice["finish_reason"] == "stop"
+    assert choice["message"]["content"] == "live-verify"
+    assert not choice["message"].get("tool_calls")
 
 
 def test_tool_call_stream_emits_openai_tool_call_deltas(tools_tree, monkeypatch):
@@ -737,3 +827,175 @@ def test_login_banner_with_ansi_and_a_five_char_code_parses_fast(tmp_path, monke
         assert "\x1b" not in out["code"]
     finally:
         mgr.cancel("test done")
+
+
+# ── 9. setup UX: the sign-in panel shows the code and refreshes itself ────────
+
+
+def test_signin_panel_renders_the_device_code_from_the_login_payload():
+    """The API returned url+code but the UI only had a paste box — the code the
+    operator must type at auth.openai.com/codex/device was never displayed."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    tpl = (root / "src/ui/templates/jinja/sections/sec_providers.html").read_text()
+    js = (root / "src/ui/templates/jinja/static/js/providers-tab.js").read_text()
+    assert 'id="provIdentityDeviceCodeRow"' in tpl
+    assert 'id="provIdentityDeviceCode"' in tpl
+    assert "devCode.textContent=(login&&login.code)" in js
+    assert "provIdentityTitle" in tpl and "_provIdentityCopy" in js
+    # waiting for OpenAI is automatic — the card polls itself while pending
+    assert "refreshProviderIdentity()},3000)" in js
+    # labels stay vendor-neutral: "Sign in", never "Sign in with Google"
+    assert "btn.textContent=signed?'Sign out':'Sign in'" in js
+    assert "Sign in with Google" not in tpl
+    assert ">Sign in</button>" in tpl
+
+
+def test_choosing_a_subscription_type_enables_save_without_a_test():
+    """Sign-in needs the provider row saved first and Test needs the sign-in —
+    Save must not sit disabled waiting for a Test the operator cannot pass."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "src/ui/templates/jinja/static/js/providers-config.js").read_text()
+    assert "if(typeof _provIsSubscription==='function' && _provIsSubscription())" in js
+    assert "sb.disabled=false" in js
+
+
+def test_a_provider_named_like_the_vendor_still_owns_its_identity(tools_tree):
+    """Provider name \"chatgpt\" collides with the vendor-keyed catalogue entry,
+    which made probe/discover/Test see the catalogue (no identity) even after
+    the row was saved. The credential home disambiguates the two."""
+    plugin = ChatGptSubCostPlugin().bind_provider("chatgpt")
+    assert plugin._identity() == ""            # bare catalogue entry: no home yet
+    codex_identity.home_for("chatgpt").mkdir(parents=True)
+    assert plugin._identity() == "chatgpt"     # saved provider: identity is its own
+    # (the vendor-keyed catalogue instance resolves the same name/home — which
+    # is exactly the provider the operator saved)
+
+
+def test_models_for_reads_the_live_catalogue_and_hides_hidden_entries(tools_tree):
+    home = codex_identity.home_for("gpt-a")
+    home.mkdir(parents=True)
+    codex_identity.auth_json_path("gpt-a").write_text('{"token":"x"}')
+    models = codex_identity.models_for("gpt-a", timeout_s=5)
+    assert models == [
+        {"id": "gpt-6.3-astra", "name": "GPT-6.3-Astra"},
+        {"id": "gpt-6.2-sol", "name": "GPT-6.2-Sol"},
+    ]
+
+
+def test_plugin_discover_uses_the_live_codex_catalogue(tools_tree):
+    home = codex_identity.home_for("gpt-a")
+    home.mkdir(parents=True)
+    codex_identity.auth_json_path("gpt-a").write_text('{"token":"x"}')
+    plugin = ChatGptSubCostPlugin().bind_provider("gpt-a")
+    models = plugin.discover_models_local()
+    assert [m["id"] for m in (models or [])] == ["gpt-6.3-astra", "gpt-6.2-sol"]
+
+
+def test_discover_falls_back_to_the_plugin_model_family_when_signed_in(monkeypatch):
+    """codex has no models subcommand; a signed-in chatgpt provider must still
+    offer its documented model family instead of claiming there is no catalogue."""
+    from src.server.api import providers as prov_mod
+    from src.server.api.providers import ProviderEndpoints
+
+    class P:
+        def discover_models_local(self):
+            return None
+
+        def probe_connection(self):
+            return {"ok": True, "model": "codex"}
+
+        def get_supported_models(self):
+            return ["gpt-5.1-codex", "gpt-5.1-codex-mini"]
+
+    class Reg:
+        def for_provider(self, name):
+            return P()
+
+    monkeypatch.setattr(
+        prov_mod._ep, "resolve_service",
+        lambda name, *a, **k: Reg() if name == "pricing" else None, raising=False)
+    monkeypatch.setattr(prov_mod._ep, "_credential_store_for",
+                        lambda h: None, raising=False)
+
+    class H(ProviderEndpoints):
+        def __init__(self, body):
+            self._body = body
+            self.sent = None
+            self.code = None
+
+        def _read_body(self):
+            return self._body
+
+        def _send_json(self, payload, status=200):
+            self.sent, self.code = payload, status
+
+    h = H({"api_base": "", "provider": "chatgpt"})
+    h._serve_provider_discover()
+    assert h.code == 200, h.sent
+    assert h.sent["ok"] is True
+    assert h.sent["models"] == [
+        {"id": "gpt-5.1-codex"}, {"id": "gpt-5.1-codex-mini"}
+    ], "the Discover UI reads m.id; bare strings render an empty list"
+
+
+# ── Usage tracking: plan quota, credits, vendor usage via app-server ────────
+
+def test_account_snapshot_reads_rate_limits_and_usage(tools_tree):
+    codex_identity.home_for("gpt-a").mkdir(parents=True, exist_ok=True)
+    codex_identity.auth_json_path("gpt-a").write_text('{"token":"x"}')
+    snap = codex_identity.account_snapshot("gpt-a", timeout_s=5)
+    assert snap is not None
+    rl = snap["rate_limits"]["rateLimits"]
+    assert rl["planType"] == "plus"
+    assert rl["primary"]["usedPercent"] == 23
+    assert rl["credits"] == {"hasCredits": False, "unlimited": False, "balance": "0"}
+    assert snap["rate_limits"]["rateLimitResetCredits"]["availableCount"] == 1
+    assert snap["usage"]["summary"]["lifetimeTokens"] == 120880642
+    assert snap["usage"]["dailyUsageBuckets"][-1] == {"startDate": "2026-12-20", "tokens": 2000}
+
+
+def test_chatgpt_fetch_subscription_surfaces_plan_quota_credits_and_vendor_usage(tools_tree):
+    codex_identity.home_for("gpt-a").mkdir(parents=True, exist_ok=True)
+    codex_identity.auth_json_path("gpt-a").write_text('{"token":"x"}')
+    plugin = ChatGptSubCostPlugin().bind_provider("gpt-a")
+    plugin.fetch_summary = lambda: {
+        "daily": {"tokens": 123, "cost": 0.0, "requests": 1},
+        "weekly": {"tokens": 456, "cost": 0.0, "requests": 2},
+        "monthly": {"tokens": 789, "cost": 0.0, "requests": 3},
+    }
+    sub = plugin.fetch_subscription()
+    assert sub is not None
+    assert sub["billing"] == "flat" and sub["metered"] is False
+    assert sub["plan_type"] == "plus"
+    assert sub["five_hour_pct"] == 23.0
+    assert sub["weekly_pct"] == 7.0
+    assert sub["five_hour_reset_at"].endswith("Z")
+    assert sub["credits"] == {"has_credits": False, "unlimited": False, "balance": "0"}
+    assert sub["reset_credits_available"] == 1
+    assert sub["reset_credits"][0]["title"].startswith("Full reset")
+    assert sub["vendor_usage"]["lifetime_tokens"] == 120880642
+    assert sub["vendor_usage"]["peak_daily_tokens"] == 48972770
+    assert sub["vendor_usage"]["current_streak_days"] == 4
+    assert sub["vendor_daily_tokens"][-1] == {"date": "2026-12-20", "tokens": 2000}
+
+
+def test_usage_ui_renders_chatgpt_credits_and_vendor_usage_panel():
+    from pathlib import Path
+    js = (Path(__file__).resolve().parents[1]
+          / "src/ui/templates/jinja/static/js/usage.js").read_text()
+    start = js.index("function chatgptPanelHtml")
+    end = js.index("\nwindow.refreshEngine", start)
+    panel = js[start:end]
+    for token in ("Reset Credits", "Plan", "Total Tokens", "Available Credits",
+                  "Rolling (5h)", "Weekly"):
+        assert token in panel, token
+    for token in ("Vendor lifetime tokens", "Peak daily tokens", "Current streak",
+                  "Flat subscription", "Estimated tokens (window)", "Turns",
+                  "Today", "This month"):
+        assert token not in panel, token
+    assert "vType === 'chatgpt'" in js
+    assert "typeof chatgptPanelHtml" not in js
