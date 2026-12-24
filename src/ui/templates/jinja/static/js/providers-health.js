@@ -27,10 +27,12 @@ function phEsc(s){
 }
 function phSev(st){ return st === 'dead' ? 2 : st === 'degraded' ? 1 : st === 'healthy' ? 0
                   : st === 'unprobeable' ? 3 : 3; }
+function phDotCls(st){
+  return st === 'healthy' ? 'ok' : st === 'degraded' ? 'warn' : st === 'dead' ? 'dead'
+       : st === 'unprobeable' ? 'none' : st === 'cancelled' ? 'cancel' : 'none';
+}
 function phDot(st){
-  var cls = st === 'healthy' ? 'ok' : st === 'degraded' ? 'warn' : st === 'dead' ? 'dead'
-          : st === 'unprobeable' ? 'none' : 'none';
-  return '<span class="ph-dot ph-dot-' + cls + '"></span>';
+  return '<span class="ph-dot ph-dot-' + phDotCls(st) + '"></span>';
 }
 function phId(s){ return String(s).replace(/[^a-zA-Z0-9]/g, '_'); }
 function phBase(prof, prov){
@@ -223,7 +225,7 @@ function phRender(){
       var st = worst.h.status;
       var extra = '';
       if(es.length > 1) extra = ' <span class="ph-tag">' + es.length + ' urls</span>';
-      else if(!inChain) extra = ' <span class="ph-tag">retired</span>';
+      else if(!inChain) extra = ' <span class="ph-tag">' + (st === 'cancelled' ? 'not active' : 'retired') + '</span>';
       var sid = 'phc-' + phId(prof) + '-' + phId(prov);
       PH.index[sid] = {prof:prof, prov:prov};
       var pressed = (PH.sel && PH.sel.prof === prof && PH.sel.prov === prov) ? 'true' : 'false';
@@ -235,6 +237,15 @@ function phRender(){
       if(st === 'unprobeable'){
         label = 'not probeable';
         tip2 = prof + ' / ' + prov + ' — ' + (worst.h.last_failure_reason || 'no HTTP endpoint to probe');
+      }
+      // Cancelled plan: the account is gone, not the lane. Say "cancelled" in
+      // words instead of a red "dead" that implies the breaker is still
+      // counting failures the prober will never refresh.
+      if(st === 'cancelled'){
+        label = 'cancelled';
+        tip2 = prof + ' / ' + prov + ' — subscription cancelled'
+             + (worst.h.cancelled_at ? ' ' + worst.h.cancelled_at : '')
+             + ' — not probed, not routed';
       }
       rows += '<td><button type="button" class="ph-cell" id="' + sid + '" aria-pressed="' + pressed
            +  '" onclick="phSelect(\'' + sid + '\')" title="' + phEsc(tip2) + '">'
@@ -252,6 +263,8 @@ function phRender(){
   document.getElementById('hcHealthy').textContent  = sum.healthy  != null ? sum.healthy  : '–';
   document.getElementById('hcDegraded').textContent = sum.degraded != null ? sum.degraded : '–';
   document.getElementById('hcDead').textContent     = sum.dead     != null ? sum.dead     : '–';
+  var hcc = document.getElementById('hcCancelled');
+  if(hcc) hcc.textContent = sum.cancelled != null ? sum.cancelled : '–';
   document.getElementById('hcTotal').textContent    = sum.total    != null ? sum.total    : '–';
   var ua = document.getElementById('hcUnassessed');
   if(ua) ua.textContent = unassessed;
@@ -261,6 +274,7 @@ function phRender(){
       '<span>' + phDot('healthy') + 'healthy</span>'
     + '<span>' + phDot('degraded') + 'degraded</span>'
     + '<span>' + phDot('dead') + 'dead</span>'
+    + '<span>' + phDot('cancelled') + 'cancelled — subscription gone, not probed</span>'
     + '<span>' + phDot(null) + 'no data — in the chain, never assessed</span>'
     + '<span class="ph-legend-sep">· not registered for that profile</span>'
     + '<span class="ph-legend-sep">Click a cell for actions</span>';
@@ -304,12 +318,12 @@ function phProfilePanel(prof, host){
     var st = worst ? worst.h.status : null;
     var ls = worst ? worst.h.last_success : null;
     var age = phAge(ls);
-    h += '<li><span class="ph-dot ' + (worst ? 'ph-dot-' + st : 'ph-dot-none') + '"></span>'
+    h += '<li><span class="ph-dot ph-dot-' + (worst ? phDotCls(st) : 'none') + '"></span>'
       +  '<span class="ph-chain-step">' + (i+1) + '. <b>' + phEsc(prov) + '</b>'
       +  (model ? ' <span class="mono">' + phEsc(model) + '</span>' : '')
       +  '</span>'
       +  '<span class="ph-chain-state">'
-      +  (worst ? phEsc(st) : 'no data — never assessed')
+      +  (worst ? (st === 'cancelled' ? 'cancelled — not active, not probed, not routed' : phEsc(st)) : 'no data — never assessed')
       +  (age ? ' · last success ' + phEsc(age) : '') + '</span></li>';
   });
   h += '</ol>';
@@ -390,9 +404,21 @@ function phPanel(prof, prov){
 
   var h = '<div class="ph-cp-head"><b>' + phEsc(prof) + '</b> / <b>' + phEsc(prov) + '</b> '
         + (worst ? phDot(worst.h.status) + phEsc(worst.h.status) : '<span class="ph-dot ph-dot-none"></span>no data')
-        + (es.length > 1 ? ' <span class="ph-tag">worst of ' + es.length + ' endpoints</span>' : '')
+        + (es.length > 1 ? ' <span class="ph-tag">' + ((worst && worst.h.status === 'cancelled') ? es.length + ' endpoints — not probed' : 'worst of ' + es.length + ' endpoints') + '</span>' : '')
         + (inChain ? '' : ' <span class="ph-tag">not in this profile\'s chain</span>')
         + '</div>';
+
+  // Not active is a state, not a fault: the subscription is cancelled, so the
+  // router skips the provider and the prober stopped writing its row. Say it
+  // once at the top, before the frozen failure counters, so nobody reads them
+  // as a lane that is still being tested and still failing.
+  if(worst && worst.h.status === 'cancelled'){
+    h += '<p class="ph-cp-msg">This provider is <b>not active</b> — subscription cancelled'
+      + (worst.h.cancelled_at ? ' ' + phEsc(worst.h.cancelled_at) : '')
+      + (worst.h.cancelled_note ? ' (' + phEsc(worst.h.cancelled_note) + ')' : '')
+      + '. Requests skip it and the health prober no longer probes it, so the failure'
+      + ' counters below are frozen history.</p>';
+  }
 
   if(es.length){
     // One block per endpoint. Two rows for the same provider are two different
@@ -405,6 +431,11 @@ function phPanel(prof, prov){
         h += '<div class="ph-ep-head">' + phDot(e.h.status) + ' <span class="mono">' + phEsc(e.h.base_url || '—') + '</span></div>';
       h += '<dl class="ph-facts">';
       h += '<div><dt>Status</dt><dd>' + phEsc(e.h.status) + '</dd></div>';
+      if(e.h.status === 'cancelled' || e.h.plan_status === 'cancelled')
+        h += '<div style="grid-column:1/-1"><dt>Subscription</dt><dd>cancelled'
+          + (e.h.cancelled_at ? ' ' + phEsc(e.h.cancelled_at) : '')
+          + ' — not active, not probed, not routed'
+          + (e.h.cancelled_note ? ' — ' + phEsc(e.h.cancelled_note) : '') + '</dd></div>';
       h += '<div><dt>Consecutive failures</dt><dd>' + phEsc(e.h.failures) + '</dd></div>';
       h += '<div><dt>Last success</dt><dd>' + phEsc(e.h.last_success || 'never') + '</dd></div>';
       h += '<div><dt>Last failure</dt><dd>' + phEsc(e.h.last_failure || '—') + '</dd></div>';

@@ -75,6 +75,20 @@ var TYPE_NOTES = {
          + 'reported by the signed-in codex app-server.'
 };
 
+// A cancelled subscription is an account fact, not a rate limit: the router
+// skips the provider and the prober stopped probing it. Say so once at the top
+// of the provider's own tab so the figures below read as history, not as a live
+// account.
+function planBanner(prov) {
+  var pc = (typeof planCancelled === 'function') ? planCancelled(prov) : null;
+  if (!pc) return '';
+  return '<div class="plan-cancelled" role="status">'
+    + '<b>Subscription cancelled' + (pc.cancelled_at ? ' ' + escC(pc.cancelled_at) : '') + '</b>'
+    + ' — this provider is no longer active: requests skip it and health probing has stopped.'
+    + (pc.cancelled_note ? ' ' + escC(pc.cancelled_note) + '.' : '')
+    + ' Usage and spend below are historical.</div>';
+}
+
 function typeBanner(prov) {
   var t = pType(prov);
   return '<div style="display:flex;align-items:baseline;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.75rem">' +
@@ -1069,7 +1083,8 @@ function buildPage(providers) {
         var _early = '<button class="tab-btn" id="tabBtn-cache" onclick="switchTab(\'cache\')">Cache config</button>';
         providers.forEach(function (p, i) {
             _early += '<button class="tab-btn' + (i === 0 ? ' active' : '') +
-                '" onclick="switchTab(\'' + p + '\')">' + providerDisplayName(p) + '</button>';
+                '" onclick="switchTab(\'' + p + '\')">' + providerDisplayName(p) +
+                (planCancelled(p) ? ' <span class="tab-note">cancelled</span>' : '') + '</button>';
         });
         _tb.innerHTML = _early;
         var _pd = document.getElementById('providerPanels');
@@ -1132,7 +1147,8 @@ function buildPage(providers) {
 
         providers.forEach(function(prov, i) {
             var activeClass = i === 0 ? ' active' : '';
-            tabsHtml += '<button class="tab-btn' + activeClass + '" onclick="switchTab(\'' + prov + '\')">' + providerDisplayName(prov) + '</button>';
+            tabsHtml += '<button class="tab-btn' + activeClass + '" onclick="switchTab(\'' + prov + '\')">' + providerDisplayName(prov) +
+                (planCancelled(prov) ? ' <span class="tab-note">cancelled</span>' : '') + '</button>';
 
             var stats = statsList[i] || {daily:[], by_model:{}, by_profile:{}, totals:{cost:0, requests:0}};
             var sum = summaries[prov];
@@ -1145,6 +1161,8 @@ function buildPage(providers) {
             var eng = engineList[i] || null;
 
             panelsHtml += '<div class="tab-panel' + activeClass + '" id="' + panelId + '">';
+
+            panelsHtml += planBanner(prov);
 
             // ── Type banner ──
             // States the family this panel belongs to and, for a provider with

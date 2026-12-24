@@ -554,14 +554,20 @@ DP_DESKTOP.addEventListener('change', function (mq) {
 function loadProvBadges(){
   fetch('/health').then(function(r){return r.json()}).then(function(d){
     var ps = d.providers || {};
-    var healthy=0, degraded=0, dead=0;
+    var healthy=0, degraded=0, dead=0, cancelled=0;
     Object.values(ps).forEach(function(h){
-      if(h.status==='healthy')healthy++;else if(h.status==='degraded')degraded++;else dead++;
+      if(h.status==='healthy')healthy++;
+      else if(h.status==='degraded')degraded++;
+      else if(h.status==='cancelled')cancelled++;
+      else dead++;
     });
     var html='';
     if(healthy)html+='<span class="badge badge-success" style="font-size:0.625rem">'+healthy+' healthy</span>';
     if(degraded)html+='<span class="badge badge-warning" style="font-size:0.625rem">'+degraded+' degraded</span>';
     if(dead)html+='<span class="badge badge-error" style="font-size:0.625rem">'+dead+' dead</span>';
+    // Cancelled subscriptions are not active: counted apart so the strip does
+    // not read "dead" forever for accounts that were closed on purpose.
+    if(cancelled)html+='<span class="badge" style="font-size:0.625rem;background:hsl(var(--secondary));color:hsl(var(--muted-foreground))">'+cancelled+' cancelled</span>';
     if(!html)html='<span class="badge badge-success" style="font-size:0.625rem">all healthy</span>';
     document.getElementById('provHealthInner').innerHTML=html;
   });

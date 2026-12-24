@@ -61,6 +61,10 @@ button.ph-cell[aria-pressed="true"] { background: hsl(var(--secondary));
 .ph-dot-warn { background: hsl(var(--amber-fg)) }
 .ph-dot-dead { background: hsl(var(--red-fg)) }
 .ph-dot-none { background: transparent; box-shadow: inset 0 0 0 1px hsl(var(--muted-foreground)) }
+/* Cancelled subscription: a known state, not a fault — muted solid dot, never
+   the red "dead" that implies the breaker is still counting failures. */
+.ph-dot-cancel { background: hsl(var(--muted-foreground) / 0.65) }
+.ph-muted { color: hsl(var(--muted-foreground)) }
 .ph-tag { font-size: 0.6875rem; color: hsl(var(--muted-foreground)); white-space: nowrap }
 /* "retired"/"2 urls" annotate a state the cell's own dot cannot express, so they
    are read, not decoration — one step brighter than the muted chrome. */

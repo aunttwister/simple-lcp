@@ -60,6 +60,11 @@
 var monthly = {{ monthly_json | safe }};
 var configuredProviders = {{ configured_providers_json | default('[]') | safe }};
 var providerTypes = {{ provider_types_json | default('{}') | safe }};
+var providerPlan = {{ provider_plan_json | default('{}') | safe }};
+function planCancelled(key) {
+  var p = (typeof providerPlan === 'object' && providerPlan) ? providerPlan[key] : null;
+  return p || null;
+}
 function providerTypeOf(key) {
   var t = (providerTypes || {})[key];
   return t == null ? '' : String(t);

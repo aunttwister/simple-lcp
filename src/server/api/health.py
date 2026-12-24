@@ -26,6 +26,24 @@ from .common import *  # noqa: F401, F403
 logger = get_logger("lcp.server")
 
 
+def _plan_cancelled(config, provider: str):
+    """Return (cancelled_at, cancelled_note) when the provider's plan is cancelled.
+
+    Reads the same provider config dict the router reads
+    (``gateway_config:providers.<name>``). ``None`` means "not cancelled".
+    Module-level so a mock handler (tests, doubles) cannot fake the answer by
+    holding an unrelated attribute of the same name.
+    """
+    try:
+        from ...api.routing_governance import PLAN_STATUS_CANCELLED, plan_status_of
+        pd = (getattr(config, "providers", {}) or {}).get(provider)
+        if isinstance(pd, dict) and plan_status_of(pd) == PLAN_STATUS_CANCELLED:
+            return (pd.get("cancelled_at"), pd.get("cancelled_note"))
+    except Exception:  # noqa: BLE001 — a broken lookup must not break health
+        pass
+    return None
+
+
 class HealthEndpoints:
     """Health, models, errors, cache stats, metrics, export."""
 
@@ -57,6 +75,7 @@ class HealthEndpoints:
         # last_failure and tripped_until. Ties go to the worse status, so a dead lane is never
         # masked by a healthy one with the same timestamp.
         candidates = {}
+        prov_of = {}
         malformed = []
         for key, h in cb.get_all_health().items():
             provider, url, profile = key
@@ -69,6 +88,7 @@ class HealthEndpoints:
                 malformed.append(key)
                 continue
             slot = candidates.setdefault(f"{provider}/{profile}", [])
+            prov_of.setdefault(f"{provider}/{profile}", provider)
             slot.append(h)
 
         if malformed:
@@ -89,7 +109,15 @@ class HealthEndpoints:
 
         for name, rows in candidates.items():
             chosen = max(rows, key=lambda h: (_freshness(h), severity.get(h.get("status"), 0)))
-            provider_status[name] = _health_entry(chosen)
+            entry = _health_entry(chosen)
+            # A cancelled subscription is a fact about the account, not a breaker
+            # transition: the router skips it and the prober stopped probing it, so
+            # the last stored breaker row (often "dead" from the day the plan
+            # lapsed) is stale. Say "cancelled" rather than reporting a dead lane
+            # that nothing will ever revive.
+            if _plan_cancelled(self.config, str(prov_of.get(name) or name.split("/", 1)[0])) is not None:
+                entry["status"] = "cancelled"
+            provider_status[name] = entry
         self._send_json({
             "status": "ok",
             "profiles": list(self.config.profiles.keys()),
@@ -108,6 +136,11 @@ class HealthEndpoints:
             sev = {"healthy": 0, "degraded": 1, "dead": 2}
             for (provider, _url, _profile), h in cb.get_all_health().items():
                 if not provider:
+                    continue
+                if _plan_cancelled(self.config, provider) is not None:
+                    # Cancelled plans are not active: not routed, not probed.
+                    # Counting their stale breaker row as dead would make the
+                    # bar read "dead" forever while nothing is broken.
                     continue
                 st = (h or {}).get("status") or "healthy"
                 prev = seen.get(provider)
@@ -197,6 +230,12 @@ class HealthEndpoints:
         cb.reset(provider, base_url, profile)
         self._audit("circuit_breaker.reset", provider=provider, profile=profile)
         self._send_json({"ok": True, "provider": provider, "profile": profile})
+
+    # ── Cancelled plans ───────────────────────────────────────────────────
+
+    def _cancelled_plan_of(self, provider: str):
+        """Method form, kept for callers/tests that go through the instance."""
+        return _plan_cancelled(self.config, provider)
 
     # ── Active health probing (health_prober.py) ──────────────────────────
 
@@ -420,7 +459,8 @@ class HealthEndpoints:
 
     def _build_providers_health_payload(self) -> dict:
         cb = _ep.resolve_service("circuit_breaker", fallback=_ep.get_circuit_breaker)
-        summary = {"total": 0, "healthy": 0, "degraded": 0, "dead": 0, "unprobeable": 0}
+        summary = {"total": 0, "healthy": 0, "degraded": 0, "dead": 0,
+                   "unprobeable": 0, "cancelled": 0}
         providers_out: dict[str, dict] = {}
         # Every uptime % and 24 h failure breakdown for every pair, in two
         # grouped queries. This used to be ~7 full-table scans per pair.
@@ -429,6 +469,11 @@ class HealthEndpoints:
         for key, h in cb.get_all_health().items():
             provider, url, profile = key
             status = h["status"]
+            cancel = _plan_cancelled(self.config, provider)
+            # The stored breaker row predates the cancellation; showing it as
+            # dead re-reports a failure the prober will never refresh.
+            if cancel is not None:
+                status = "cancelled"
 
             def _w(field, default):
                 """Windowed figure for THIS pair, falling back to the old default.
@@ -444,7 +489,9 @@ class HealthEndpoints:
                 return default if val is None else val
 
             summary["total"] += 1
-            if status == "healthy":
+            if status == "cancelled":
+                summary["cancelled"] += 1
+            elif status == "healthy":
                 summary["healthy"] += 1
             elif status == "degraded":
                 summary["degraded"] += 1
@@ -488,6 +535,12 @@ class HealthEndpoints:
                 "uptime_30d": _w("uptime_30d", 100.0),
                 "failures_24h": _w("failures_24h", {}),
             }
+            if cancel is not None:
+                providers_out[key].update({
+                    "plan_status": "cancelled",
+                    "cancelled_at": cancel[0],
+                    "cancelled_note": cancel[1],
+                })
 
         # A pair the prober deliberately does NOT probe (a stdio wire has no HTTP
         # endpoint to call) must still appear. It is not healthy — nothing
@@ -500,6 +553,33 @@ class HealthEndpoints:
             for (prov, url, prof), why in prober.skipped_pairs().items():
                 key = f"{prov}/{prof}"
                 if key in providers_out:
+                    continue
+                cancel = _plan_cancelled(self.config, prov)
+                if cancel is not None:
+                    # A cancelled plan has a target (it carries api_base) so the
+                    # prober lists it as skipped; with no stored row of its own
+                    # it must appear as cancelled, not as unprobeable.
+                    summary["total"] += 1
+                    summary["cancelled"] += 1
+                    providers_out[key] = {
+                        "provider": prov,
+                        "profile": prof,
+                        "base_url": url,
+                        "status": "cancelled",
+                        "manual_override": None,
+                        "failures": 0,
+                        "last_success": None,
+                        "last_failure": None,
+                        "last_failure_reason": why,
+                        "tripped_until": None,
+                        "uptime_24h": None,
+                        "uptime_7d": None,
+                        "uptime_30d": None,
+                        "failures_24h": {},
+                        "plan_status": "cancelled",
+                        "cancelled_at": cancel[0],
+                        "cancelled_note": cancel[1],
+                    }
                     continue
                 summary["total"] += 1
                 summary["unprobeable"] += 1

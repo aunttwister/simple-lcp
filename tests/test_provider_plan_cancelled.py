@@ -416,3 +416,133 @@ def test_prober_target_carries_plan_status():
                                     "plan_status": "cancelled"}})
     targets = _targets_from_config(cfg)
     assert targets and targets[0]["plan_status"] == "cancelled"
+
+
+# ── visibility: a cancelled plan must read as "not active", not "dead" ───────
+
+from src.server.api.health import HealthEndpoints  # noqa: E402
+
+
+def _cancelled_cfg(tmp_path):
+    cfg, engine = _cfg(tmp_path)
+    cfg.raw["providers"]["commandcode2"].update({
+        "plan_status": "cancelled", "cancelled_at": "2026-12-23",
+        "cancelled_note": "sub lapsed"})
+    cfg.raw["providers"]["opencode"].update({
+        "plan_status": "cancelled", "cancelled_at": "2026-12-23"})
+    cfg.save()
+    return cfg, engine
+
+
+class _HealthSurface:
+    """Bare carrier for the HealthEndpoints methods — no sockets, no dispatch."""
+
+    def __init__(self, config, skipped=None):
+        self.config = config
+        self.engine = None
+        self._skipped = skipped or {}
+        self._sent = {}
+        self._got_breaker = None
+
+    def _uptime_windows(self):
+        return {}
+
+    def _prober(self):
+        p = MagicMock()
+        p.skipped_pairs.return_value = self._skipped
+        return p
+
+    def _credentials(self):
+        return None
+
+    def _send_json(self, data, status=200, headers=None):
+        self._sent = {"data": data, "status": status}
+
+    _cancelled_plan_of = HealthEndpoints._cancelled_plan_of
+    _build_providers_health_payload = HealthEndpoints._build_providers_health_payload
+    _serve_health = HealthEndpoints._serve_health
+    _serve_providers_health_api = HealthEndpoints._serve_providers_health_api
+
+
+def _dead_row():
+    return {"status": "dead", "consecutive_failures": 32360, "last_success": None,
+            "last_failure": "2026-12-23T19:11:07Z", "last_failure_reason": "timeout",
+            "manual_override": None, "tripped_until": None}
+
+
+def _healthy_row():
+    return {"status": "healthy", "consecutive_failures": 0,
+            "last_success": "2026-12-24T19:00:00Z", "last_failure": None,
+            "last_failure_reason": None, "manual_override": None,
+            "tripped_until": None}
+
+
+def _surface_for(tmp_path, skipped=None):
+    cfg, _engine = _cancelled_cfg(tmp_path)
+    breaker = MagicMock()
+    breaker.get_all_health.return_value = {
+        ("commandcode2", "https://api.commandcode.ai/provider/v1", "l2"): _dead_row(),
+        ("deepseek", "https://api.deepseek.com/v1", "l2"): _healthy_row(),
+    }
+    s = _HealthSurface(cfg, skipped=skipped)
+    s._got_breaker = breaker
+    return s, breaker
+
+
+def test_providers_health_reports_a_cancelled_plan_as_cancelled(tmp_path):
+    HealthEndpoints._health_cache = None
+    s, breaker = _surface_for(
+        tmp_path,
+        skipped={("opencode", "https://opencode.ai/inference/go/v1", "l2"):
+                 "plan cancelled — not probed"})
+    with patch("src.server.api.health._ep.resolve_service",
+               side_effect=lambda k, fallback=None: breaker if k == "circuit_breaker"
+               else (fallback() if callable(fallback) else fallback)):
+        payload = s._build_providers_health_payload()
+
+    row = payload["providers"]["commandcode2/l2"]
+    assert row["status"] == "cancelled", "stored 'dead' row must be overridden"
+    assert row["plan_status"] == "cancelled"
+    assert row["cancelled_at"] == "2026-12-23"
+    assert row["cancelled_note"] == "sub lapsed"
+    # A skipped cancelled pair with no stored row is cancelled too, not unprobeable.
+    assert payload["providers"]["opencode/l2"]["status"] == "cancelled"
+    # Counted apart: nothing cancelled inflates the dead bucket any more.
+    assert payload["summary"]["cancelled"] == 2
+    assert payload["summary"]["dead"] == 0
+    assert payload["summary"]["healthy"] == 1
+    assert payload["summary"]["total"] == 3
+
+
+def test_health_json_marks_cancelled_providers_not_dead(tmp_path):
+    s, breaker = _surface_for(tmp_path)
+    s._got_breaker = breaker
+    with patch("src.server.api.health._ep.resolve_service",
+               side_effect=lambda k, fallback=None: breaker if k == "circuit_breaker"
+               else (fallback() if callable(fallback) else fallback)):
+        s._serve_health()
+    ps = s._sent["data"]["providers"]
+    assert ps["commandcode2/l2"]["status"] == "cancelled"
+    assert ps["deepseek/l2"]["status"] == "healthy"
+
+
+def test_render_page_publishes_cancelled_plan_for_ui(tmp_path):
+    cfg, engine = _cancelled_cfg(tmp_path)
+    from src.ui.render import render_page
+    html = render_page("pages/spend.html", cfg, engine, tab="usage")
+    assert "var providerPlan = " in html
+    assert '"opencode"' in html and '"commandcode2"' in html
+    assert '"cancelled"' in html
+    assert "usage.js" in html
+
+
+def test_usage_ui_tells_the_operator_the_sub_is_not_active():
+    import pathlib
+    js = pathlib.Path("src/ui/templates/jinja/static/js/usage.js").read_text()
+    assert "function planBanner" in js
+    assert "no longer active" in js
+    assert "tab-note" in js
+    ph = pathlib.Path("src/ui/templates/jinja/static/js/providers-health.js").read_text()
+    assert "st === 'cancelled'" in ph
+    assert "not active" in ph
+    assert "hcCancelled" in ph

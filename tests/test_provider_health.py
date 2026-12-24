@@ -114,7 +114,7 @@ class TestProvidersHealth:
         # HTTP endpoint to call (a stdio wire). They are neither healthy nor
         # dead, and counting them in total is what keeps the heading honest.
         assert data["summary"] == {"total": 0, "healthy": 0, "degraded": 0,
-                                   "dead": 0, "unprobeable": 0}
+                                   "dead": 0, "unprobeable": 0, "cancelled": 0}
         assert data["providers"] == {}
 
     def test_health_with_populated_circuit_breaker(self, temp_db):

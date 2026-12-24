@@ -213,6 +213,21 @@ def render_page(template_name: str, config, engine=None, **kwargs) -> str:
                 provider_type_declared[_n] = bool(isinstance(_pd, dict) and _pd.get("type"))
         except Exception:
             provider_type_declared = {}
+    # Providers whose subscription is cancelled (gateway_config:providers.<n>.plan_status).
+    # Published to every page so the Usage tabs and Provider Health can say "not active"
+    # instead of rendering live-looking figures for an account that is gone.
+    provider_plan = {}
+    if config is not None and hasattr(config, "providers"):
+        try:
+            for _n, _pd in (config.providers or {}).items():
+                if isinstance(_pd, dict) and str(_pd.get("plan_status") or "").strip().lower() == "cancelled":
+                    provider_plan[_n] = {
+                        "plan_status": "cancelled",
+                        "cancelled_at": _pd.get("cancelled_at") or "",
+                        "cancelled_note": _pd.get("cancelled_note") or "",
+                    }
+        except Exception:
+            provider_plan = {}
     profiles_list = list(config.profiles.keys()) if config is not None and hasattr(config, 'profiles') else []
     # Which providers have an encrypted credential stored (UI-managed API key)?
     provider_has_keys = {}
@@ -230,6 +245,7 @@ def render_page(template_name: str, config, engine=None, **kwargs) -> str:
         "monthly_json": json.dumps(monthly),
         "configured_providers_json": json.dumps(provider_names),
         "provider_types_json": json.dumps(provider_types),
+        "provider_plan_json": json.dumps(provider_plan),
         "provider_types": provider_types,
         "provider_type_declared": provider_type_declared,
         "providers": config.providers if config is not None and hasattr(config, 'providers') else {},

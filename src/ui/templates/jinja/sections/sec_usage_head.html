@@ -93,5 +93,10 @@
 .date-pill-input { padding: 0.25rem 0.4rem; font-size: 0.7rem; background: hsl(var(--card)); border: 1px solid hsl(var(--card-border)); border-radius: var(--radius); color: hsl(var(--foreground)); font-family: inherit; max-width: 130px; }
 .balance-bar { height: 8px; background: hsl(var(--secondary)); border-radius: 4px; overflow: hidden; margin-top: 0.35rem; }
 .balance-bar-fill { height: 100%; border-radius: 4px; transition: width 0.5s; }
+/* A cancelled subscription is a fact about the account, not a fault: the tab
+   and the panel say "not active" in muted chrome, not an alert chip. */
+.plan-cancelled { background: hsl(var(--secondary) / 0.45); border: 1px dashed hsl(var(--muted-foreground) / 0.55); border-radius: var(--radius); padding: 0.55rem 0.75rem; margin-bottom: 0.75rem; font-size: 0.75rem; line-height: 1.55; color: hsl(var(--foreground) / 0.86); }
+.plan-cancelled b { font-weight: 600; }
+.tab-note { margin-left: 0.3rem; padding: 0 0.35rem; border: 1px solid hsl(var(--muted-foreground) / 0.55); border-radius: 999px; font-size: 0.5625rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: hsl(var(--muted-foreground)); vertical-align: 1px; }
 </style>
 {% endif %}
