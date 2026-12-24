@@ -21,8 +21,12 @@
 # secret), so without it compose aborts on
 #   required variable LCP_HOST_DATA_DIR is missing a value
 #   cd <the simple-lcp checkout>
-#   docker compose -f docker-compose.staging.yml --env-file host-paths.env \
+#   docker compose -f docker-compose.staging.yml --env-file host-paths.staging.env \
 #     -p lcp-staging up -d --build
+# (The env file is host-paths.staging.env — NOT host-paths.env. host-paths.env is the
+# PROD path file and points LCP_HOST_DATA_DIR at /your/data/app/lcp/data; passing it
+# silently mounts the prod data directory into the staging container and every check
+# reads prod config. See the 2026-11-28 incident note in host-paths.env.)
 # Also do NOT use the default docker-compose.yml from this checkout: it declares
 # container_name: lcp, which collides with the running prod container.
 services:
