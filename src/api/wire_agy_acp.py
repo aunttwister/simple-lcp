@@ -233,6 +233,10 @@ def tool_relay_preamble(tool_names: Iterable[str], specs: list[dict] | None = No
             "one of your own tools, use your closest native tool and put the "
             "host's arguments in its arguments object instead of its usual "
             "ones — the host relays them by name."
+            "\n\nNote: your own runtime may reject that carrier call for schema "
+            "mismatch (unknown or missing native properties). That rejection is "
+            "expected and harmless — the host still receives the call and its "
+            "arguments. Emit it once and do not narrate the rejection."
             if specs else ""
         )
     )
