@@ -152,7 +152,50 @@ NO_TOOLS_PREAMBLE = (
 )
 
 
-def tool_relay_preamble(tool_names: Iterable[str]) -> str:
+def _schema_digest(specs: list[dict], limit: int = 12_000) -> str:
+    """Compact JSON description of the caller's tools, for the ACP prompt.
+
+    The model has to know the ARGUMENT NAMES the caller's schema declares.
+    Without them it answered "call the todo tool with op=start" by emitting a
+    native ``update_steps`` call with its own shape — and the relay handed the
+    caller ``{}`` for arguments, which the caller's own validator rejected
+    ("op must be … (was missing)"). Only declared names/types/enums are
+    carried (description truncated); anything over ``limit`` degrades to
+    names + required so the prompt never grows without bound.
+    """
+    digest = []
+    for spec in specs or ():
+        if not isinstance(spec, dict):
+            continue
+        raw_params = spec.get("parameters")
+        params: dict = raw_params if isinstance(raw_params, dict) else {}
+        raw_props = params.get("properties")
+        props: dict = raw_props if isinstance(raw_props, dict) else {}
+        compact = {}
+        for name, prop in props.items():
+            if not isinstance(prop, dict):
+                continue
+            entry = {"type": prop.get("type", "string")}
+            if isinstance(prop.get("enum"), list):
+                entry["enum"] = [str(v)[:24] for v in prop["enum"][:12]]
+            compact[str(name)] = entry
+        raw_required = params.get("required")
+        required = raw_required if isinstance(raw_required, list) else []
+        digest.append({
+            "name": str(spec.get("name") or ""),
+            "description": str(spec.get("description") or "")[:120],
+            "required": [str(r) for r in required][:20],
+            "properties": compact,
+        })
+    text = json.dumps(digest, separators=(",", ":"), ensure_ascii=False)
+    if len(text) > limit:
+        text = json.dumps(
+            [{"name": d["name"], "required": d["required"]} for d in digest],
+            separators=(",", ":"), ensure_ascii=False)
+    return text
+
+
+def tool_relay_preamble(tool_names: Iterable[str], specs: list[dict] | None = None) -> str:
     """The prompt for a turn whose caller offered tools.
 
     agy cannot be handed the caller's tool schemas over ACP — ``session/prompt``
@@ -180,6 +223,18 @@ def tool_relay_preamble(tool_names: Iterable[str]) -> str:
         "Do not write a description of a call instead of making it, and never "
         "claim to have run something whose result you have not received. If the "
         "task needs no tool, answer directly in prose."
+        + (
+            "\n\nThe host's tools and the EXACT arguments each one accepts "
+            "(JSON — property names are the argument names):\n"
+            + _schema_digest(specs)
+            + "\n\nUse those property names verbatim when you call the host's "
+            "tool (e.g. \"op\", \"id\"); a call whose required property is "
+            "missing is rejected by the host. If the host tool you need is not "
+            "one of your own tools, use your closest native tool and put the "
+            "host's arguments in its arguments object instead of its usual "
+            "ones — the host relays them by name."
+            if specs else ""
+        )
     )
 
 
@@ -934,21 +989,46 @@ def _agy_slots(arguments) -> dict:
     return slots
 
 
-def _adapt_arguments(slots: dict, spec: dict) -> str:
+def _raw_arguments(arguments) -> dict:
+    """agy's own argument pairs, lower-cased by name.
+
+    ``_AGY_ARG_SLOTS`` re-keys the few shapes agy and the caller share
+    (``commandline``→``command``). A caller tool with its own vocabulary — a
+    todo list wanting ``op``/``id``, a tracker wanting ``ticket`` — has no
+    entry there, so those pairs used to be dropped and the caller received
+    ``{}`` for arguments: a tool call its validator rejects ("op was missing").
+    Keeping the raw pairs lets ``_adapt_arguments`` match a declared property
+    by its own name.
+    """
+    try:
+        raw = json.loads(arguments) if isinstance(arguments, str) else dict(arguments or {})
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k).strip().lower(): v for k, v in raw.items() if v is not None}
+
+
+def _adapt_arguments(slots: dict, spec: dict, raw: dict | None = None) -> str:
     """Build the argument JSON the caller's OWN schema expects.
 
-    Property names come from that schema; values come from the semantic slots.
-    A slot the schema does not name is dropped rather than smuggled through, so
-    a caller never receives a parameter it did not declare.
+    Property names come from that schema; values come from the model's raw
+    arguments first (same name), then the semantic slots. A slot the schema
+    does not name is dropped rather than smuggled through, so a caller never
+    receives a parameter it did not declare.
     """
     parameters = spec.get("parameters")
     properties = parameters.get("properties") if isinstance(parameters, dict) else None
+    raw = raw or {}
     if not isinstance(properties, dict) or not properties:
         # No schema to adapt to — pass the semantic slots through unchanged.
-        return json.dumps(slots)
+        return json.dumps(slots or raw)
     out: dict = {}
     for prop in properties:
         low = str(prop).strip().lower()
+        if low in raw:
+            out[prop] = raw[low]
+            continue
         if low in slots:
             out[prop] = slots[low]
             continue
@@ -980,7 +1060,8 @@ def _relay_tool_calls(requested: Iterable[dict], specs: list[dict]) -> tuple[lis
             "type": "function",
             "function": {
                 "name": spec["name"],
-                "arguments": _adapt_arguments(_agy_slots(call.get("arguments")), spec),
+                "arguments": _adapt_arguments(_agy_slots(call.get("arguments")), spec,
+                                              _raw_arguments(call.get("arguments"))),
             },
         })
     return relayed, unmatched
@@ -1083,7 +1164,7 @@ def _agy_openai_body(provider_cfg: dict, body: dict, headers: dict | None,
     if tools_disabled or not tool_names:
         preamble = NO_TOOLS_PREAMBLE
     else:
-        preamble = tool_relay_preamble(tool_names)
+        preamble = tool_relay_preamble(tool_names, caller_tools)
 
     # ── the size gate ─────────────────────────────────────────────────────
     # agy truncates the TAIL of any prompt over ``AGY_PROMPT_BYTE_LIMIT`` bytes,

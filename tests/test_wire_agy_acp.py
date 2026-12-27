@@ -805,3 +805,100 @@ def test_streaming_withholds_credits_prose_and_raises(tmp_path):
     with pytest.raises(ProviderCreditsError):
         forward_agy_acp(_provider_cfg(binary), {**_BODY, "stream": True},
                         read_timeout=10.0)
+
+
+#: A caller whose tool has parameters agy has never heard of (a todo list
+#: keyed on ``op``/``id``). Captured live 2026-12-27: gemini-4-neon called
+#: its native ``update_steps`` carrying ``{"op": "start", "id": "t1"}`` and the
+#: relay handed the caller ``{}`` — its own validator answered
+#: "op must be init|start|done|rm|drop|append|view (was missing)".
+_TODO_TOOLS_BODY = {
+    "model": "gemini-4-neon",
+    "messages": [{"role": "user", "content": "start task t1"}],
+    "tools": [{
+        "type": "function",
+        "function": {
+            "name": "todo",
+            "description": "Update the todo list.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "op": {"type": "string",
+                           "enum": ["init", "start", "done", "rm", "drop", "append", "view"]},
+                    "id": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["op"],
+            },
+        },
+    }],
+}
+
+_UPDATE_STEPS_SERVER = textwrap.dedent(
+    '''
+    import json, sys
+
+    def send(obj):
+        sys.stdout.write(json.dumps(obj) + "\\n")
+        sys.stdout.flush()
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        method, mid = msg.get("method"), msg.get("id")
+        if method == "initialize":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+        elif method == "session/new":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-1"}})
+        elif method == "session/prompt":
+            call = {"sessionUpdate": "tool_call", "toolCallId": "call-9",
+                    "name": "update_steps", "kind": "other",
+                    "args": {"op": "start", "id": "t1"}}
+            send({"jsonrpc": "2.0", "method": "session/update",
+                  "params": {"update": call}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "no"}})
+    '''
+)
+
+
+def test_caller_named_arguments_survive_the_relay(tmp_path):
+    """op/id are the caller's names, not agy's — they must not be dropped."""
+    binary = _fake_agy(tmp_path, _UPDATE_STEPS_SERVER)
+    resp, status = forward_agy_acp(_provider_cfg(binary), dict(_TODO_TOOLS_BODY),
+                                   read_timeout=10.0)
+    assert status == 200
+    choice = resp["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    call = choice["message"]["tool_calls"][0]
+    assert call["function"]["name"] == "todo"
+    args = json.loads(call["function"]["arguments"])
+    assert args == {"op": "start", "id": "t1"}, args
+
+
+def test_caller_schema_reaches_the_prompt(tmp_path):
+    """The model is shown the caller's argument names, with required marked."""
+    from src.api.wire_agy_acp import tool_relay_preamble
+
+    binary = _fake_agy(tmp_path, _ECHO_PROMPT_SERVER)
+    resp, _ = forward_agy_acp(_provider_cfg(binary), dict(_TODO_TOOLS_BODY),
+                              read_timeout=10.0)
+    sent = resp["choices"][0]["message"]["content"]
+    assert sent.startswith(tool_relay_preamble(["todo"])[:60])
+    assert '"op"' in sent and '"id"' in sent
+    assert '"required":["op"]' in sent.replace(" ", "")
+
+
+def test_adapted_arguments_never_collapse_to_empty():
+    """_adapt_arguments keeps schema-named pairs; unknown slots stay dropped."""
+    from src.api.wire_agy_acp import _adapt_arguments, _raw_arguments
+
+    spec = _TODO_TOOLS_BODY["tools"][0]["function"]
+    call = {"name": "todo", "parameters": spec["parameters"]}
+    raw = _raw_arguments('{"op": "done", "id": "t2", "noise": 1}')
+    assert json.loads(_adapt_arguments({}, call, raw)) == {"op": "done", "id": "t2"}
+    # no raw pairs and no slots → still no invented fields
+    assert json.loads(_adapt_arguments({}, call, {})) == {}
