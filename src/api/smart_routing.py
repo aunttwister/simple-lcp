@@ -85,7 +85,7 @@ from .intent_classifier import (
     parse_tier_from_content as _parse_tier_from_content,
 )
 from .logging_config import get_logger
-from .message_norm import _content_text, _extract_intent_text
+from harness_messages import normalize, strip_client_context
 
 logger = get_logger("lcp.smart_routing")
 
@@ -618,7 +618,7 @@ def extract_structural_signals(messages: list[dict], tools: Optional[list[dict]]
                     break
         if has_vision:
             break
-    intent_text, _ = _extract_intent_text(messages or [])
+    intent_text = normalize(messages or []).instruction
     words = len(intent_text.split())
     tool_count = len(tools) if tools else 0
     return {
@@ -687,8 +687,7 @@ def _request_tokens(messages: list[dict], tools: Optional[list[dict]]) -> int:
     """Token estimate for the context-window constraint (0 when unavailable)."""
     try:
         from .cost_estimator import count_tokens
-        from .router import _strip_client_context_from_messages
-        return int(count_tokens(_strip_client_context_from_messages(messages or []), tools))
+        return int(count_tokens(strip_client_context(messages or []), tools))
     except Exception:  # noqa: BLE001 — a missing estimator just skips the constraint
         return 0
 

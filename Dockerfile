@@ -36,6 +36,10 @@ RUN if [ "$WITH_MEMORY" = "1" ]; then \
 
 # ── Application code ──
 COPY src/ ./src/
+# Vendored from the private aunttwister/harness-messages repo at its release
+# pin. Keeping it in the build context makes the image reproducible without
+# GitHub auth; the standalone repo remains the source of truth.
+COPY harness_messages/ ./harness_messages/
 COPY config/ ./config/
 # Public marketing landing page (served at /welcome — see handler._serve_landing).
 COPY landing/ ./landing/

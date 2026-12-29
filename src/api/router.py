@@ -18,40 +18,6 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
 
 from .logging_config import get_logger
-from .message_norm import (  # noqa: F401  (re-exported for callers & tests)
-    TASK_SIGNALS,
-    _ATTACHMENT_REF_RE,
-    _CHAT_MENTION_RE,
-    _CLIENT_CONTEXT_PHRASES,
-    _CONTINUATIONS,
-    _INNER_TAG_PAIR_RE,
-    _MENTION_PREFIX_RE,
-    _OPENING_TAG_RE,
-    _PREAMBLE_MIN_LEN,
-    _SELF_CLOSING_TAG_RE,
-    _SHORT_INSTRUCTION_STARTERS,
-    _SPECIFIC_TASKS,
-    _TOOL_RESULT_PATTERNS,
-    _TOOL_RESULT_PREFIXES,
-    _USER_REQUEST_RE,
-    _content_text,
-    _context_tail,
-    _extract_intent_text,
-    _has_tool_result_blocks,
-    _is_client_context,
-    _is_continuation,
-    _is_preamble_like,
-    _is_tool_result,
-    _matches_tool_result_patterns,
-    _message_has_tool_calls,
-    _preamble_head,
-    _preamble_tail,
-    _strip_bracket_segments,
-    _strip_chat_mentions,
-    _strip_client_context_from_messages,
-    _strip_complete_pairs,
-    _strip_mention,
-)
 
 if TYPE_CHECKING:  # pragma: no cover
     from .component import Component
@@ -806,8 +772,13 @@ def _status_for_profile(router: CapabilityRouter, config: Optional[object],
     }
 
 
-def routing_status(config: Optional[object] = None) -> dict:
-    """Return a routing snapshot for the UI and ``GET /api/routing``."""
+def routing_status(config: Optional[object] = None, *, include_recent: bool = True) -> dict:
+    """Return a routing snapshot for the UI and ``GET /api/routing``.
+
+    ``include_recent=False`` skips the RoutingDecision query. The Profiles grid
+    only needs ``per_profile[*].enabled``; loading 25 decision rows (and their
+    JSON columns) there cost ~1.6 ms per page view for data it never reads.
+    """
     router = get_dynamic_router()
     profile_names: list[str] = []
     providers: list[str] = []
@@ -829,7 +800,7 @@ def routing_status(config: Optional[object] = None) -> dict:
         "per_profile": per_profile,
         "profiles": profile_names,
         "providers": providers,
-        "recent_decisions": router.recent_decisions(limit=25),
+        "recent_decisions": router.recent_decisions(limit=25) if include_recent else [],
     }
 
 

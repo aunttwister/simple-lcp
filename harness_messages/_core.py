@@ -13,13 +13,6 @@ angle bracket or a square bracket -- and a harness preamble is LONG + GENERIC),
 so a client that invents a brand-new wrapper or rewords its preamble tomorrow is
 still handled.
 
-This module has no dependency on the router; router.py imports these names back
-so that ``src.api.router.<name>`` keeps resolving (tests import and monkeypatch
-helpers through that namespace).
-
-Extracted verbatim from ``router.py``; ``TASK_SIGNALS`` moved with the block
-because ``_is_preamble_like`` / ``_is_continuation`` consume it (router re-imports
-it for ``classify_task_detail``).
 """
 
 
@@ -29,8 +22,7 @@ import re
 from typing import Optional
 
 
-# Task-classification signal table. Moved with the intent heuristics that
-# consume it (`_is_preamble_like`, `_is_continuation`); router.py re-imports it.
+
 TASK_SIGNALS: dict[str, list[str]] = {
     "agentic_multi_step": [
         "you are an ai agent", "you are a coding agent",
@@ -79,6 +71,18 @@ TASK_SIGNALS: dict[str, list[str]] = {
 _SPECIFIC_TASKS = (
     "unit_tests", "debugging", "code_generation",
     "planning", "reasoning_chain", "research_deep",
+)
+
+# Flattened keyword views of the tables above, computed once at import:
+# - _PREAMBLE_KEYWORDS excludes short single-word keywords ("debug", "error",
+#   ...) that appear incidentally in any preamble boilerplate.
+# - _SPECIFIC_KEYWORDS keeps every keyword, used for short-message intent.
+_PREAMBLE_KEYWORDS = tuple(
+    kw for task in _SPECIFIC_TASKS for kw in TASK_SIGNALS[task]
+    if " " in kw or len(kw) > 6
+)
+_SPECIFIC_KEYWORDS = tuple(
+    kw for task in _SPECIFIC_TASKS for kw in TASK_SIGNALS[task]
 )
 
 
@@ -137,6 +141,12 @@ _TOOL_RESULT_PATTERNS = (
     r"traceback \(most recent call last\)", r"exit code[:\s]\d+",
     r"command finished", r"\d+ passed", r"\d+ failed",
 )
+_TOOL_RESULT_RES = tuple(re.compile(p) for p in _TOOL_RESULT_PATTERNS)
+
+# Static text-normalisation regexes, compiled once.
+_BLANK_LINE_RE = re.compile(r"\n\s*\n")
+_WS_RE = re.compile(r"\s+")
+_NON_WORD_RE = re.compile(r"[^\w\s]|_")
 
 # Continuation / acknowledgement messages with no new intent. Skipping them is
 # only meaningful when a real instruction exists earlier — the backward walk
@@ -155,11 +165,14 @@ _SHORT_INSTRUCTION_STARTERS = (
     "fix", "write", "make", "create", "do", "explain", "plan", "debug",
     "run", "show", "give", "add", "change", "update", "remove", "help",
     "implement", "test", "review", "refactor", "analyze", "solve", "design",
+    "now", "check", "benchmark", "open", "read", "start", "stop", "delete",
 )
 
 
-def _content_text(msg: dict) -> str:
+def content_text(msg: dict) -> str:
     """Extract plain text from a message's content (str or content blocks)."""
+    if not isinstance(msg, dict):
+        return ""
     content = msg.get("content")
     if isinstance(content, str):
         return content
@@ -179,6 +192,14 @@ def _content_text(msg: dict) -> str:
                         if isinstance(sub, dict) and isinstance(sub.get("text"), str):
                             parts.append(sub["text"])
         return " ".join(parts)
+    # Gemini native contents use ``parts`` instead of ``content``.
+    parts = msg.get("parts")
+    if isinstance(parts, list):
+        out = []
+        for part in parts:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                out.append(part["text"])
+        return " ".join(out)
     return ""
 
 
@@ -215,8 +236,8 @@ def _matches_tool_result_patterns(text: str) -> bool:
     for prefix in _TOOL_RESULT_PREFIXES:
         if lower.startswith(prefix):
             return True
-    for pat in _TOOL_RESULT_PATTERNS:
-        if re.search(pat, lower):
+    for pat in _TOOL_RESULT_RES:
+        if pat.search(lower):
             return True
     if lower.lstrip().startswith("diff --git"):
         return True
@@ -245,7 +266,7 @@ def _is_client_context(text: str) -> bool:
         # echoes also arrive as "[tool result] …" / "[tool] …" — those are tool
         # output, not client context, so leave them for the tool-result path.
         return not _matches_tool_result_patterns(text)
-    return any(lower.startswith(p) for p in _CLIENT_CONTEXT_PHRASES)
+    return lower.startswith(_CLIENT_CONTEXT_PHRASES)
 
 
 # The client's EXPLICIT user-message container. When a harness wraps the real
@@ -283,11 +304,16 @@ def _strip_complete_pairs(raw: str) -> str:
     regardless of name — no client tag names are enumerated. Unclosed opening
     tags and genuine free text are left in place.
     """
+    if "<" not in raw:
+        return raw
     prev = None
     while prev != raw:
         prev = raw
+        if "<" not in raw:
+            break
         raw = _INNER_TAG_PAIR_RE.sub("", raw)
-        raw = _SELF_CLOSING_TAG_RE.sub("", raw)
+        if "<" in raw:
+            raw = _SELF_CLOSING_TAG_RE.sub("", raw)
     return raw
 
 
@@ -320,6 +346,14 @@ def _context_tail(text: str) -> Optional[str]:
         return None
     raw = (text or "").strip()
 
+    # 0. Bare client-generated phrase (no tag/bracket wrapper to unwrap).
+    if not raw.startswith("<") and not raw.startswith("["):
+        for phrase in _CLIENT_CONTEXT_PHRASES:
+            if raw.lower().startswith(phrase):
+                rest = raw[len(phrase):].strip(" \n\t:-")
+                return rest if rest and rest.lower().lstrip() not in _CONTINUATIONS else None
+        return None
+
     # 1. The client's explicit user-message container.
     m = _USER_REQUEST_RE.search(raw)
     if m:
@@ -348,7 +382,7 @@ def _context_tail(text: str) -> Optional[str]:
     return rest if rest and rest.lower().lstrip() not in _CONTINUATIONS else None
 
 
-def _strip_client_context_from_messages(messages: list[dict]) -> list[dict]:
+def strip_client_context(messages: list[dict]) -> list[dict]:
     """Return a copy of *messages* with client-injected context content removed.
 
     Attachments / context / env / editor / reminder blocks are not user intent,
@@ -358,7 +392,10 @@ def _strip_client_context_from_messages(messages: list[dict]) -> list[dict]:
     """
     out: list[dict] = []
     for msg in messages or []:
-        text = _content_text(msg)
+        text = content_text(msg)
+        if not isinstance(msg, dict):
+            out.append(msg)
+            continue
         if _is_client_context(text):
             tail = _context_tail(text)
             if not tail or tail.lower().lstrip() in _CONTINUATIONS:
@@ -420,7 +457,7 @@ def _preamble_head(text: str) -> str:
     preamble with an appended instruction is still recognized as preamble-like
     on its own head."""
     raw = (text or "").strip()
-    parts = re.split(r"\n\s*\n", raw, maxsplit=1)
+    parts = _BLANK_LINE_RE.split(raw, maxsplit=1)
     return parts[0].strip()
 
 
@@ -434,7 +471,7 @@ def _is_preamble_like(text: str) -> bool:
     head = _preamble_head(text)
     if not head:
         return False
-    norm = re.sub(r"\s+", " ", head.lower())
+    norm = _WS_RE.sub(" ", head.lower())
     if len(norm) < _PREAMBLE_MIN_LEN:
         return False
     if _is_continuation(head):
@@ -442,12 +479,8 @@ def _is_preamble_like(text: str) -> bool:
     # Generic => no concrete task signal. Single-word task keywords ("debug",
     # "error", "bug", "explain", ...) appear INCIDENTALLY in any preamble's
     # boilerplate, so only strong multi-word / specific phrases count.
-    for task in _SPECIFIC_TASKS:
-        for kw in TASK_SIGNALS[task]:
-            if " " not in kw and len(kw) <= 6:
-                continue
-            if kw in norm:
-                return False
+    if any(kw in norm for kw in _PREAMBLE_KEYWORDS):
+        return False
     return True
 
 
@@ -457,7 +490,7 @@ def _preamble_tail(text: str) -> Optional[str]:
     if not _is_preamble_like(text):
         return None
     raw = (text or "").strip()
-    parts = re.split(r"\n\s*\n", raw, maxsplit=1)
+    parts = _BLANK_LINE_RE.split(raw, maxsplit=1)
     if len(parts) < 2:
         return None
     rest = parts[1].strip(" \n\t:-")
@@ -467,7 +500,8 @@ def _preamble_tail(text: str) -> Optional[str]:
     return rest
 
 
-def _is_tool_result(msg: dict, msgs: list[dict], i: int) -> bool:
+def _is_tool_result(msg: dict, msgs: list[dict], i: int,
+                    text: Optional[str] = None) -> bool:
     """True when a user-role message is really a tool result (schema violation).
 
     Detection layers, most structural first:
@@ -480,32 +514,37 @@ def _is_tool_result(msg: dict, msgs: list[dict], i: int) -> bool:
     if _has_tool_result_blocks(msg):
         return True
     j = i - 1
-    if (j >= 0 and msgs[j].get("role") == "assistant"
+    if (j >= 0 and isinstance(msgs[j], dict)
+            and msgs[j].get("role") == "assistant"
             and _message_has_tool_calls(msgs[j])):
         return True
-    return _matches_tool_result_patterns(_content_text(msg))
+    if text is None:
+        text = content_text(msg)
+    return _matches_tool_result_patterns(text)
 
 
 def _is_continuation(text: str) -> bool:
     """True when *text* is a continuation/acknowledgement with no new intent."""
-    norm = re.sub(r"[^a-z0-9\s]", "", (text or "").strip().lower())
-    norm = re.sub(r"\s+", " ", norm).strip()
+    norm = _NON_WORD_RE.sub("", (text or "").strip().lower())
+    norm = _WS_RE.sub(" ", norm).strip()
     if norm in _CONTINUATIONS:
         return True
     words = norm.split()
     if len(words) <= 3:
         # A short message with a task keyword or an instruction starter is intent.
-        for task in _SPECIFIC_TASKS:
-            for kw in TASK_SIGNALS[task]:
-                if kw in norm:
-                    return False
+        if any(kw in norm for kw in _SPECIFIC_KEYWORDS):
+            return False
         if any(w in _SHORT_INSTRUCTION_STARTERS for w in words):
+            return False
+        # Non-ASCII short messages carry instructions we cannot keyword-match;
+        # never mistake them for English acknowledgements.
+        if not norm.isascii() and any(not ch.isascii() and ch.isalpha() for ch in norm):
             return False
         return True
     return False
 
 
-def _extract_intent_text(messages: list[dict]) -> tuple[str, dict]:
+def extract_intent_text(messages: list[dict]) -> tuple[str, dict]:
     """Return (intent_text, meta) — the NEWEST genuine user instruction.
 
     Walks the conversation backward (most recent first), skipping system /
@@ -521,48 +560,59 @@ def _extract_intent_text(messages: list[dict]) -> tuple[str, dict]:
     neutral default) instead of keyword-matching the boilerplate.
     """
     meta = {"source": "none", "skipped_tool": 0, "skipped_cont": 0,
-            "skipped_context": 0, "skipped_preamble": 0, "preamble": False}
+            "skipped_context": 0, "skipped_preamble": 0, "preamble": False,
+            "message_index": None}
     msgs = messages or []
     if not msgs:
         return "", meta
     first_user_text = ""
+    first_user_index = None
     last_preamble_text = ""
+    last_preamble_index = None
     for i in range(len(msgs) - 1, -1, -1):
         msg = msgs[i]
+        if not isinstance(msg, dict):
+            continue
         role = msg.get("role")
-        if role == "system":
+        if role in ("system", "developer"):
             continue
-        text = _content_text(msg)
-        if role == "assistant":
+        if role in ("assistant", "model"):
             continue
-        if role == "tool":
+        if role in ("tool", "toolResult"):
             meta["skipped_tool"] += 1
             continue
+        text = content_text(msg)
         # role == "user"
-        if text.strip() and not _is_client_context(text) and not _is_preamble_like(text):
+        is_context = _is_client_context(text)
+        is_preamble = False if is_context else _is_preamble_like(text)
+        if text.strip() and not is_context and not is_preamble:
             first_user_text = text  # overwrite → ends as the earliest user msg
-        if _is_tool_result(msg, msgs, i):
+            first_user_index = i
+        if _is_tool_result(msg, msgs, i, text=text):
             meta["skipped_tool"] += 1
             continue
-        if _is_client_context(text):
+        if is_context:
             tail = _context_tail(text)
             if tail and tail.lower().lstrip() not in _CONTINUATIONS:
                 # A wrapper that appends a real instruction keeps the tail.
                 meta["source"] = "last_instruction"
+                meta["message_index"] = i
                 return tail, meta
             # Attachments / browser pages / env context are not instructions —
             # keep walking back to the real user message.
             meta["skipped_context"] += 1
             continue
-        if _is_preamble_like(text):
+        if is_preamble:
             tail = _preamble_tail(text)
             if tail and tail.lower().lstrip() not in _CONTINUATIONS:
                 # A preamble that appends a real instruction keeps the tail.
                 meta["source"] = "last_instruction"
+                meta["message_index"] = i
                 return tail, meta
             # Preamble-only user message → not an instruction. Remember it so
             # the classifier can neutralize it if nothing genuine survives.
             last_preamble_text = text
+            last_preamble_index = i
             meta["skipped_preamble"] += 1
             meta["preamble"] = True
             continue
@@ -572,13 +622,157 @@ def _extract_intent_text(messages: list[dict]) -> tuple[str, dict]:
             meta["skipped_cont"] += 1
             continue
         meta["source"] = "last_instruction"
+        meta["message_index"] = i
         stripped = _strip_chat_mentions(_strip_mention(text))
         return (stripped or text).strip(), meta
     # Nothing genuine survived: if we saw a preamble, return it flagged so the
     # classifier can route to a neutral default (path=preamble).
     if last_preamble_text:
         meta["source"] = "preamble"
+        meta["message_index"] = last_preamble_index
         return last_preamble_text.strip(), meta
     meta["source"] = "first_user_fallback"
+    meta["message_index"] = first_user_index
     stripped = _strip_chat_mentions(_strip_mention(first_user_text))
     return (stripped or first_user_text).strip(), meta
+
+
+# ── Lossless context artefacts ───────────────────────────────────────────────
+# Classification strips injected harness wrappers, attachments, reminders,
+# preambles and tool echoes. The original messages are kept intact on
+# ExtractionResult.messages; this index also records each stripped artefact
+# with its source-message provenance so no harness content is lost.
+
+_XML_PAIR_GENERIC_RE = re.compile(
+    r"<\s*(?P<name>[a-zA-Z_][\w.-]*)\b(?P<attrs>[^>]*)>"
+    r"(?P<body>.*?)</\s*(?P=name)\s*>",
+    re.I | re.S,
+)
+_XML_SELF_CLOSING_RE = re.compile(
+    r"<\s*(?P<name>[a-zA-Z_][\w.-]*)\b(?P<attrs>[^>]*)/\s*>",
+    re.S,
+)
+_XML_TAG_NAME_RE = re.compile(r"<\s*(?P<name>[a-zA-Z_][\w.-]*)\b")
+
+
+def _context_tag_artifacts(text: str) -> list[dict]:
+    """Return every tag found in *text*, preserving complete raw blocks."""
+    artifacts: list[dict] = []
+    covered: list[tuple[int, int]] = []
+
+    for m in _XML_PAIR_GENERIC_RE.finditer(text):
+        artifacts.append({
+            "kind": "tag_pair",
+            "name": m.group("name"),
+            "attributes": (m.group("attrs") or "").strip(),
+            "text": m.group("body"),
+            "raw": m.group(0),
+        })
+        covered.append((m.start(), m.end()))
+
+    for m in _XML_SELF_CLOSING_RE.finditer(text):
+        artifacts.append({
+            "kind": "tag_self_closing",
+            "name": m.group("name"),
+            "attributes": (m.group("attrs") or "").strip(),
+            "raw": m.group(0),
+        })
+        covered.append((m.start(), m.end()))
+
+    for m in _OPENING_TAG_RE.finditer(text):
+        if any(a <= m.start() < b for a, b in covered):
+            continue
+        name_m = _XML_TAG_NAME_RE.match(m.group(0))
+        artifacts.append({
+            "kind": "tag_open",
+            "name": name_m.group("name") if name_m else "",
+            "raw": m.group(0),
+        })
+        covered.append((m.start(), m.end()))
+
+    return artifacts
+
+
+def extract_context_artifacts(messages) -> list[dict]:
+    """Index all stripped context from *messages* with provenance.
+
+    Every original message is retained separately in
+    ``ExtractionResult.messages``; this list is an additional structured view
+    of tags, attachments, mentions, tool blocks, preambles and continuations.
+    """
+    artifacts: list[dict] = []
+    messages = list(messages or [])
+    for i, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            artifacts.append({"message_index": i, "kind": "raw_message", "value": msg})
+            continue
+
+        role = msg.get("role")
+        base = {"message_index": i, "role": role}
+        content = msg.get("content")
+
+        if isinstance(content, list):
+            for b_idx, block in enumerate(content):
+                if not isinstance(block, dict):
+                    artifacts.append({
+                        **base,
+                        "kind": "content_block",
+                        "block_index": b_idx,
+                        "value": block,
+                    })
+                    continue
+                btype = block.get("type")
+                if btype in ("tool_use", "tool_call", "tool_result"):
+                    artifacts.append({
+                        **base,
+                        "kind": btype,
+                        "block_index": b_idx,
+                        "raw": block,
+                    })
+
+        parts = msg.get("parts")
+        if isinstance(parts, list):
+            for p_idx, part in enumerate(parts):
+                if isinstance(part, dict) and any(
+                    k in part for k in ("functionCall", "functionResponse",
+                                        "inlineData", "fileData")
+                ):
+                    artifacts.append({
+                        **base,
+                        "kind": "gemini_part",
+                        "part_index": p_idx,
+                        "raw": part,
+                    })
+
+        text = content_text(msg)
+        raw = (text or "").strip()
+        if text and "<" in text:
+            artifacts.extend({**base, **item}
+                             for item in _context_tag_artifacts(text))
+
+        if raw.startswith("["):
+            rest = raw
+            while rest.startswith("["):
+                end = rest.find("]")
+                if end == -1:
+                    break
+                segment = rest[:end + 1]
+                artifacts.append({**base, "kind": "bracket", "raw": segment})
+                rest = rest[end + 1:]
+
+        for m in _CHAT_MENTION_RE.finditer(raw):
+            artifacts.append({**base, "kind": "mention", "raw": m.group(0)})
+        for m in _ATTACHMENT_REF_RE.finditer(raw):
+            artifacts.append({**base, "kind": "attachment_ref", "raw": m.group(0)})
+
+        if role in ("tool", "toolResult"):
+            artifacts.append({**base, "kind": "tool_message", "raw": text})
+        if role in (None, "user"):
+            if raw and _is_tool_result(msg, messages, i, text=text):
+                artifacts.append({**base, "kind": "tool_result", "raw": text})
+            if raw and _is_preamble_like(text):
+                artifacts.append({**base, "kind": "preamble", "raw": text})
+            if raw and _is_continuation(text):
+                artifacts.append({**base, "kind": "continuation", "raw": text})
+
+    return artifacts

@@ -52,6 +52,7 @@ from .exceptions import (
 )
 from .logging_config import get_logger
 from .models import get_session, Request as RequestModel
+from harness_messages import strip_client_context
 from .router import get_dynamic_router
 from .wire_anthropic import (
     ANTHROPIC_API_VERSION,
@@ -2114,12 +2115,9 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
     #    hitting a provider 400 "exceed_context_size".
     try:
         from .cost_estimator import count_tokens as _count_tokens
-        from .router import (
-            _CONTEXT_OUTPUT_RESERVE as _CTX_OUTPUT_RESERVE,
-            _strip_client_context_from_messages,
-        )
+        from .router import _CONTEXT_OUTPUT_RESERVE as _CTX_OUTPUT_RESERVE
         request_tokens = _count_tokens(
-            _strip_client_context_from_messages(body.get("messages", [])),
+            strip_client_context(body.get("messages", [])),
             body.get("tools"),
         )
         if request_tokens > 0:
