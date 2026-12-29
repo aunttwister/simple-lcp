@@ -1,5 +1,9 @@
 # LCP landing page
 
+## Publishing on GitHub Pages
+
+Add `content/docs/slug.md` or `content/blog/YYYY-MM-DD-slug.md` at the repository root. Start with `# Title`, a blank line, then Markdown. Use lowercase ASCII letters, digits, underscores and hyphens in filenames. Push to `main` to publish. Docs sort by filename; posts sort newest filename first. Raw HTML renders as text. Only the public Pages build includes these articles, not the gateway's bundled `/welcome/`.
+
 The public marketing page for the control plane, served at `/welcome/` (see
 `handler._serve_landing`). Plain HTML, CSS and ~5 KB of JS — no build step, no
 framework, so it ships inside the existing container image (`COPY landing/`).
