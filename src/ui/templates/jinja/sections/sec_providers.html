@@ -35,6 +35,10 @@
 <div class="ph-toolbar">
   <div class="ph-caption" id="phCaption"></div>
   <div class="ph-toolbar-actions">
+    <label class="ph-probe-ctl" title="Include health rows whose provider or profile is no longer configured">
+      <input type="checkbox" id="phShowStale" onchange="phToggleStale(this.checked)"> Show stale rows
+    </label>
+    <button class="btn btn-outline btn-sm" type="button" id="phCleanStale" onclick="phCleanStale()" title="Delete health rows for providers/profiles not configured and retired duplicate base URLs">Clean stale rows</button>
     <button class="btn btn-outline btn-sm" type="button" onclick="phReload()">Refresh</button>
     <span class="form-help" style="margin:0">auto-refresh 10s</span>
   </div>
@@ -224,14 +228,32 @@
   <div id="discoveryResult" style="display:none;margin-top:0.5rem"></div>
 </div>
 
+<div class="pd-head-row prov-filter-row" style="margin-bottom:0.5rem">
+  <input class="form-input" id="provFilterText" type="search" placeholder="Filter by name, type, or URL…"
+         oninput="filterProviders()" autocomplete="off" style="max-width:18rem">
+  <select class="form-select" id="provFilterStatus" onchange="filterProviders()" style="max-width:12rem">
+    <option value="all">Status: all</option>
+    <option value="active">Status: active</option>
+    <option value="cancelled">Status: cancelled</option>
+    <option value="unused">Status: unused</option>
+  </select>
+  <span class="form-help" id="provFilterCount" style="margin:0"></span>
+</div>
 <div class="table-wrap"><table><thead><tr>
-  <th scope="col">Name</th><th scope="col">Type</th><th scope="col">Base URL</th><th scope="col">Key</th><th scope="col">Models</th><th scope="col">Actions</th>
+  <th scope="col">Name</th><th scope="col">Type</th><th scope="col">Base URL</th><th scope="col">Auth</th><th scope="col">Models</th><th scope="col">Actions</th>
 </tr></thead><tbody id="providersBody">
 {% if providers %}{% for name, pdata in providers.items() %}
-<tr><td><b>{{ name }}</b>{% if pdata.get('plan_status') == 'cancelled' %}<br><span class="badge" style="background:hsl(var(--destructive));color:#fff;text-transform:none" title="cancelled_at={{ pdata.get('cancelled_at', '') }}{% if pdata.get('cancelled_note') %} · {{ pdata.get('cancelled_note') }}{% endif %}">plan cancelled</span>{% endif %}</td>
+{% set _used_by = (provider_used_by or {}).get(name, []) %}
+{% set _cancelled = pdata.get('plan_status') == 'cancelled' %}
+{% set _wire = (pdata.get('wire') or '') | lower %}
+{% set _ptype = ((pdata.get('type') or provider_types.get(name) or '') | lower) %}
+{% set _keyless = _ptype == 'local' or name.startswith('local') or name in ('llamacpp', 'vllm', 'ollama') %}
+<tr class="prov-row" data-name="{{ name | e }}" data-type="{{ provider_types.get(name, '') | e }}" data-url="{{ pdata.get('api_base', '') | e }}" data-cancelled="{{ '1' if _cancelled else '0' }}" data-unused="{{ '0' if _used_by else '1' }}">
+<td><b title="Used by: {{ _used_by | join(', ') if _used_by else 'no profile chain' }}">{{ name }}</b>{% if not _used_by %}<br><span class="badge prov-unused" title="In no profile chain — nothing calls this provider">unused</span>{% endif %}{% if _cancelled %}<br><span class="badge" style="background:hsl(var(--destructive));color:#fff;text-transform:none" title="cancelled_at={{ pdata.get('cancelled_at', '') }}{% if pdata.get('cancelled_note') %} · {{ pdata.get('cancelled_note') }}{% endif %}">plan cancelled</span>{% endif %}</td>
 {% set _pt = provider_types.get(name, '') %}
 <td class="prov-type-cell">{% if _pt %}<span class="badge badge-success" style="text-transform:none">{{ _pt }}</span>{% if not provider_type_declared.get(name) %}<span class="prov-inferred" title="Not declared on this provider — read from the name">inferred</span>{% endif %}{% else %}<span class="badge" style="background:hsl(var(--secondary));color:hsl(var(--muted-foreground));text-transform:none">unclassified</span>{% endif %}</td>
-<td class="mono prov-url" title="{{ pdata.get('api_base', '') }}">{{ pdata.get('api_base', '—') }}</td><td>{% if provider_has_keys.get(name) %}<span class="badge badge-success">stored</span>{% else %}<span class="muted-sm">—</span>{% endif %}</td>
+<td class="mono prov-url" title="{{ pdata.get('api_base', '') }}">{{ pdata.get('api_base', '—') }}</td>
+<td class="prov-auth-cell">{% if _wire in ('agy_acp', 'codex_exec') %}<span class="badge badge-success">sign-in</span>{% elif provider_has_keys.get(name) %}<span class="badge badge-success">key stored</span>{% elif _keyless %}<span class="badge" title="Runs keyless — local or self-hosted endpoint">none needed</span>{% else %}<span class="badge" style="background:hsl(var(--destructive));color:#fff;text-transform:none">missing</span>{% endif %}</td>
 {% set _models = pdata.get('models', []) or [] %}
 <td class="prov-models">{% if _models %}<span class="chip prov-count" title="{{ _models | join(', ') }}">{{ _models | length }} model{{ '' if _models | length == 1 else 's' }}</span><span class="prov-modelnames" title="{{ _models | join(', ') }}">{{ _models[:2] | join(' · ') }}{% if _models | length > 2 %} <span class="muted-sm">+{{ _models | length - 2 }}</span>{% endif %}</span>{% else %}<span class="muted-sm">—</span>{% endif %}</td>
 <td style="white-space:nowrap"><button class="btn btn-outline btn-sm" onclick="editProvider('{{ name | e }}')">Edit</button><button class="btn btn-outline btn-sm" onclick="deleteProvider('{{ name | e }}')">Delete</button></td></tr>

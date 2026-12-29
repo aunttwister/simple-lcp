@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Engineering notes · LCP</title>
+<meta name="description" content="LCP engineering notes: request normalization across agent harnesses, Auto Intent classification and caching, persisted circuit breakers, and where time goes in a proxied request.">
+<meta name="theme-color" content="#0F1115">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/geist-mono-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="reading.css">
+</head>
+<body class="reader">
+<a class="skip" href="#blog-main">Skip to content</a>
+
+<header class="site-header">
+  <div class="container site-header-inner">
+    <a class="brand" href="index.html" aria-label="LCP home">
+      <span class="brand-mark" aria-hidden="true">LCP</span>
+    </a>
+    <nav class="site-nav" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="docs.html">Docs</a>
+      <a href="blog.html" aria-current="page">Blog</a>
+      <a class="btn btn-primary btn-sm" href="https://github.com/aunttwister/simple-lcp">Clone the repo</a>
+    </nav>
+  </div>
+</header>
+
+<main class="reader-main reader-single" id="blog-main">
+  <h1>Engineering notes</h1>
+  <p class="lead">Short technical notes on how LCP handles conversations, routing decisions, provider health and request overhead. Each note links to the full reference in the repository.</p>
+
+  <article class="post-featured" id="routing">
+    <p class="post-meta"><time datetime="2026-12-28">28 December 2026</time> · Routing</p>
+    <h2>The last message isn’t always the task</h2>
+    <p>Ask an agent to review a database migration. It reads a file, runs a test and gets a page of SQL errors. If the router treats the last block as a new request, a review can quietly turn into a debugging job.</p>
+    <p>Even filtering for the user role isn’t enough. Some clients put tool results there too. LCP walks backward through the conversation, skipping known wrappers and tool traffic before asking Auto Intent to classify the instruction. That extraction lives in the standalone <code>harness-messages</code> package: each confirmed harness has an adapter for its wire shape, and unconfirmed clients stay on a generic rule.</p>
+    <p>Now suppose the user says “Fix the rollback instead.” That should change the route. Caching a model choice by conversation ID would hide the change. LCP caches the classification by input instead, then checks the provider’s eligibility again on every call.</p>
+    <p>To evaluate a new routing rule, start in shadow mode. Compare the proposed labels on the original review, the tool result and the follow-up. The first two should agree; the third should reflect the new instruction.</p>
+    <p class="post-link"><a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/AUTO_INTENT.md">Auto Intent reference →</a></p>
+  </article>
+
+  <section aria-labelledby="more-notes">
+    <h2 id="more-notes">More notes</h2>
+    <div class="post-list">
+      <article class="post-card" id="normalization">
+        <p class="post-meta"><time datetime="2026-12-20">20 December 2026</time> · Normalization</p>
+        <h3><a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/AUTO_INTENT.md">Extracting the instruction from any harness</a></h3>
+        <p>Agent conversations arrive wrapped in each harness’s own scaffolding: developer roles, <code>input_text</code> blocks, <code>&lt;environment_context&gt;</code>, <code>&lt;system-reminder&gt;</code> wrappers, memory frames, tool-result items on user-role messages, JSON-stringified content. <code>harness-messages</code> is a standalone, dependency-free Python library that reduces those shapes to one current user instruction.</p>
+        <p><code>normalize()</code> returns the instruction together with which adapter matched, the extraction source and method, a confidence level, the message index and counters for skipped tool, context, continuation and preamble messages. Adapters exist for codex, gemini, copilot-chat, copilot, claude-code, deepseek, qwen, kimi, omp, pi, opencode and hermes; anything unconfirmed falls back to the generic rule. Adding a harness means writing one adapter and a sanitized fixture modelled on the real wire shape.</p>
+        <p class="post-link"><a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/AUTO_INTENT.md">Auto Intent reference →</a></p>
+      </article>
+
+      <article class="post-card" id="cache">
+        <p class="post-meta"><time datetime="2026-12-18">18 December 2026</time> · Routing</p>
+        <h3><a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/AUTO_INTENT.md">Caching classification by input, not conversation</a></h3>
+        <p>The classifier result is cached in a bounded process-local LRU: 300-second TTL, at most 8192 entries, single-flight so concurrent identical requests make one classifier call. The key covers classification input only — profile, mode, prompt version, text, labels, descriptions and classifier backend/provider/model. It deliberately excludes conversation id, timestamps, balances, capacity and provider health.</p>
+        <p>Governance is separate from classification. On every request, cache hit or miss, the chain passes through hard constraints: disabled providers, open breakers keyed on the resolved provider base URL, provider budgets, vision capability, context window and saturation. The margin gate is re-evaluated from the current ranking on cache hits too, and failed classifications are never cached.</p>
+        <p class="post-link"><a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/AUTO_INTENT.md">Auto Intent reference →</a></p>
+      </article>
+
+      <article class="post-card" id="breaker">
+        <p class="post-meta"><time datetime="2026-12-14">14 December 2026</time> · Reliability</p>
+        <h3><a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/ARCHITECTURE.md">A circuit breaker that survives a restart</a></h3>
+        <p>A failed provider used to mean hand-editing per-profile config and hoping someone noticed. Breaker state now lives in SQLite’s <code>provider_health</code> table as <code>healthy → degraded → dead</code> with cooldown probing, so a flapping provider stays out of the chain across restarts. Every failover is recorded in <code>failover_events</code>, and the health matrix shows breaker state per profile and provider pair.</p>
+        <p>The breaker identity is the resolved provider base URL, not the model id, so two models behind one dead endpoint share a breaker rather than each discovering the outage separately. Operators can trigger a probe cycle or reset a breaker through <code>POST /api/circuit-breaker/reset</code> and the Providers health page; breaker state is also exported through <code>/metrics</code>.</p>
+        <p class="post-link"><a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/ARCHITECTURE.md">Architecture reference →</a></p>
+      </article>
+
+      <article class="post-card" id="performance">
+        <p class="post-meta"><time datetime="2026-12-08">8 December 2026</time> · Performance</p>
+        <h3><a href="https://github.com/aunttwister/simple-lcp/blob/main/CHANGELOG.md">Where the time goes in a proxied request</a></h3>
+        <p>The expensive work is upstream inference, so LCP’s own cost is kept to bounded local work: context pre-flight counts tokens from cached <code>tiktoken</code> vocabularies, the classification cache coalesces identical calls, and the cost cache refreshes provider balances in the background with per-provider TTLs rather than on the request path.</p>
+        <p>The performance sweep shipped a set of smaller cuts in the same direction: page JavaScript as cacheable static assets, one request per page for credentials and usage stats, indexed requests for windowed reads, gzip, SQLite read pragmas, keep-alive, polling panels that stop while the tab is hidden, and a windowed transcript load. The classifier’s live 100-call study in the changelog measured p50 3.2 s / p95 5.5 s and 92 of 94 classified calls matching the intended label after the completion budget was widened to <code>250 + 60n</code>.</p>
+        <p class="post-link"><a href="https://github.com/aunttwister/simple-lcp/blob/main/CHANGELOG.md">Changelog →</a></p>
+      </article>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="container footer-inner">
+    <p class="footer-brand mono">LCP</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/aunttwister/simple-lcp">Source</a></li>
+      <li><a href="docs.html">Docs</a></li>
+      <li><a href="blog.html">Blog</a></li>
+      <li><a href="https://github.com/aunttwister/simple-lcp/blob/main/LICENSE">Licence</a></li>
+      <li><a href="https://github.com/aunttwister/simple-lcp/blob/main/SECURITY.md">Security</a></li>
+    </ul>
+    <p class="footer-note">AGPL-3.0 · runs on hardware you own</p>
+  </div>
+</footer>
+</body>
+</html>

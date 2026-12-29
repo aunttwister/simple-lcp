@@ -212,6 +212,7 @@ a:hover { text-decoration: underline; }
 .overlay.is-open .overlay-links li:nth-child(3) a { transition-delay: 200ms; }
 .overlay.is-open .overlay-links li:nth-child(4) a { transition-delay: 250ms; }
 .overlay.is-open .overlay-links li:nth-child(5) a { transition-delay: 300ms; }
+.overlay.is-open .overlay-links li:nth-child(6) a { transition-delay: 350ms; }
 
 /* ── hero ─────────────────────────────────────────────────────────────── */
 .hero { padding: var(--s-900) 0 var(--s-900); }
@@ -319,48 +320,50 @@ a:hover { text-decoration: underline; }
 .card .mono { color: var(--text); }
 .step-num { color: var(--action-text); font-size: 12px; line-height: 16px; }
 
-/* ── ledger ───────────────────────────────────────────────────────────── */
-.ledger-grid {
-  display: grid; gap: var(--s-300);
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin-bottom: var(--s-400);
-}
-.stat {
+/* ── product showcase ─────────────────────────────────────────────────── */
+.showcase {
   background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: var(--r-2xl);
   padding: var(--s-300);
+  display: grid; gap: var(--s-300);
 }
-.stat-value { font-size: 30px; line-height: 36px; font-weight: 600; color: var(--text); }
-.stat-label { font-size: 14px; line-height: 20px; color: var(--text-2); margin-top: var(--s-50); }
-
-.table-wrap {
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-2xl);
-  overflow-x: auto;
-  background: var(--surface);
-}
-table { width: 100%; border-collapse: collapse; }
-thead th {
-  text-align: left;
-  font-size: 12px; line-height: 16px; letter-spacing: 0.08em; text-transform: uppercase;
-  color: var(--text-2); font-weight: 600;
-  padding: var(--s-200) var(--s-300);
-  border-bottom: 1px solid var(--hairline);
-  background: var(--surface-2);
-}
-tbody td {
-  padding: var(--s-200) var(--s-300);
-  border-bottom: 1px solid var(--hairline);
+.showcase-tabs { display: flex; flex-wrap: wrap; gap: var(--s-100); }
+.showcase-tab {
+  appearance: none;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-full);
+  min-height: 44px;
+  padding: var(--s-75) var(--s-200);
+  font: inherit;
   font-size: 14px; line-height: 20px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: color 400ms var(--ease), background-color 400ms var(--ease), border-color 400ms var(--ease);
 }
-tbody tr:last-child td { border-bottom: 0; }
-td.num { text-align: right; }
-.ledger-note {
-  margin-top: var(--s-300);
-  font-size: 16px; line-height: 24px; color: var(--text-2);
+.showcase-tab:hover { color: var(--text); background: var(--surface-2); }
+.showcase-tab[aria-selected="true"] {
+  color: var(--text);
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+.showcase-panel { margin: 0; display: grid; gap: var(--s-200); }
+.showcase-panel[hidden] { display: none; }
+.showcase-panel img {
+  display: block;
+  width: auto; max-width: 100%; max-height: 620px; height: auto;
+  margin-inline: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-xl);
+  background: var(--canvas);
+}
+.showcase-panel figcaption {
+  font-size: 14px; line-height: 20px;
+  color: var(--text-2);
   max-width: 680px;
 }
+.showcase-panel:focus-visible { outline: 2px solid var(--ring); outline-offset: 4px; border-radius: var(--r-xl); }
 
 /* ── faq ──────────────────────────────────────────────────────────────── */
 .faq { display: grid; gap: var(--s-100); }
@@ -433,7 +436,6 @@ td.num { text-align: right; }
 @media (max-width: 1024px) {
   .hero .container { grid-template-columns: minmax(0, 1fr); }
   .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ledger-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 640px) {
@@ -445,12 +447,11 @@ td.num { text-align: right; }
   .hero-title { font-size: 36px; line-height: 40px; }
   .hero-sub { font-size: 16px; line-height: 24px; }
   .grid-3 { grid-template-columns: minmax(0, 1fr); }
-  .ledger-grid { grid-template-columns: minmax(0, 1fr); }
   .tagline-text { font-size: 30px; line-height: 36px; }
   .section-head h2, .cta-section h2 { font-size: 30px; line-height: 36px; }
   .section { padding: var(--s-700) 0; }
-  .stat-value { font-size: 24px; line-height: 32px; }
-  tbody td, thead th { padding: var(--s-100) var(--s-200); }
+  .showcase { padding: var(--s-200); }
+  .showcase-panel img { max-height: 420px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

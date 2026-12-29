@@ -123,7 +123,8 @@ def _profile_card(config, name, pcfg, budgets, agent="", kind="profile",
         # profile reads (and writes) that profile's picture rather than showing a
         # broken image at its own URL.
         avatar_name = name
-        if profile_data.avatar_for(name) is None and agent and profile_data.avatar_for(agent) is not None:
+        avatar = profile_data.avatar_for(name)
+        if not avatar and agent and agent != name and profile_data.avatar_for(agent):
             avatar_name = agent
         return {
             "name": name,
@@ -141,7 +142,7 @@ def _profile_card(config, name, pcfg, budgets, agent="", kind="profile",
             "description": desc,
             "short_description": short,
             "words": len(words),
-            "avatar": avatar_name != name or profile_data.avatar_for(name) is not None,
+            "avatar": avatar_name != name or bool(avatar),
             "avatar_name": avatar_name,
             "auth_label": "key required" if auth_required else "public",
             "budget_label": budget_label,
@@ -157,7 +158,7 @@ def _profile_card(config, name, pcfg, budgets, agent="", kind="profile",
         return None
 
 
-def _profile_groups(config, budgets, routing_on=None) -> dict:
+def _profile_groups(config, budgets, routing_on=None, agents=None) -> dict:
     """The profiles grid, grouped by what a profile is (M2d).
 
     Three groups, and only the first two are LCP profiles:
@@ -180,7 +181,8 @@ def _profile_groups(config, budgets, routing_on=None) -> dict:
     from ..api.config import validate_profile_fields
     profiles = config.profiles if (config is not None and hasattr(config, "profiles")) else {}
     lanes = list(profiles.keys())
-    agents = profile_data.agent_profiles(lanes)
+    if agents is None:
+        agents = profile_data.agent_profiles(lanes)
     proposals = profile_data.mapping_suggestions(lanes, agents)
 
     declared, lcp_only, effective = [], [], {}
@@ -283,21 +285,33 @@ def render_profiles_page(config, engine=None, params=None) -> str:
     budgets = _profile_budgets(engine)
     # One router call for the whole grid: the badge on each card says what the profile
     # does, so it has to come from the router rather than the profile's declared field.
-    _status = _routing_status_safe(config)
+    # Recent RoutingDecision rows are not read here — skip that query.
+    _status = _routing_status_safe(config, include_recent=False)
     names_for_status = list(config.profiles.keys()) if (
         config is not None and hasattr(config, "profiles")) else []
-    groups = _profile_groups(config, budgets,
+    from collections import Counter
+    from ..api import profile_data
+    agents = profile_data.agent_profiles(names_for_status)
+    groups = _profile_groups(config, budgets, agents=agents,
                              routing_on={n: _effective_routing_on(_status, n)
                                          for n in names_for_status})
-    # Every Hermes profile directory, for the Edit modal's Agent Profile selector: a
-    # profile may legitimately be mapped to any of them, including the legacy copies.
-    from ..api import profile_data
-    names = list(config.profiles.keys()) if (config is not None and hasattr(config, "profiles")) else []
-    agent_choices = sorted(profile_data.agent_profiles(names))
+    agent_choices = sorted(agents)
+    cards = groups['declared'] + groups['lcp_only']
+    prefixes = Counter(c['name'].split('-', 1)[0] for c in cards if '-' in c['name'])
+    families = {}
+    for card in cards:
+        prefix, sep, _ = card['name'].partition('-')
+        if sep and prefixes[prefix] > 1:
+            label = prefix + '-'
+        elif card.get('agent'):
+            label = 'Agent-backed'
+        else:
+            label = 'Gateway-only'
+        families.setdefault(label, []).append(card)
     crumbs = _crumbs(("Profiles", None))
     ctx = {"active_page": "profiles", "tab": tab, "params": params,
            "profile_budgets": budgets,
-           "profile_cards": groups["declared"] + groups["lcp_only"],
+           "profile_cards": cards, "families": families,
            "profile_groups": groups,
            "agent_choices": agent_choices,
            "crumbs": crumbs}
@@ -342,6 +356,20 @@ _PROVIDER_PANE_LABEL = {pane: label for pane, label, _ in PROVIDER_PANES}
 _PROVIDER_PANE_NOTE = {pane: note for pane, _, note in PROVIDER_PANES}
 
 
+def _provider_used_by(config) -> dict:
+    """Map provider name -> profiles whose chain references it.
+
+    Computed once per render instead of a nested Jinja loop over every
+    provider × profile × chain step (480 iterations on a 8×20 estate).
+    """
+    used: dict[str, list[str]] = {}
+    for pname, pcfg in (getattr(config, "profiles", None) or {}).items():
+        for step in ((pcfg or {}).get("chain") or []):
+            if isinstance(step, dict) and step.get("provider"):
+                used.setdefault(step["provider"], set()).add(pname)
+    return {k: sorted(v) for k, v in used.items()}
+
+
 def render_providers_page(config, engine=None, params=None) -> str:
     """Render the Providers page (?tab=config|health|capabilities)."""
     from .render import render_page
@@ -352,6 +380,7 @@ def render_providers_page(config, engine=None, params=None) -> str:
                        active_page="providers",
                        tab="providers",          # the section partial's own guard
                        pane=pane,
+                       provider_used_by=_provider_used_by(config) if pane == "config" else {},
                        pane_label=_PROVIDER_PANE_LABEL[pane],
                        pane_note=_PROVIDER_PANE_NOTE[pane],
                        crumbs=_crumbs(("Providers", "/providers"),
@@ -403,7 +432,7 @@ def _profile_config_payload(config, name, pcfg) -> dict:
     }
 
 
-def _routing_status_safe(config) -> dict:
+def _routing_status_safe(config, *, include_recent: bool = True) -> dict:
     """The router's status, or {} when it cannot be asked.
 
     A control plane that 500s because the router is unhappy is worse than one that
@@ -411,7 +440,7 @@ def _routing_status_safe(config) -> dict:
     """
     try:
         from ..api.router import routing_status
-        return routing_status(config) or {}
+        return routing_status(config, include_recent=include_recent) or {}
     except Exception:  # noqa: BLE001
         return {}
 
@@ -473,10 +502,7 @@ def _profile_routing_view(config, name, status=None) -> dict:
             status = {}
         if not status:
             out["reason"] = "the router did not return a status"
-    if status:
-        pass
-    else:
-        return out
+    if not status:
         return out
     per_profile = (status.get("per_profile") or {}).get(name)
     if per_profile is None:

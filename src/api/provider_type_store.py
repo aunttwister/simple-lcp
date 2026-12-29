@@ -62,6 +62,26 @@ class ProviderTypeStore:
             return None
         return row.type if is_valid_provider_type(row.type) else None
 
+    def get_many(self, providers) -> dict:
+        """Return ``{provider: declared_type}`` for only those with a valid row.
+
+        Batch form used by page/list rendering: one query instead of one per
+        provider. Providers with no row (or an invalid stored type) are omitted,
+        matching :meth:`get` returning ``None``.
+        """
+        names = list(providers or ())
+        if not names:
+            return {}
+        with get_session(self._engine) as session:
+            rows = session.query(ProviderType).filter(
+                ProviderType.provider.in_(names)
+            ).all()
+        out = {}
+        for row in rows:
+            if row.provider and is_valid_provider_type(row.type):
+                out[row.provider] = row.type
+        return out
+
     def type_for(self, provider: str) -> str:
         """Resolve the type: DB row, else name inference (never raises)."""
         declared = self.get(provider)

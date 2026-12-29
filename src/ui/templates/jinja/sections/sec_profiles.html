@@ -15,9 +15,19 @@
    The LCP-only card says "profile without an agent" and nothing more — having no
    agent behind it is a property of that kind, not a gap. #}
 {% if profile_cards %}
+<div class="profile-tools">
+  <label class="profile-search">Find a profile
+    <input type="search" id="profileSearch" placeholder="Name, agent or model" autocomplete="off">
+  </label>
+  <output id="profileMatches" class="form-help">{{ profile_cards|length }} profiles</output>
+</div>
+{% for label, members in families.items() %}
+<details class="profile-family" data-family="{{ label }}" open>
+  <summary class="pd-sect">{{ label }} <span class="pu-count">{{ members|length }}</span></summary>
 <div class="profile-grid">
-  {% for c in profile_cards %}
-  <div class="profile-card{% if c.kind == 'lcp_only' %} pc-lcp-only{% endif %}">
+  {% for c in members %}
+  <div class="profile-card{% if c.kind == 'lcp_only' %} pc-lcp-only{% endif %}"
+       data-profile-search="{{ (c.name ~ ' ' ~ c.agent ~ ' ' ~ c.chain_label ~ ' ' ~ c.description)|e }}">
     <a class="pc-head" href="{{ c.href }}">
       <span class="pc-avatar">
         {% if c.avatar %}<img src="/api/profiles/{{ c.avatar_name }}/avatar" alt="">{% else %}<span class="pc-initials">{{ c.initials }}</span>{% endif %}
@@ -34,6 +44,7 @@
     {% endif %}
     <div class="pc-badges">
       <span class="pc-badge pc-badge-routing" title="How this profile chooses among its models">{{ c.routing_label }} routing</span>
+      <span class="pc-badge" title="Whether clients need an API key">{{ c.auth_label }}</span>
       <span class="pc-badge">{{ c.chain_steps }} model{% if c.chain_steps != 1 %}s{% endif %}</span>
       {% if c.intents %}<span class="pc-badge">{{ c.intents|length }} intent{% if c.intents|length != 1 %}s{% endif %}</span>{% endif %}
     </div>
@@ -65,6 +76,9 @@
   </div>
   {% endfor %}
 </div>
+</details>
+{% endfor %}
+<div class="empty" id="profileNoMatches" hidden>No profiles match that filter.</div>
 {% else %}<div class="empty">No profiles configured yet.</div>{% endif %}
 
 {% set uncovered_agents = (profile_groups or {}).get('uncovered', []) %}

@@ -10,7 +10,7 @@ classifier call, and what the gateway does with the response. For the user-facin
    `default` (no-match fallback), optional `margin_gate` (0 = off) and `shadow` (classify +
    record, never reorder).
 2. **Request-scoped classification.** The gateway classifies the newest genuine user
-   instruction (`message_norm._extract_intent_text`, so tool traffic is skipped) against the
+   instruction (`harness_messages.extract_intent_text`, so tool traffic is skipped) against the
    profile's configured taxonomy. The result (label + full ranking) is cached in a bounded
    process-local LRU: TTL 300 s, max 8192 entries, single-flight (`classification_cache.py`).
    The cache key covers classification INPUT only — profile, mode, prompt version, text,

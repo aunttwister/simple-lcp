@@ -456,18 +456,31 @@ class HealthEndpoints:
     # within one poll interval. ?refresh=1 bypasses it (the UI's reload button).
     _HEALTH_CACHE_TTL = 5.0
     _health_cache: tuple[float, dict] | None = None
+    # Fingerprint of the configured providers/profiles the cached payload was
+    # built for. Two handlers with different configs (tests, reloads) must not
+    # share a cached matrix just because the TTL has not expired.
+    _health_cache_key: tuple | None = None
 
-    def _build_providers_health_payload(self) -> dict:
+    def _build_providers_health_payload(self, include_orphans: bool = False) -> dict:
         cb = _ep.resolve_service("circuit_breaker", fallback=_ep.get_circuit_breaker)
         summary = {"total": 0, "healthy": 0, "degraded": 0, "dead": 0,
                    "unprobeable": 0, "cancelled": 0}
         providers_out: dict[str, dict] = {}
+        # Only pairs the gateway can actually route to are shown by default:
+        # provider_health outlives deleted providers and renamed profiles, and
+        # a matrix of 30 stale probe rows hides the handful of live lanes.
+        cfg_providers = set((getattr(self.config, "providers", {}) or {}).keys())
+        cfg_profiles = set((getattr(self.config, "profiles", {}) or {}).keys())
         # Every uptime % and 24 h failure breakdown for every pair, in two
         # grouped queries. This used to be ~7 full-table scans per pair.
         windows = self._uptime_windows()
 
         for key, h in cb.get_all_health().items():
             provider, url, profile = key
+            if not include_orphans and (
+                provider not in cfg_providers or profile not in cfg_profiles
+            ):
+                continue
             status = h["status"]
             cancel = _plan_cancelled(self.config, provider)
             # The stored breaker row predates the cancellation; showing it as
@@ -551,6 +564,10 @@ class HealthEndpoints:
         try:
             prober = self._prober()
             for (prov, url, prof), why in prober.skipped_pairs().items():
+                if not include_orphans and (
+                    prov not in cfg_providers or prof not in cfg_profiles
+                ):
+                    continue
                 key = f"{prov}/{prof}"
                 if key in providers_out:
                     continue
@@ -607,19 +624,136 @@ class HealthEndpoints:
     def _serve_providers_health_api(self):
         """GET /api/providers/health — all provider health with uptime + failures.
 
+        Defaults to configured (provider, profile) pairs only; ?include_orphans=1
+        includes stale rows left by deleted providers / renamed profiles.
         Served from a 5 s TTL cache (see _HEALTH_CACHE_TTL); ?refresh=1 rebuilds.
         """
         qs = parse_qs(urlparse(self.path).query)
+        include_orphans = qs.get("include_orphans", ["0"])[0].lower() in ("1", "true", "yes")
+        if include_orphans:
+            # Orphan view is an explicit diagnostic toggle, not a poll target:
+            # bypass the cache so a prune shows up immediately.
+            self._send_json(self._build_providers_health_payload(include_orphans=True))
+            return
         now = time.monotonic()
+        key = (
+            frozenset((getattr(self.config, "providers", {}) or {}).keys()),
+            frozenset((getattr(self.config, "profiles", {}) or {}).keys()),
+        )
         cached = HealthEndpoints._health_cache
-        if qs.get("refresh", ["0"])[0] not in ("1", "true") and cached is not None:
+        if (qs.get("refresh", ["0"])[0] not in ("1", "true")
+                and cached is not None
+                and HealthEndpoints._health_cache_key == key):
             built_at, payload = cached
             if (now - built_at) < HealthEndpoints._HEALTH_CACHE_TTL:
                 self._send_json(payload)
                 return
         payload = self._build_providers_health_payload()
         HealthEndpoints._health_cache = (now, payload)
+        HealthEndpoints._health_cache_key = key
         self._send_json(payload)
+
+    def _serve_providers_health_prune(self):
+        """POST /api/providers/health/prune — delete stale provider_health rows.
+
+        Always removes rows whose provider or profile is no longer configured.
+        With ``{"include_stale_urls": true}`` also removes a configured pair's
+        row whose base_url matches no configured endpoint when another row for
+        the same pair does match (the retired duplicate-endpoint artefact).
+        Audited; returns the number of rows deleted.
+        """
+        try:
+            body = self._read_body()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        include_stale_urls = bool(body.get("include_stale_urls"))
+
+        cfg_providers = getattr(self.config, "providers", {}) or {}
+        cfg_profiles = getattr(self.config, "profiles", {}) or {}
+        cb = _ep.resolve_service("circuit_breaker", fallback=_ep.get_circuit_breaker)
+        engine = getattr(self, "engine", None) or getattr(cb, "_engine", None)
+
+        from ...api.models import ProviderHealth, get_session
+        if engine is not None:
+            try:
+                with get_session(engine) as session:
+                    all_keys = [
+                        (r.provider, r.base_url, r.profile)
+                        for r in session.query(ProviderHealth).all()
+                    ]
+            except Exception as exc:  # noqa: BLE001
+                self._send_json({"error": f"could not read provider_health: {exc}"}, 500)
+                return
+        else:
+            all_keys = list(cb.get_all_health().keys())
+
+        urls_by_pair: dict[tuple[str, str], set] = {}
+        for prov, url, prof in all_keys:
+            if prov in cfg_providers and prof in cfg_profiles:
+                urls_by_pair.setdefault((prov, prof), set()).add(url)
+
+        def _expected_urls(prov: str, prof: str) -> set:
+            expected = set()
+            pd = cfg_providers.get(prov)
+            if isinstance(pd, dict) and pd.get("api_base"):
+                expected.add(pd.get("api_base"))
+            prof_cfg = cfg_profiles.get(prof) or {}
+            for step in (prof_cfg.get("chain") or []):
+                if (isinstance(step, dict) and step.get("provider") == prov
+                        and step.get("base_url")):
+                    expected.add(step["base_url"])
+            return expected
+
+        orphans: list[tuple] = []
+        stale_urls: list[tuple] = []
+        for prov, url, prof in all_keys:
+            if prov not in cfg_providers or prof not in cfg_profiles:
+                orphans.append((prov, url, prof))
+            elif include_stale_urls:
+                expected = _expected_urls(prov, prof)
+                others = urls_by_pair.get((prov, prof), set()) - {url}
+                if expected and url not in expected and (expected & others):
+                    stale_urls.append((prov, url, prof))
+
+        targets = orphans if not include_stale_urls else orphans + stale_urls
+        for key in targets:
+            health = getattr(cb, "_health", None)
+            if isinstance(health, dict):
+                health.pop(key, None)
+
+        deleted = 0
+        if engine is not None and targets:
+            try:
+                with get_session(engine) as session:
+                    for prov, url, prof in targets:
+                        deleted += session.query(ProviderHealth).filter_by(
+                            provider=prov, base_url=url, profile=prof,
+                        ).delete(synchronize_session=False)
+                    session.commit()
+            except Exception as exc:  # noqa: BLE001
+                self._send_json({"error": f"prune failed: {exc}"}, 500)
+                return
+        elif engine is None:
+            deleted = len(targets)
+
+        HealthEndpoints._health_cache = None
+        HealthEndpoints._health_cache_key = None
+        self._audit(
+            "providers.health_prune",
+            deleted=deleted,
+            orphans=len(orphans),
+            stale_url_rows=len(stale_urls),
+            include_stale_urls=include_stale_urls,
+        )
+        self._send_json({
+            "ok": True,
+            "deleted": deleted,
+            "orphans_removed": len(orphans),
+            "stale_url_rows_removed": len(stale_urls),
+            "include_stale_urls": include_stale_urls,
+        })
 
     def _serve_provider_failures_api(self, name: str):
         """GET /api/providers/{name}/failures?window=24h|7d|30d — breakdown by error_type."""

@@ -438,6 +438,41 @@ if (document.readyState === 'loading') {
   loadProfileTrends();
 }
 
+// ── Filter profile cards ──────────────────────────────────────────────────
+(function () {
+  function wireFilter() {
+    var input = document.getElementById('profileSearch');
+    if (!input) return;
+    var counter = document.getElementById('profileMatches');
+    var empty = document.getElementById('profileNoMatches');
+    var cards = Array.prototype.slice.call(document.querySelectorAll('.profile-card'));
+    var total = cards.length;
+    function apply() {
+      var q = input.value.trim().toLowerCase();
+      var shown = 0;
+      cards.forEach(function (card) {
+        var text = (card.getAttribute('data-profile-search') || card.textContent || '').toLowerCase();
+        var match = !q || text.indexOf(q) !== -1;
+        card.hidden = !match;
+        if (match) shown++;
+      });
+      document.querySelectorAll('.profile-family').forEach(function (group) {
+        var visible = group.querySelectorAll('.profile-card:not([hidden])').length;
+        group.hidden = visible === 0;
+      });
+      if (counter) counter.textContent = shown + ' of ' + total + ' profiles';
+      if (empty) empty.hidden = shown !== 0;
+    }
+    input.addEventListener('input', apply);
+    apply();
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', wireFilter);
+  } else {
+    wireFilter();
+  }
+})();
+
 // ── Copy gateway URL ──────────────────────────────────────────────────────
 // The path is what the card shows; the absolute URL is what a client needs,
 // so the origin is composed here rather than baked into the template (the

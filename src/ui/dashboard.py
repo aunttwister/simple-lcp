@@ -441,32 +441,38 @@ def dashboard_context(config, engine, headers, profile_filter=None, period="14")
         # cache_miss rate; the difference, valued per model, is what prefix
         # caching saved. Same arithmetic the old dashboard used, now scoped to
         # the selected period instead of the top-30 daily table.
-        def _savings_for_model(model: str, hit_tokens: int) -> float:
-            if hit_tokens <= 0:
-                return 0.0
-            for p_name, p_cfg in (getattr(config, "providers", {}) or {}).items():
-                if model in (p_cfg.get("models") or []):
-                    try:
-                        pricing = config.get_pricing(p_name, model)
-                        return (hit_tokens / 1_000_000) * (
-                            pricing["cache_miss"] - pricing["cache_hit"]
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-            return 0.0
-
-        cache_savings = sum(
-            _savings_for_model(cast(Any, m)["model"], cast(Any, m)["hit"])
-            for m in model_rows)
-
-        # Provider-level savings rollup for the cache detail panel.
+        # Build the model -> providers map ONCE: the savings calculation used to
+        # scan every provider's model list per model row, then repeat the whole
+        # computation for the provider rollup (2x the pricing lookups per model).
         model_to_providers: dict[str, list[str]] = {}
         for p_name, p_cfg in (getattr(config, "providers", {}) or {}).items():
             for m in (p_cfg.get("models") or []):
                 model_to_providers.setdefault(m, []).append(p_name)
+
+        def _savings_for_model(model: str, hit_tokens: int) -> float:
+            if hit_tokens <= 0:
+                return 0.0
+            for p_name in model_to_providers.get(model, ()):
+                try:
+                    pricing = config.get_pricing(p_name, model)
+                    return (hit_tokens / 1_000_000) * (
+                        pricing["cache_miss"] - pricing["cache_hit"]
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            return 0.0
+
+        savings_by_model = {
+            m["model"]: _savings_for_model(m["model"], m["hit"])
+            for m in model_rows
+        }
+        cache_savings = sum(savings_by_model.values())
+
+        # Provider-level savings rollup for the cache detail panel (reuses the
+        # per-model figure instead of pricing every model a second time).
         prov_savings: dict[str, float] = {}
         for m in model_rows:
-            saved = _savings_for_model(m["model"], m["hit"])
+            saved = savings_by_model.get(m["model"], 0.0)
             if not saved:
                 continue
             owners = model_to_providers.get(m["model"]) or []

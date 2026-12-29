@@ -77,6 +77,18 @@ class CredentialStore:
                 ProviderCredential.provider == provider
             ).first() is not None
 
+    def has_many(self, providers) -> dict:
+        """Batch form of :meth:`has` — one query for every provider name."""
+        names = list(providers or ())
+        if not names:
+            return {}
+        with get_session(self._engine) as session:
+            rows = session.query(ProviderCredential.provider).filter(
+                ProviderCredential.provider.in_(names)
+            ).all()
+        found = {r[0] for r in rows}
+        return {p: p in found for p in names}
+
     # ── Cookies (e.g. OpenCode browser session) ───────────────────────────
 
     @staticmethod

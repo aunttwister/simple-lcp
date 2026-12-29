@@ -1,0 +1,239 @@
+/* LCP reading surfaces (docs hub, engineering blog).
+   Uses the same tokens as styles.css; no new colours, no gradients. */
+
+.reader { line-height: 1.7; overflow-wrap: anywhere; }
+
+/* ── header ───────────────────────────────────────────────────────────── */
+.site-header {
+  position: sticky; top: 0; z-index: 20;
+  background: color-mix(in srgb, var(--canvas) 88%, transparent);
+  backdrop-filter: blur(24px) saturate(140%);
+  border-bottom: 1px solid var(--hairline);
+}
+.site-header-inner {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--s-300);
+  min-height: 64px;
+  flex-wrap: wrap;
+}
+.site-nav { display: flex; align-items: center; gap: var(--s-75); flex-wrap: wrap; }
+.site-nav a {
+  display: inline-flex; align-items: center;
+  min-height: 44px;
+  padding: var(--s-75) var(--s-100);
+  border-radius: var(--r-lg);
+  color: var(--text-2);
+  font-size: 14px; line-height: 20px;
+  transition: color 400ms var(--ease), background-color 400ms var(--ease);
+}
+.site-nav a:hover { color: var(--text); background: var(--surface-2); text-decoration: none; }
+.site-nav a[aria-current="page"] { color: var(--text); background: var(--surface-2); }
+.site-nav .btn { color: #FFFFFF; background: var(--action); }
+.site-nav .btn:hover { background: #3563DC; color: #FFFFFF; }
+
+/* ── layout: sidebar + main ───────────────────────────────────────────── */
+.reader-layout {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: var(--s-700);
+  max-width: var(--container);
+  margin: 0 auto;
+  padding: var(--s-700) var(--s-300) var(--s-900);
+  align-items: start;
+}
+.doc-toc { position: sticky; top: 96px; }
+.doc-toc-title {
+  font-family: 'Geist Mono', monospace;
+  font-size: 12px; line-height: 16px;
+  letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--text-2);
+  margin-bottom: var(--s-100);
+  padding-inline: var(--s-100);
+}
+.doc-toc ul { display: grid; gap: 2px; }
+.doc-toc a {
+  display: flex; align-items: center;
+  min-height: 40px;
+  padding: var(--s-50) var(--s-100);
+  border-left: 2px solid transparent;
+  border-radius: 0 var(--r-md) var(--r-md) 0;
+  color: var(--text-2);
+  font-size: 14px; line-height: 20px;
+  transition: color 400ms var(--ease), border-color 400ms var(--ease), background-color 400ms var(--ease);
+}
+.doc-toc a:hover {
+  color: var(--text);
+  background: var(--surface);
+  border-left-color: var(--border);
+  text-decoration: none;
+}
+
+.reader-main { min-width: 0; max-width: 720px; width: 100%; }
+.reader-single { margin: 0 auto; padding: var(--s-700) var(--s-300) var(--s-900); max-width: 780px; }
+
+/* ── type ─────────────────────────────────────────────────────────────── */
+.reader h1 {
+  font-size: clamp(2rem, 6vw, 3.4rem);
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  margin-bottom: var(--s-300);
+}
+.reader h2 {
+  font-size: 28px; line-height: 34px;
+  letter-spacing: -0.015em;
+  margin-top: var(--s-700);
+  padding-top: var(--s-300);
+  border-top: 1px solid var(--hairline);
+}
+.reader h3 {
+  font-size: 18px; line-height: 26px;
+  margin-top: var(--s-400);
+}
+.reader p { margin: var(--s-200) 0; }
+.reader .lead {
+  font-size: 18px; line-height: 28px;
+  color: var(--text-2);
+  margin-bottom: var(--s-400);
+}
+.reader .note { font-size: 14px; line-height: 20px; color: var(--text-2); }
+.reader a { color: var(--action-text); text-decoration: underline; text-underline-offset: 2px; }
+.reader a:hover { text-decoration-thickness: 2px; }
+.reader time { color: var(--action-text); font-size: 14px; line-height: 20px; }
+.reader section[id], .reader article[id] { scroll-margin-top: 88px; }
+.reader hr { border: 0; border-top: 1px solid var(--hairline); margin: var(--s-500) 0; }
+
+.reader ul, .reader ol { margin: var(--s-200) 0; padding-left: 1.4rem; }
+.reader ul { list-style: disc; }
+.reader ol { list-style: decimal; }
+.reader li { margin: var(--s-50) 0; }
+.reader li::marker { color: var(--text-2); }
+
+.reader code {
+  font-family: 'Geist Mono', ui-monospace, monospace;
+  font-size: 0.88em;
+  background: var(--surface-2);
+  border-radius: var(--r-sm);
+  padding: 1px 5px;
+}
+.reader pre {
+  margin: var(--s-300) 0;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-xl);
+  padding: var(--s-300);
+  overflow-x: auto;
+  font-family: 'Geist Mono', ui-monospace, monospace;
+  font-size: 13px; line-height: 20px;
+  white-space: pre;
+}
+.reader pre code { background: none; padding: 0; font-size: inherit; }
+
+/* ── callout and cards ────────────────────────────────────────────────── */
+.reader .card-callout {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-left: 3px solid var(--border);
+  border-radius: var(--r-xl);
+  padding: var(--s-200) var(--s-300);
+  margin: var(--s-300) 0;
+}
+.reader .card-callout p { margin: var(--s-100) 0; color: var(--text-2); }
+.reader .card-callout p strong { color: var(--text); }
+
+.post-list { display: grid; gap: var(--s-300); margin-top: var(--s-500); }
+.post-card {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-2xl);
+  padding: var(--s-300);
+  transition: border-color 700ms var(--ease);
+}
+.post-card:hover { border-color: var(--border); }
+.post-card h3 { margin-top: var(--s-100); font-size: 20px; line-height: 28px; }
+.post-card h3 a { color: var(--text); text-decoration: none; }
+.post-card h3 a:hover { text-decoration: underline; }
+.post-card p { font-size: 15px; line-height: 24px; color: var(--text-2); }
+.post-card .post-link { font-size: 14px; line-height: 20px; }
+.post-meta {
+  display: flex; align-items: center; gap: var(--s-100); flex-wrap: wrap;
+  font-family: 'Geist Mono', monospace;
+  font-size: 12px; line-height: 16px;
+  color: var(--text-2);
+  margin-top: var(--s-100);
+}
+.post-featured {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2xl);
+  padding: var(--s-400);
+  margin-top: var(--s-500);
+}
+.post-featured h2 {
+  font-size: 28px; line-height: 34px;
+  margin-top: var(--s-100);
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* ── tables ───────────────────────────────────────────────────────────── */
+.reader .table-wrap {
+  margin: var(--s-300) 0;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-xl);
+  overflow-x: auto;
+  background: var(--surface);
+}
+.reader table { width: 100%; min-width: 520px; border-collapse: collapse; }
+.reader thead th {
+  text-align: left;
+  font-size: 12px; line-height: 16px;
+  letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--text-2); font-weight: 600;
+  padding: var(--s-200) var(--s-300);
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface-2);
+  white-space: nowrap;
+}
+.reader tbody td {
+  padding: var(--s-200) var(--s-300);
+  border-bottom: 1px solid var(--hairline);
+  font-size: 14px; line-height: 20px;
+  vertical-align: top;
+}
+.reader tbody tr:last-child td { border-bottom: 0; }
+
+/* ── footer spacing on reading pages ──────────────────────────────────── */
+.reader .footer { margin-top: var(--s-900); }
+
+@media (max-width: 900px) {
+  .reader-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-400);
+    padding-top: var(--s-400);
+  }
+  .doc-toc { position: static; }
+  .doc-toc ul { display: flex; flex-wrap: wrap; gap: var(--s-75); }
+  .doc-toc a {
+    border-left: 0;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-full);
+    min-height: 44px;
+    padding: var(--s-75) var(--s-200);
+  }
+  .doc-toc a:hover { border-color: var(--border); }
+}
+
+@media (max-width: 640px) {
+  .site-header-inner { min-height: 56px; }
+  .site-header .btn-sm { display: none; }
+  .reader h2 { font-size: 24px; line-height: 30px; }
+  .post-featured { padding: var(--s-300); }
+  .reader p, .reader li { text-wrap: pretty; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .site-nav a, .doc-toc a, .post-card {
+    transition-duration: 0.01ms !important;
+  }
+  .reader { scroll-behavior: auto; }
+}

@@ -29,10 +29,12 @@
     <ul class="nav-links">
       <li><a href="#why">Why</a></li>
       <li><a href="#how">How it works</a></li>
-      <li><a href="#ledger">The ledger</a></li>
+      <li><a href="#product">Product</a></li>
+      <li><a href="docs.html">Docs</a></li>
+      <li><a href="blog.html">Blog</a></li>
       <li><a href="#faq">FAQ</a></li>
     </ul>
-    <a class="btn btn-primary btn-sm" href="https://github.com/aunttwister/lcp">Clone the repo</a>
+    <a class="btn btn-primary btn-sm" href="https://github.com/aunttwister/simple-lcp">Clone the repo</a>
     <button class="nav-toggle" id="navToggle" aria-expanded="false" aria-controls="navOverlay" aria-label="Open menu">
       <span class="nav-toggle-bar"></span>
       <span class="nav-toggle-bar"></span>
@@ -45,9 +47,11 @@
   <ul class="overlay-links">
     <li><a href="#why">Why</a></li>
     <li><a href="#how">How it works</a></li>
-    <li><a href="#ledger">The ledger</a></li>
+    <li><a href="#product">Product</a></li>
+    <li><a href="docs.html">Docs</a></li>
+    <li><a href="blog.html">Blog</a></li>
     <li><a href="#faq">FAQ</a></li>
-    <li><a href="https://github.com/aunttwister/lcp">Clone the repo</a></li>
+    <li><a href="https://github.com/aunttwister/simple-lcp">Clone the repo</a></li>
   </ul>
 </div>
 
@@ -59,10 +63,10 @@
         <h1 class="hero-title">Every LLM call your agents make, routed, metered and accounted.</h1>
         <p class="hero-sub">LCP sits between your agents and their providers. Each profile carries its own provider chain, tool policy and budget. One container, one port, SQLite. No Postgres, no Redis, no cloud.</p>
         <div class="hero-actions">
-          <a class="btn btn-primary" href="https://github.com/aunttwister/lcp">Clone the repo</a>
+          <a class="btn btn-primary" href="https://github.com/aunttwister/simple-lcp">Clone the repo</a>
           <span class="hero-note">AGPL-3.0 · runs on hardware you own</span>
         </div>
-        <p class="proof-line"><span class="mono">119,485</span> requests metered · <span class="mono">$1,479.68</span> accounted · <span class="mono">7</span> profiles · <span class="mono">8</span> providers, since June 2026</p>
+        <p class="proof-line"><a href="docs.html">Get started →</a> · <a href="blog.html">Engineering blog →</a></p>
       </div>
 
       <figure class="flow-card" aria-label="How one request moves through LCP">
@@ -123,7 +127,7 @@
         </article>
         <article class="card reveal">
           <h3>Tool policy was unenforceable</h3>
-          <p>A coding agent could call <span class="mono">cronjob</span> or <span class="mono">write_file</span> against production and nothing in the loop could stop it. Now tool allow lists are applied per profile, on the request path, failing closed.</p>
+          <p>A coding agent could call <span class="mono">cronjob</span> or <span class="mono">write_file</span> against production and nothing in the loop could stop it. Now a per-profile forbidden-tool policy strips named tools on the request path; <span class="mono">null</span> denies every tool.</p>
         </article>
         <article class="card reveal">
           <h3>Failures were manual</h3>
@@ -159,48 +163,44 @@
     </div>
   </section>
 
-  <section class="section" id="ledger">
+
+  <section class="section" id="product">
     <div class="container">
       <div class="section-head reveal">
-        <h2>This is a real ledger</h2>
-        <p class="section-sub">Four months of one homelab, read straight out of the SQLite file. No demo data, no round numbers.</p>
+        <h2>See the dashboard</h2>
+        <p class="section-sub">Every screen below is the built-in UI on a synthetic demo estate: what happened, what it cost and what will happen next.</p>
       </div>
-      <div class="ledger-grid">
-        <div class="stat reveal">
-          <p class="stat-value mono">119,485</p>
-          <p class="stat-label">requests metered</p>
+      <div class="showcase reveal">
+        <div class="showcase-tabs" role="tablist" aria-label="Product screens">
+          <button class="showcase-tab" id="shot-overview" role="tab" type="button" aria-controls="panel-overview" aria-selected="true">Overview</button>
+          <button class="showcase-tab" id="shot-profiles" role="tab" type="button" aria-controls="panel-profiles" aria-selected="false">Profiles</button>
+          <button class="showcase-tab" id="shot-budgets" role="tab" type="button" aria-controls="panel-budgets" aria-selected="false">Budgets</button>
+          <button class="showcase-tab" id="shot-endpoints" role="tab" type="button" aria-controls="panel-endpoints" aria-selected="false">Endpoints</button>
+          <button class="showcase-tab" id="shot-health" role="tab" type="button" aria-controls="panel-health" aria-selected="false">Health</button>
         </div>
-        <div class="stat reveal">
-          <p class="stat-value mono">$1,479.68</p>
-          <p class="stat-label">spend accounted</p>
-        </div>
-        <div class="stat reveal">
-          <p class="stat-value mono">7</p>
-          <p class="stat-label">agent profiles</p>
-        </div>
-        <div class="stat reveal">
-          <p class="stat-value mono">8</p>
-          <p class="stat-label">providers, one chain each</p>
+        <div class="showcase-panels">
+          <figure class="showcase-panel" id="panel-overview" role="tabpanel" aria-labelledby="shot-overview" tabindex="0">
+            <img src="screenshots/01-overview.jpg" width="1400" height="1163" loading="lazy" decoding="async" alt="LCP Overview dashboard: usage value, request count, cache hit ratio, provider health and budget status for the selected period.">
+            <figcaption>Overview — usage value split into metered, subscription and local, request volume, cache hit ratio and budget status for the chosen period.</figcaption>
+          </figure>
+          <figure class="showcase-panel" id="panel-profiles" role="tabpanel" aria-labelledby="shot-profiles" tabindex="0" hidden>
+            <img src="screenshots/09-profiles.jpg" width="1214" height="1400" loading="lazy" decoding="async" alt="LCP Profiles directory: one card per profile with its routing mode, ordered provider chain, 30-day spend sparkline and budget utilisation.">
+            <figcaption>Profiles — each profile owns its provider chain, routing mode, endpoint path and budget; configuration lives here rather than in every client.</figcaption>
+          </figure>
+          <figure class="showcase-panel" id="panel-budgets" role="tabpanel" aria-labelledby="shot-budgets" tabindex="0" hidden>
+            <img src="screenshots/07-spend-budgets.jpg" width="1400" height="974" loading="lazy" decoding="async" alt="LCP Spend and Alerts budgets table: each budget with its scope, spend against cap, alert threshold and breach action.">
+            <figcaption>Budgets — spend caps with utilisation, thresholds and an explicit breach action: log the breach or block the call with HTTP 429.</figcaption>
+          </figure>
+          <figure class="showcase-panel" id="panel-endpoints" role="tabpanel" aria-labelledby="shot-endpoints" tabindex="0" hidden>
+            <img src="screenshots/13-providers-endpoints.jpg" width="1400" height="974" loading="lazy" decoding="async" alt="LCP Providers endpoints page: registered upstream providers with type, base URL, stored key indicator and configured models.">
+            <figcaption>Providers — upstream and local endpoints with encrypted credentials, per-provider concurrency ceilings and explicit model lists.</figcaption>
+          </figure>
+          <figure class="showcase-panel" id="panel-health" role="tabpanel" aria-labelledby="shot-health" tabindex="0" hidden>
+            <img src="screenshots/14-providers-health.jpg" width="1085" height="1400" loading="lazy" decoding="async" alt="LCP Providers health matrix: per-profile, per-provider breaker states with assessment controls and a failover log.">
+            <figcaption>Health — breaker state per profile and provider pair, active probes, manual reset and the failover log behind every switch.</figcaption>
+          </figure>
         </div>
       </div>
-      <div class="table-wrap reveal">
-        <table>
-          <caption class="visually-hidden">Spend and request count per profile, from June 2026 to October 2026</caption>
-          <thead>
-            <tr><th scope="col">Profile</th><th scope="col">Requests</th><th scope="col">Spend</th></tr>
-          </thead>
-          <tbody>
-            <tr><td class="mono">l2</td><td class="mono num">86,069</td><td class="mono num">$917.60</td></tr>
-            <tr><td class="mono">l1</td><td class="mono num">20,161</td><td class="mono num">$3.80</td></tr>
-            <tr><td class="mono">coder</td><td class="mono num">12,347</td><td class="mono num">$556.63</td></tr>
-            <tr><td class="mono">cron</td><td class="mono num">762</td><td class="mono num">$1.61</td></tr>
-            <tr><td class="mono">blog</td><td class="mono num">129</td><td class="mono num">$0.00</td></tr>
-            <tr><td class="mono">career</td><td class="mono num">57</td><td class="mono num">$0.04</td></tr>
-            <tr><td class="mono">naptune-admin</td><td class="mono num">11</td><td class="mono num">$0.01</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="ledger-note reveal">The cheapest profile spent $1.61 across four months. The most expensive spent $917.60. That difference is invisible until something writes it down.</p>
     </div>
   </section>
 
@@ -213,7 +213,7 @@
       <div class="grid-3">
         <article class="card reveal">
           <h3>Budgets that stop the call</h3>
-          <p>A key, a profile or a provider can carry a spend limit. On breach the request returns 403 before the provider is contacted.</p>
+          <p>A key, a profile or a provider can carry a spend limit. On breach block-mode returns HTTP 429 before the provider is contacted.</p>
         </article>
         <article class="card reveal">
           <h3>Circuit breaker, persisted</h3>
@@ -225,7 +225,7 @@
         </article>
         <article class="card reveal">
           <h3>Tool permissions</h3>
-          <p>Each profile gets an allow list of tools, with a global block layer on top. A new tool is blocked until you whitelist it.</p>
+          <p>Each profile carries its own tool policy: a named-tool deny list stripped before the request reaches the provider, and <span class="mono">null</span> to deny every tool.</p>
         </article>
         <article class="card reveal">
           <h3>Speaks the OpenAI API</h3>
@@ -263,7 +263,7 @@
         </details>
         <details class="faq-item reveal">
           <summary>What happens when a budget is exceeded?</summary>
-          <p>The request returns 403 and the provider is never called. The breach is also recorded as an alert, so you see which key or profile hit the wall.</p>
+          <p>The request returns 429 and the provider is never called. The breach is also recorded as an alert, so you see which key or profile hit the wall.</p>
         </details>
         <details class="faq-item reveal">
           <summary>How is cost calculated?</summary>
@@ -275,7 +275,7 @@
         </details>
         <details class="faq-item reveal">
           <summary>What licence is it under?</summary>
-          <p>AGPL-3.0. The source is at <a href="https://github.com/aunttwister/lcp">github.com/aunttwister/lcp</a>.</p>
+          <p>AGPL-3.0. The source is at <a href="https://github.com/aunttwister/simple-lcp">github.com/aunttwister/simple-lcp</a>.</p>
         </details>
       </div>
     </div>
@@ -285,12 +285,14 @@
     <div class="container narrow">
       <h2 class="reveal">Clone it, run one container, point a client at it.</h2>
       <p class="section-sub reveal">The whole install is a compose file and a data directory.</p>
-      <pre class="code-block reveal"><code>git clone https://github.com/aunttwister/lcp
-cd lcp
-docker compose up -d</code></pre>
+      <pre class="code-block reveal"><code>git clone https://github.com/aunttwister/simple-lcp
+cd simple-lcp
+cp .env.example .env
+# Set LCP_ADMIN_TOKEN and LCP_SECRET_KEY in .env
+docker compose -f docker-compose.quickstart.yml up -d</code></pre>
       <div class="hero-actions reveal">
-        <a class="btn btn-primary" href="https://github.com/aunttwister/lcp">Clone the repo</a>
-        <a class="btn btn-ghost" href="https://github.com/aunttwister/lcp/blob/main/docs/DESIGN.md">Read the design doc</a>
+        <a class="btn btn-primary" href="https://github.com/aunttwister/simple-lcp">Clone the repo</a>
+        <a class="btn btn-ghost" href="docs.html">Read the guide</a>
       </div>
     </div>
   </section>
@@ -300,10 +302,11 @@ docker compose up -d</code></pre>
   <div class="container footer-inner">
     <p class="footer-brand mono">LCP</p>
     <ul class="footer-links">
-      <li><a href="https://github.com/aunttwister/lcp">Source</a></li>
-      <li><a href="https://github.com/aunttwister/lcp/blob/main/docs/DESIGN.md">Design doc</a></li>
-      <li><a href="https://github.com/aunttwister/lcp/blob/main/LICENSE">Licence</a></li>
-      <li><a href="https://github.com/aunttwister/lcp/blob/main/SECURITY.md">Security</a></li>
+      <li><a href="https://github.com/aunttwister/simple-lcp">Source</a></li>
+      <li><a href="docs.html">Docs</a></li>
+      <li><a href="blog.html">Blog</a></li>
+      <li><a href="https://github.com/aunttwister/simple-lcp/blob/main/LICENSE">Licence</a></li>
+      <li><a href="https://github.com/aunttwister/simple-lcp/blob/main/SECURITY.md">Security</a></li>
     </ul>
     <p class="footer-note">AGPL-3.0 · runs on hardware you own</p>
   </div>

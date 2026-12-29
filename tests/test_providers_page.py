@@ -186,6 +186,43 @@ def test_providers_replaced_models_in_the_nav(cfg, engine):
     assert "<span>Providers</span>" in nav
 
 
+def test_endpoints_table_has_filter_and_auth_column_not_key(cfg, engine):
+    """The Key column lied about subscription wires; Auth says sign-in/key/missing."""
+    from src.api.credential_store import get_credential_store
+    store = get_credential_store(engine)
+    if store is not None:
+        store.set("opencode", "sk-test")
+    cfg.providers["gemini"] = {"api_base": "", "models": ["m"], "wire": "agy_acp"}
+    cfg.profiles["l2"]["chain"].append({"provider": "gemini", "model": "m"})
+    cfg.providers["deepseek"] = {"api_base": "https://api.deepseek.com/v1",
+                                 "models": ["deepseek-chat"], "type": "deepseek"}
+    html = page(cfg, engine)
+    assert 'id="provFilterText"' in html
+    assert 'id="provFilterStatus"' in html
+    assert "Filter by name, type, or URL" in html
+    assert '<th scope="col">Auth</th>' in html
+    assert '<th scope="col">Key</th>' not in html
+    assert "sign-in" in html
+    assert "key stored" in html
+    assert "missing" in html
+    # A local endpoint runs keyless — it must not read as a red "missing" key.
+    assert "none needed" in html
+    # local-sparks is in no chain -> marked unused; opencode is used by l2.
+    assert 'class="badge prov-unused"' in html
+    assert 'data-unused="1"' in html
+    assert 'data-unused="0"' in html
+
+
+def test_health_tab_has_stale_toggle_and_clean_button(cfg, engine):
+    html = page(cfg, engine, {"tab": "health"})
+    assert 'id="phShowStale"' in html
+    assert "Show stale rows" in html
+    assert 'id="phCleanStale"' in html
+    assert "Clean stale rows" in html
+    assert "/api/providers/health/prune" in html
+    assert "include_orphans=1" in html
+
+
 def test_the_models_page_template_is_gone(cfg, engine):
     assert not os.path.exists(os.path.join(TEMPLATES, "pages", "models.html"))
     assert not os.path.exists(os.path.join(SECTIONS, "sec_models.html"))

@@ -14,7 +14,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from src.server import LCPHandler
-from src.api.models import get_engine, Base, Request as RequestModel, FailoverEvent, get_session
+from src.api.models import (get_engine, Base, Request as RequestModel, FailoverEvent,
+                            ProviderHealth, get_session)
 from src.api.circuit_breaker import get_circuit_breaker
 
 
@@ -164,6 +165,77 @@ class TestProvidersHealth:
         # 2/3 success = 66.67%
         assert p["uptime_24h"] == pytest.approx(66.67, abs=0.01)
         assert p["failures_24h"].get("ProviderTimeoutError") == 1
+
+
+class TestOrphanRowsHiddenAndPruned:
+    def setup_method(self):
+        from src.server.api.health import HealthEndpoints
+        HealthEndpoints._health_cache = None
+        HealthEndpoints._health_cache_key = None
+
+    def _seed_rows(self, temp_db):
+        cb = get_circuit_breaker()
+        cb.attach_engine(temp_db)
+        cb.record_success("opencode", "https://oc/v1", "l2")
+        cb.record_success("ghost", "https://ghost/v1", "l2")
+        cb.record_success("opencode", "https://oc/v1", "renamed-profile")
+        return cb
+
+    def test_default_payload_hides_unconfigured_provider_and_profile(self, temp_db):
+        self._seed_rows(temp_db)
+        h = _TestHandler("/api/providers/health", engine=temp_db)
+        h.do_GET()
+        data = _json(h)
+        assert set(data["providers"]) == {"opencode/l2"}
+        assert data["summary"]["total"] == 1
+        assert data["summary"]["healthy"] == 1
+
+    def test_include_orphans_returns_stale_rows_and_counts(self, temp_db):
+        self._seed_rows(temp_db)
+        h = _TestHandler("/api/providers/health?include_orphans=1", engine=temp_db)
+        h.do_GET()
+        data = _json(h)
+        assert set(data["providers"]) == {
+            "opencode/l2", "ghost/l2", "opencode/renamed-profile",
+        }
+        assert data["summary"]["total"] == 3
+        assert data["summary"]["healthy"] == 3
+
+    def test_prune_deletes_orphan_rows_and_keeps_configured(self, temp_db):
+        self._seed_rows(temp_db)
+        h = _TestHandler("/api/providers/health/prune", method="POST", engine=temp_db)
+        h._audit = MagicMock()
+        h.do_POST()
+        data = _json(h)
+        assert data["ok"] is True
+        assert data["deleted"] == 2
+        assert data["orphans_removed"] == 2
+        h._audit.assert_called_once()
+        assert h._audit.call_args[0][0] == "providers.health_prune"
+        with get_session(temp_db) as session:
+            rows = sorted((r.provider, r.profile) for r in session.query(ProviderHealth).all())
+        assert rows == [("opencode", "l2")]
+        cb = get_circuit_breaker()
+        assert list(cb.get_all_health()) == [("opencode", "https://oc/v1", "l2")]
+
+    def test_prune_can_remove_retired_duplicate_base_url(self, temp_db):
+        cb = get_circuit_breaker()
+        cb.attach_engine(temp_db)
+        cb.record_success("opencode", "https://oc/v1", "l2")
+        cb.record_success("opencode", "https://old-dgx/v1", "l2")
+        h = _TestHandler("/api/providers/health/prune", method="POST", engine=temp_db)
+        h._audit = MagicMock()
+        h.rfile.read = MagicMock(return_value=json.dumps(
+            {"include_stale_urls": True}).encode())
+        h.headers = {"Content-Length": "24"}
+        h.do_POST()
+        data = _json(h)
+        assert data["deleted"] == 1
+        assert data["stale_url_rows_removed"] == 1
+        with get_session(temp_db) as session:
+            rows = [(r.provider, r.base_url, r.profile)
+                    for r in session.query(ProviderHealth).all()]
+        assert rows == [("opencode", "https://oc/v1", "l2")]
 
 
 class TestProviderFailures:

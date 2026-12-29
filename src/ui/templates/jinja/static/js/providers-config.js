@@ -204,6 +204,36 @@ function saveProvider(){var name=document.getElementById('provName').value.trim(
 }
 
 function deleteProvider(name){if(!confirm('Delete provider "'+name+'"? This removes it from all profile chains.'))return;api('DELETE','/api/providers/'+encodeURIComponent(name)).then(function(d){if(d.ok)location.reload();else alert('Error: '+(d.error||'unknown'))})}
+
+// Endpoint table filter: text matches name / type / base URL; the status
+// select narrows to a plan state or to endpoints no profile chain names.
+function filterProviders(){
+  var body=document.getElementById('providersBody');
+  if(!body)return;
+  var textEl=document.getElementById('provFilterText');
+  var stEl=document.getElementById('provFilterStatus');
+  var q=(textEl&&textEl.value?textEl.value:'').trim().toLowerCase();
+  var st=stEl&&stEl.value?stEl.value:'all';
+  var rows=body.querySelectorAll('tr.prov-row');
+  var shown=0;
+  rows.forEach(function(tr){
+    var name=(tr.getAttribute('data-name')||'').toLowerCase();
+    var type=(tr.getAttribute('data-type')||'').toLowerCase();
+    var url=(tr.getAttribute('data-url')||'').toLowerCase();
+    var matchText=!q||name.indexOf(q)!==-1||type.indexOf(q)!==-1||url.indexOf(q)!==-1;
+    var cancelled=tr.getAttribute('data-cancelled')==='1';
+    var unused=tr.getAttribute('data-unused')==='1';
+    var matchStatus=st==='all'
+      ||(st==='active'&&!cancelled)
+      ||(st==='cancelled'&&cancelled)
+      ||(st==='unused'&&unused);
+    var show=matchText&&matchStatus;
+    tr.style.display=show?'':'none';
+    if(show)shown++;
+  });
+  var cnt=document.getElementById('provFilterCount');
+  if(cnt)cnt.textContent=rows.length?(shown+' of '+rows.length+' shown'):'';
+}
 // The Configuration tab's own start-up: the preset list it offers, and the
 // discovery state it owns. Registered here (not at parse time) so the other three
 // tabs never fetch a catalogue they cannot show.

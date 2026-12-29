@@ -8,9 +8,13 @@ framework, so it ships inside the existing container image (`COPY landing/`).
 
 | file | role |
 |---|---|
-| `index.html` | the page |
+| `index.html` | the page, including the tabbed dashboard showcase |
+| `docs.html` | documentation hub: quickstart, profiles, budgets, tool policy, routing, endpoints, operations |
+| `blog.html` | engineering notes index: featured note plus normalization, cache, breaker and performance notes |
 | `styles.css` | the whole visual system: tokens, layout, components, responsive |
-| `main.js` | reveal observers, tagline word lighting, mobile menu |
+| `reading.css` | docs/blog reading layout: header, sidebar TOC, typography, tables, code, cards |
+| `main.js` | reveal observers, tagline word lighting, showcase tabs, mobile menu |
+| `screenshots/` | five dashboard screenshots, resized to 1400 px and JPEG-compressed for the showcase |
 | `favicon.svg` | brand mark |
 | `404.html` | branded not-found page for `/welcome/<unknown>` |
 | `fonts/*.woff2` | Geist + Geist Mono, self-hosted (no CDN, no third-party request) |
@@ -71,6 +75,13 @@ Two decisions worth recording:
 - **Motion**: `prefers-reduced-motion` disables every transition and renders the
   reveals and the tagline already-lit. Reveals use IntersectionObserver only —
   there is no `window.addEventListener('scroll')` anywhere in `main.js`.
+- **Product showcase**: five screenshots are copied from `docs/screenshots/`,
+  resized to at most 1400 px and JPEG-compressed into `screenshots/`. Tabs are
+  real buttons with `aria-selected`, arrow/Home/End keyboard support and hidden
+  figure panels; no scroll listeners.
+- **Reading surfaces**: `docs.html` and `blog.html` share the landing header and
+  footer, use a responsive sidebar/TOC or single-column layout, tables, code
+  blocks and cards from the same tokens, and load no external fonts.
 
 ## Editing it
 

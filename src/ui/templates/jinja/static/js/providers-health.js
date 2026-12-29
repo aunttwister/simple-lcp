@@ -18,7 +18,7 @@
 // probes a provider that is not being called, which is why a pair can sit here
 // at "no data" indefinitely and why a six-week-old last success can still show
 // 100% uptime.
-var PH = {cells:{}, chains:{}, provs:[], profs:[], index:{}, sel:null, summary:{}, notice:null, pmeta:{}, testPick:{}};
+var PH = {cells:{}, chains:{}, provs:[], profs:[], index:{}, sel:null, summary:{}, notice:null, pmeta:{}, testPick:{}, showStale:false};
 
 function phEsc(s){
   return String(s == null ? '' : s)
@@ -96,7 +96,7 @@ function loadProviderHealth(){
   // the matrix can paint (they used to be nested: health waited for providers).
   Promise.all([
     api('GET','/api/providers'),
-    api('GET','/api/providers/health')
+    api('GET','/api/providers/health' + (PH.showStale ? '?include_orphans=1' : ''))
   ]).then(function (both) {
     var p = both[0], h = both[1];
     PH.chains = (p && p.profile_chains) || {};
@@ -192,8 +192,10 @@ function phRender(){
     var orphans = PH.provs.filter(function(x){ return !(PH.pmeta || {})[x]; }).length;
     cap.innerHTML = 'Columns are <b>every provider registered in this gateway</b> ('
       + reg + ') — read live from <code>/api/providers</code>, not a fixed list'
-      + (orphans ? ', plus <b>' + orphans + '</b> still holding health rows with no config behind them' : '')
-      + '. A provider you deleted has no column; one that no chain names is tagged <span class="ph-tag ph-tag-warn">unused</span>.';
+      + (PH.showStale
+          ? (orphans ? ', plus <b>' + orphans + '</b> still holding health rows with no config behind them' : ', plus any stale health rows')
+          : ', with stale/unconfigured rows hidden — tick <b>Show stale rows</b> to include them')
+      + '. A provider you deleted has no column; one that no chain names is tagged <span class="ph-tag ph-tag-warn">unused</span>; a column with no config is tagged <span class="ph-tag ph-tag-warn">unconfigured</span>.';
   }
 
   PH.index = {};
@@ -717,6 +719,30 @@ function phProbeNow(){
   if(en) en.addEventListener('change', phSaveProbe);
   if(now) now.addEventListener('click', phProbeNow);
 })();
+
+// ── stale health rows ──
+// The API answers configured (provider, profile) pairs by default; the checkbox
+// asks for ?include_orphans=1 so rows left behind by deleted providers or
+// renamed profiles are visible on demand, never mixed into the normal matrix.
+function phToggleStale(checked){
+  PH.showStale = !!checked;
+  loadProviderHealth();
+}
+
+function phCleanStale(){
+  if(!confirm('Delete health rows for providers or profiles that are not configured, plus retired duplicate base-URL rows?')) return;
+  var msg = document.getElementById('phProbeMsg');
+  api('POST','/api/providers/health/prune',{include_stale_urls:true}).then(function(d){
+    if(d && typeof d.deleted === 'number'){
+      if(msg) msg.textContent = 'Removed ' + d.deleted + ' stale health row' + (d.deleted === 1 ? '' : 's');
+      loadProviderHealth();
+    } else {
+      if(msg) msg.textContent = 'Clean failed: ' + ((d && d.error) || 'unknown error');
+    }
+  }).catch(function(e){
+    if(msg) msg.textContent = 'Clean failed: ' + e;
+  });
+}
 
 // ── start ──
 // Refresh button: one action that re-reads BOTH surfaces on this tab.

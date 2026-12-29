@@ -342,6 +342,19 @@ class TestProvidersListApi:
         h._serve_providers_list()
         assert ApiHandler.json_of(h)["providers"]["deepseek"]["type"] == "deepseek"
 
+    def test_list_exposes_used_by_wire_and_interactive_flag(self, live_cfg):
+        live_cfg.raw["providers"]["opencode"]["wire"] = "agy_acp"
+        live_cfg.raw["providers"]["opencode"]["interactive_only"] = True
+        h = ApiHandler().make(live_cfg, "/api/providers")
+        h._serve_providers_list()
+        provs = ApiHandler.json_of(h)["providers"]
+        assert provs["local-sparks"]["used_by"] == ["l2"]
+        assert provs["commandcode2"]["used_by"] == []
+        assert provs["opencode"]["wire"] == "agy_acp"
+        assert provs["opencode"]["interactive_only"] is True
+        assert provs["deepseek"]["wire"] is None
+        assert provs["deepseek"]["interactive_only"] is False
+
 
 class TestProviderWriteApi:
     def test_create_stores_a_valid_type(self, live_cfg):

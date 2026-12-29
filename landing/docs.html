@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docs · LCP</title>
+<meta name="description" content="LCP documentation hub: quickstart, profiles and provider chains, budgets and alerts, tool policy, Smart Routing, API and metrics endpoints, and security operations.">
+<meta name="theme-color" content="#0F1115">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/geist-mono-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="reading.css">
+</head>
+<body class="reader">
+<a class="skip" href="#docs-main">Skip to content</a>
+
+<header class="site-header">
+  <div class="container site-header-inner">
+    <a class="brand" href="index.html" aria-label="LCP home">
+      <span class="brand-mark" aria-hidden="true">LCP</span>
+    </a>
+    <nav class="site-nav" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="docs.html" aria-current="page">Docs</a>
+      <a href="blog.html">Blog</a>
+      <a class="btn btn-primary btn-sm" href="https://github.com/aunttwister/simple-lcp">Clone the repo</a>
+    </nav>
+  </div>
+</header>
+
+<div class="reader-layout">
+  <aside class="doc-toc" aria-label="On this page">
+    <p class="doc-toc-title">On this page</p>
+    <ul>
+      <li><a href="#quickstart">Quickstart</a></li>
+      <li><a href="#profiles">Profiles &amp; chains</a></li>
+      <li><a href="#budgets">Budgets &amp; alerts</a></li>
+      <li><a href="#tool-policy">Tool policy</a></li>
+      <li><a href="#smart-routing">Smart routing</a></li>
+      <li><a href="#endpoints">API &amp; metrics</a></li>
+      <li><a href="#operations">Security &amp; operations</a></li>
+    </ul>
+  </aside>
+
+  <main class="reader-main" id="docs-main">
+    <h1>Documentation</h1>
+    <p class="lead">LCP is a self-hosted control plane for LLM traffic: profiles own provider chains, tool permissions, routing and budgets, and every call is recorded. These guides cover installing it, configuring a profile, and operating it safely.</p>
+
+    <section id="quickstart">
+      <h2>Quickstart</h2>
+      <p>Run one container against a local data directory. The admin token and secret key are required: the process refuses to start without them.</p>
+      <pre><code>git clone https://github.com/aunttwister/simple-lcp.git
+cd simple-lcp
+cp .env.example .env
+openssl rand -hex 32   # LCP_ADMIN_TOKEN
+openssl rand -hex 32   # LCP_SECRET_KEY
+docker compose -f docker-compose.quickstart.yml up -d
+curl http://localhost:8734/health</code></pre>
+      <p>Look for <code>status: ok</code>. That confirms the gateway is up, not that a provider is reachable. Open the UI on port <code>8734</code>, sign in with the admin token, then add a provider and its models.</p>
+      <p>Every deployment route is documented: <a href="https://github.com/aunttwister/simple-lcp/blob/main/DEPLOY.md">DEPLOY.md</a> covers Docker Compose, native systemd and estate deployment; <a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/AGENT_SETUP_GUIDE.md">AGENT_SETUP_GUIDE.md</a> walks an agent through provisioning providers, profiles, budgets and keys over the HTTP API; <a href="https://github.com/aunttwister/simple-lcp/blob/main/README.md">README.md</a> is the overview and quick start.</p>
+    </section>
+
+    <section id="profiles">
+      <h2>Profiles &amp; provider chains</h2>
+      <p>The profile is the unit of configuration. Clients call <code>POST /&lt;profile&gt;/v1/chat/completions</code> and <code>GET /&lt;profile&gt;/v1/models</code>; the profile enforces its own chain, tool policy, budget and routing mode before anything leaves the host.</p>
+      <p>A profile carries an ordered <code>(provider, model)</code> chain — the static fallback order — plus a Smart Routing mode, <code>forbidden_tools</code>, an optional budget and scoped virtual API keys. When a step fails, times out or its breaker is open, the request fails over to the next step in the chain. If every provider is down the gateway fails closed with <code>502</code> rather than hanging or inventing an answer.</p>
+      <ul>
+        <li>Create and update profiles: <code>GET/POST /api/profiles</code>, <code>PUT/DELETE /api/profiles/&lt;name&gt;</code>.</li>
+        <li>Reorder or toggle chain steps: <code>PUT /api/profiles/&lt;name&gt;/chain/reorder</code>.</li>
+        <li>Mint, rotate and revoke keys: <code>GET/POST /api/keys</code>, <code>POST /api/keys/&lt;id&gt;/rotate</code>, <code>DELETE /api/keys/&lt;id&gt;</code>.</li>
+      </ul>
+      <p>Reference: <a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/API_REFERENCE.md">API_REFERENCE.md</a> and <a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/ARCHITECTURE.md">ARCHITECTURE.md</a>.</p>
+    </section>
+
+    <section id="budgets">
+      <h2>Budgets &amp; alerts</h2>
+      <p>Spend caps can be attached to a profile, a key or global scope. Each budget has a utilisation figure, an alert threshold and an explicit breach action:</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Action</th><th>Behaviour on breach</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>log</code></td><td>Records the breach and raises an alert; the request is still proxied.</td></tr>
+            <tr><td><code>block</code></td><td>Rejects over-cap requests with HTTP <code>429</code> before any upstream call.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Alerts are deduplicated and carry firing/resolved state so repeated breaches do not flood a webhook. Budget and alert APIs live at <code>/api/budgets</code> (list/create, <code>PUT/DELETE /api/budgets/&lt;id&gt;</code>), <code>/api/alerts</code>, <code>/api/alerts/active</code> and <code>POST /api/alerts/&lt;id&gt;/acknowledge</code>.</p>
+      <p>The governance evidence table walks ten threat scenarios — key and profile caps, revoked keys, profile allowlists, forbidden tools, provider outages — in <a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/GOVERNANCE-EVIDENCE.md">GOVERNANCE-EVIDENCE.md</a>; the endpoint contract is in <a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/API_REFERENCE.md">API_REFERENCE.md</a>.</p>
+    </section>
+
+    <section id="tool-policy">
+      <h2>Tool policy</h2>
+      <p>Tool permissions are enforced on the request path, not requested in a system prompt. <code>forbidden_tools</code> is a per-profile list: any named tool in the outbound <code>tools</code> array is stripped before the request reaches the provider, and the request row records it in <code>tools_blocked</code>.</p>
+      <ul>
+        <li>A list removes exactly the named tools.</li>
+        <li><code>null</code> denies every tool: nothing reaches the provider.</li>
+        <li>Blocked tools are stripped, not errored, so a call still succeeds with the remaining tool set.</li>
+      </ul>
+      <p>Tool policy is part of the request lifecycle described in <a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/ARCHITECTURE.md">ARCHITECTURE.md</a>; the governance matrix shows the enforcement cases in <a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/GOVERNANCE-EVIDENCE.md">GOVERNANCE-EVIDENCE.md</a>.</p>
+    </section>
+
+    <section id="smart-routing">
+      <h2>Smart routing</h2>
+      <p>Smart Routing is configured per profile in one of three modes:</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Mode</th><th>How it picks a step</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>static</code></td><td>Walks the ordered chain from step one, failing over on errors or open breakers.</td></tr>
+            <tr><td><code>auto_tier</code></td><td>Classifies the request into a configured effort tier and routes to that tier's model, with the full chain behind it.</td></tr>
+            <tr><td><code>auto_intent</code></td><td>Classifies the newest genuine user instruction against the profile's own <code>intent → model</code> map and routes to the proposed intent's model.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Classification is request-scoped and cached by classification input only — profile, mode, prompt version, text, labels, descriptions and classifier backend — with a 300-second TTL, a bounded LRU (8192 entries) and single-flight filling. It never includes conversation id, balances or provider health, so a follow-up instruction can change the route. Governance is re-applied on every request, cache hit or miss: disabled providers, open breakers, budgets, vision capability, context window and saturation.</p>
+      <p>An optional margin gate keeps the static chain head when the top two intents are too close; <code>shadow</code> mode classifies and records without reordering. Classifier failures fail open to the default intent with governance still applied. Operator <code>prefer</code> rules outrank the classifier.</p>
+      <p>Read <a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/SMART_ROUTING.md">SMART_ROUTING.md</a> for mode setup and <a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/AUTO_INTENT.md">AUTO_INTENT.md</a> for the classification contract, prompt, cache and observability.</p>
+    </section>
+
+    <section id="endpoints">
+      <h2>API, health &amp; metrics endpoints</h2>
+      <p>The gateway exposes two surfaces on port <code>8734</code>: the OpenAI-compatible proxy (<code>/&lt;profile&gt;/v1/...</code>, bearer virtual key) and the admin/control-plane surface (<code>/api/...</code> and HTML pages, admin session, OIDC or admin bearer token).</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Method</th><th>Path</th><th>Auth</th><th>Purpose</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>POST</td><td><code>/&lt;profile&gt;/v1/chat/completions</code></td><td>Virtual key</td><td>Proxy completions, streaming and non-streaming, through the profile's chain and policy.</td></tr>
+            <tr><td>GET</td><td><code>/&lt;profile&gt;/v1/models</code></td><td>Virtual key</td><td>Models available on the profile with context-window metadata.</td></tr>
+            <tr><td>GET</td><td><code>/health</code></td><td>Public</td><td>Liveness JSON with profiles and per-provider health states.</td></tr>
+            <tr><td>GET</td><td><code>/metrics</code></td><td>Public</td><td>Prometheus exposition: requests, tokens, cost, errors, breaker state, alerts.</td></tr>
+            <tr><td>GET</td><td><code>/api/status/bar</code></td><td>Admin</td><td>Compact status summary for desktop widgets.</td></tr>
+            <tr><td>GET</td><td><code>/api/providers/health</code></td><td>Admin</td><td>Per-provider and per-profile uptime, latency and breaker state.</td></tr>
+            <tr><td>GET</td><td><code>/api/routing/intent-metrics</code></td><td>Admin</td><td>Classifier and selection counters, latency percentiles, served-mismatch rate.</td></tr>
+            <tr><td>GET</td><td><code>/api/in-progress</code></td><td>Admin</td><td>Requests currently executing.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Health and metrics are intentionally public but disclose no secrets or prompts; keep them behind your LAN or reverse proxy. Full request/response details are in <a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/API_REFERENCE.md">API_REFERENCE.md</a>.</p>
+    </section>
+
+    <section id="operations">
+      <h2>Security &amp; operations</h2>
+      <p>LCP is a single-instance gateway meant to sit on a LAN or VPN behind a TLS-terminating reverse proxy. It does not terminate TLS and does not claim to isolate mutually untrusted tenants.</p>
+      <ul>
+        <li><strong>Fail-closed admin boot:</strong> <code>LCP_ADMIN_TOKEN</code> is mandatory; partial OIDC configuration refuses to start.</li>
+        <li><strong>Credentials at rest:</strong> provider keys are Fernet-encrypted with <code>LCP_SECRET_KEY</code>; keep that key stable or stored credentials become undecryptable.</li>
+        <li><strong>Virtual keys:</strong> <code>lcp-...</code> keys are stored as SHA-256 hashes and shown once at creation; admin cookies never authorize proxy calls.</li>
+        <li><strong>SSRF guard:</strong> operator-supplied URLs are DNS-resolved and refused on private/loopback/link-local ranges unless allowlisted with <code>LCP_SSRF_ALLOWLIST</code>.</li>
+        <li><strong>Audit redaction:</strong> control-plane changes land in <code>audit_logs</code> with credential-shaped keys scrubbed.</li>
+      </ul>
+      <p>State lives in one SQLite database (<code>costs.db</code>, WAL mode) under the configured data directory. Deployment shapes, upgrade notes and failure modes are in <a href="https://github.com/aunttwister/simple-lcp/blob/main/DEPLOY.md">DEPLOY.md</a>; the security policy and reporting process are in <a href="https://github.com/aunttwister/simple-lcp/blob/main/SECURITY.md">SECURITY.md</a>.</p>
+      <div class="card-callout">
+        <p><strong>Next step:</strong> follow the <a href="https://github.com/aunttwister/simple-lcp/blob/main/docs/AGENT_SETUP_GUIDE.md">agent setup guide</a> to provision a provider, profile, budget and scoped key end to end, or read the <a href="blog.html">engineering notes</a> for the reasoning behind the routing and normalization code.</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<footer class="footer">
+  <div class="container footer-inner">
+    <p class="footer-brand mono">LCP</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/aunttwister/simple-lcp">Source</a></li>
+      <li><a href="docs.html">Docs</a></li>
+      <li><a href="blog.html">Blog</a></li>
+      <li><a href="https://github.com/aunttwister/simple-lcp/blob/main/LICENSE">Licence</a></li>
+      <li><a href="https://github.com/aunttwister/simple-lcp/blob/main/SECURITY.md">Security</a></li>
+    </ul>
+    <p class="footer-note">AGPL-3.0 · runs on hardware you own</p>
+  </div>
+</footer>
+</body>
+</html>

@@ -81,6 +81,13 @@ class ProviderEndpoints:
         providers = {}
         store = _ep.resolve_service("credential_store", fallback=_ep.get_credential_store)
         tstore = _ep._provider_type_store_for(self)
+        # Every profile whose chain names each provider. "used_by" is what tells
+        # the operator an endpoint is registered but called by nothing.
+        used_by: dict[str, list[str]] = {}
+        for pname, pcfg in (cfg.profiles or {}).items():
+            for step in ((pcfg or {}).get("chain") or []):
+                if isinstance(step, dict) and step.get("provider"):
+                    used_by.setdefault(step["provider"], []).append(pname)
         for name, pdata in cfg.providers.items():
             providers[name] = {
                 "api_base": pdata.get("api_base", ""),
@@ -113,6 +120,12 @@ class ProviderEndpoints:
                                 == "cancelled" else "active"),
                 "cancelled_at": pdata.get("cancelled_at"),
                 "cancelled_note": pdata.get("cancelled_note"),
+                # Wire family and the interactive-only gate travel with the row
+                # so the UI can say "sign-in" for subscription wires instead of
+                # guessing credentials from a key badge.
+                "wire": pdata.get("wire"),
+                "interactive_only": bool(pdata.get("interactive_only")),
+                "used_by": sorted(set(used_by.get(name, []))),
             }
         profile_chains = {}
         for pname, pcfg in cfg.profiles.items():
@@ -360,8 +373,6 @@ class ProviderEndpoints:
             pdata["interactive_only"] = True
         elif pdata.get("wire") in ("codex_exec", "codex-exec", "codex"):
             pdata["interactive_only"] = False
-        if isinstance(body.get("interactive_only"), bool):
-            pdata["interactive_only"] = body["interactive_only"]
         if "max_streams" in body:
             # Declared concurrency ceiling for this provider, shared by every profile
             # routed to it. Absent/null/0/negative CLEARS the ceiling (unlimited) —

@@ -52,6 +52,41 @@
     }
   }
 
+  // ── product showcase tabs ──────────────────────────────────────────────
+  var tablist = document.querySelector('[role="tablist"].showcase-tabs');
+  if (tablist) {
+    var tabs = Array.prototype.slice.call(tablist.querySelectorAll('[role="tab"]'));
+
+    function selectTab(tab, moveFocus) {
+      tabs.forEach(function (item) {
+        var selected = item === tab;
+        item.setAttribute('aria-selected', selected ? 'true' : 'false');
+        item.tabIndex = selected ? 0 : -1;
+        var panel = document.getElementById(item.getAttribute('aria-controls'));
+        if (panel) panel.hidden = !selected;
+      });
+      if (moveFocus) tab.focus();
+    }
+
+    tabs.forEach(function (tab) {
+      tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1;
+      tab.addEventListener('click', function () { selectTab(tab, false); });
+    });
+
+    tablist.addEventListener('keydown', function (event) {
+      var current = tabs.indexOf(document.activeElement);
+      if (current === -1) return;
+      var next = -1;
+      if (event.key === 'ArrowRight') next = (current + 1) % tabs.length;
+      else if (event.key === 'ArrowLeft') next = (current - 1 + tabs.length) % tabs.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = tabs.length - 1;
+      if (next === -1) return;
+      event.preventDefault();
+      selectTab(tabs[next], true);
+    });
+  }
+
   // ── mobile menu ────────────────────────────────────────────────────────
   var toggle = document.getElementById('navToggle');
   var overlay = document.getElementById('navOverlay');

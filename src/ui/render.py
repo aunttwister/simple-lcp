@@ -189,7 +189,11 @@ def render_page(template_name: str, config, engine=None, **kwargs) -> str:
         kwargs.setdefault("tab", tab)
         for key, value in extra.items():
             kwargs.setdefault(key, value)
-    monthly = _compute_monthly(engine)
+    # ``monthly`` is embedded in base.html for legacy JS but nothing reads it;
+    # computing the aggregate on every page cost ~35-57 ms per render on prod.
+    # Callers that actually need the figures (Overview) pass monthly_json in
+    # kwargs and overwrite this default below.
+    monthly = {}
     provider_names = sorted(config.providers.keys()) if config is not None and hasattr(config, 'providers') else []
     # Vendor family per provider name. Pages branch their per-provider UI on
     # this instead of the literal name; a config object without the accessor
@@ -213,6 +217,18 @@ def render_page(template_name: str, config, engine=None, **kwargs) -> str:
                 provider_type_declared[_n] = bool(isinstance(_pd, dict) and _pd.get("type"))
         except Exception:
             provider_type_declared = {}
+    # Types live in the hard provider_types table, so a row (not a legacy
+    # config-blob 'type') is what makes the type declared rather than inferred.
+    if engine is not None and provider_names:
+        try:
+            from ..api.provider_type_store import get_provider_type_store
+            tstore = get_provider_type_store(engine)
+            if tstore is not None:
+                rows = tstore.get_many(provider_names) if hasattr(tstore, "get_many") else {}
+                for _n in rows:
+                    provider_type_declared[_n] = True
+        except Exception:
+            pass
     # Providers whose subscription is cancelled (gateway_config:providers.<n>.plan_status).
     # Published to every page so the Usage tabs and Provider Health can say "not active"
     # instead of rendering live-looking figures for an account that is gone.
@@ -231,12 +247,15 @@ def render_page(template_name: str, config, engine=None, **kwargs) -> str:
     profiles_list = list(config.profiles.keys()) if config is not None and hasattr(config, 'profiles') else []
     # Which providers have an encrypted credential stored (UI-managed API key)?
     provider_has_keys = {}
-    if engine is not None:
+    if engine is not None and provider_names:
         try:
             from ..api.credential_store import get_credential_store
             store = get_credential_store(engine)
             if store is not None:
-                provider_has_keys = {p: store.has(p) for p in provider_names}
+                if hasattr(store, "has_many"):
+                    provider_has_keys = store.has_many(provider_names)
+                else:
+                    provider_has_keys = {p: store.has(p) for p in provider_names}
         except Exception:
             pass
     ctx = {

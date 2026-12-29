@@ -435,6 +435,8 @@ class LCPHandler(
             ".html": "text/html",
             ".svg": "image/svg+xml",
             ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
             ".woff2": "font/woff2",
         }.get(file_path.suffix, "application/octet-stream")
 
@@ -552,15 +554,46 @@ class LCPHandler(
             ".html": "text/html; charset=utf-8",
             ".svg": "image/svg+xml",
             ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
             ".woff2": "font/woff2",
             ".ico": "image/x-icon",
         }.get(file_path.suffix, "application/octet-stream")
+
+        # Conditional GET: a repeat visit revalidates instead of re-sending the
+        # 18 KB stylesheet, 6 KB script and 925 KB of screenshots. Same validators
+        # as _serve_static; the short max-age stays so a deploy is visible fast.
+        import hashlib as _hashlib
+        st = file_path.stat()
+        etag = '"' + _hashlib.md5(
+            f"{st.st_mtime_ns}:{st.st_size}".encode(), usedforsecurity=False
+        ).hexdigest() + '"'
+        _dts = getattr(self, "date_time_string", None)
+        if _dts is not None:
+            last_modified = _dts(int(st.st_mtime))
+        else:
+            from email.utils import formatdate
+            last_modified = formatdate(int(st.st_mtime), usegmt=True)
+        inm = (self.headers.get("If-None-Match") or "").strip()
+        ims = (self.headers.get("If-Modified-Since") or "").strip()
+        if (inm and inm == etag) or (not inm and ims and ims == last_modified):
+            try:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Last-Modified", last_modified)
+                self.send_header("Cache-Control", "public, max-age=300")
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+            return
 
         data = file_path.read_bytes()
         try:
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("ETag", etag)
+            self.send_header("Last-Modified", last_modified)
             # The landing is versioned by the container build, so a short cache
             # is correct here; the hashed-font/asset names are not content-hashed,
             # so a long max-age would pin a stale stylesheet across deploys.
@@ -1888,6 +1921,8 @@ def _build_routes() -> RouteTable:
            lambda h, p: h._serve_provider_test())
     t.post("api.providers.probe", exact("/api/providers/probe"),
            lambda h, p: h._serve_health_probe_action())
+    t.post("api.providers.health.prune", exact("/api/providers/health/prune"),
+           lambda h, p: h._serve_providers_health_prune())
     t.post("api.providers.discover", exact("/api/providers/discover"),
            lambda h, p: h._serve_provider_discover())
     t.post("api.providers.toggle",
