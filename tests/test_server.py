@@ -744,14 +744,14 @@ class TestStaticEndpoints:
         assert _status(h) == 200
 
     def test_page_keys(self, temp_db):
-        """Legacy /keys now redirects to the API Keys tab of Profiles (M2)."""
+        """Legacy /keys lands on the profile directory (keys are per profile)."""
         from src.api.key_manager import KeyManager
         import src.api.key_manager as key_manager_mod
         key_manager_mod._key_manager = KeyManager(temp_db, "data")
         h = TestHandler(path="/keys", engine=temp_db)
         h.do_GET()
         assert _status(h) == 302
-        assert _header(h, "Location") == "/profiles?tab=keys"
+        assert _header(h, "Location") == "/profiles"
 
     def test_page_providers(self, temp_db):
         """CUR-358: /providers is a PAGE again, not a redirect into Models.

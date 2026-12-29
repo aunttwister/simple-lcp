@@ -1,16 +1,3 @@
-// ── Cache controls (refresh on the Usage page) ───────────────────────────
-function usageCacheStatus(msg) {
-  var el = document.getElementById('usageCacheStatus');
-  if (el) el.textContent = msg || '';
-}
-function usageCacheRefresh() {
-  usageCacheStatus('Refreshing…');
-  api('POST', '/api/settings/cache/refresh').then(function (d) {
-    usageCacheStatus(d.ok ? 'Refreshing in background ✓' : ('Error: ' + (d.error || 'unknown')));
-    setTimeout(function () { usageCacheStatus(''); }, 4000);
-  }).catch(function (e) { usageCacheStatus('Error: ' + e.message); });
-}
-
 // ── Cache management (moved from Providers → Cache tab) ─────────────────
 var SETTINGS = { ttl_minutes: 30, per_provider_ttl: {}, entries: [], refresh: {} };
 var _justRefreshedKeys = new Set(); // "provider/kind" rows highlighted after a manual refresh

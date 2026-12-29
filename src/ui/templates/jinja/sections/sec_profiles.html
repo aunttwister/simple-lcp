@@ -40,7 +40,7 @@
     {% if c.words %}
     <p class="pc-desc" title="{{ c.description }}">{{ c.short_description }}</p>
     {% else %}
-    <p class="pc-desc pc-desc-empty">No description yet &mdash; add one from Edit.</p>
+    <p class="pc-desc pc-desc-empty">No description yet &mdash; set one under Tools &amp; Budget.</p>
     {% endif %}
     <div class="pc-badges">
       <span class="pc-badge pc-badge-routing" title="How this profile chooses among its models">{{ c.routing_label }} routing</span>
@@ -102,92 +102,79 @@
 </div>
 {% endif %}
 
-<!-- Profile Edit Modal -->
+<!-- Add Profile Modal (edit set lives on the profile's own tabs) -->
 <div class="modal-overlay dialog-overlay" id="profileEditModal">
 <div class="modal dialog-content" style="width:min(600px,95vw)">
   <div class="modal-header dialog-header">
-    <h2 class="dialog-title" id="pemProfileTitle">Edit Profile</h2>
+    <h2 class="dialog-title" id="pemProfileTitle">Add Profile</h2>
     <button class="modal-close dialog-close" onclick="closeProfileEdit()">✕</button>
   </div>
   <div class="modal-body dialog-body">
-    <div style="margin-bottom:0.75rem" id="pemNameRow">
-      <label style="display:block;font-size:0.6875rem;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:hsl(var(--muted-foreground));margin-bottom:0.25rem">Profile Name</label>
-      <input id="pemName" placeholder="e.g. admin (lowercase)" style="width:100%;padding:0.3rem 0.5rem;background:hsl(var(--background));border:1px solid hsl(var(--card-border));border-radius:var(--radius);color:hsl(var(--foreground));font-size:0.75rem">
+    <div class="form-field" id="pemNameRow">
+      <label class="form-label" for="pemName">Profile Name</label>
+      <input id="pemName" class="form-input" placeholder="e.g. admin (lowercase)">
     </div>
-    <div style="margin-bottom:0.75rem">
-      <label style="display:block;font-size:0.6875rem;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:hsl(var(--muted-foreground));margin-bottom:0.25rem">Short Description</label>
-      <textarea id="pemDescription" rows="2" maxlength="120" placeholder="e.g. Routes the homelab expert agents"
-        style="width:100%;padding:0.3rem 0.5rem;background:hsl(var(--background));border:1px solid hsl(var(--card-border));border-radius:var(--radius);color:hsl(var(--foreground));font-size:0.75rem;font-family:inherit;resize:vertical"></textarea>
-      <div style="font-size:0.625rem;color:hsl(var(--muted-foreground));margin-top:0.125rem">Shown on the profile card &middot; ten words is the sweet spot, two lines the limit</div>
+    <div class="form-field">
+      <label class="form-label" for="pemDescription">Short Description</label>
+      <textarea id="pemDescription" class="form-textarea" rows="2" maxlength="120" placeholder="e.g. Routes the homelab expert agents"></textarea>
+      <div class="form-help">Shown on the profile card &middot; ten words is the sweet spot, two lines the limit</div>
     </div>
-    <div style="margin-bottom:0.75rem">
-      <label style="display:block;font-size:0.6875rem;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:hsl(var(--muted-foreground));margin-bottom:0.25rem">Agent Profile</label>
-      <select id="pemAgentProfile" style="width:100%;padding:0.3rem 0.5rem;background:hsl(var(--background));border:1px solid hsl(var(--card-border));border-radius:var(--radius);color:hsl(var(--foreground));font-size:0.75rem">
+    <div class="form-field">
+      <label class="form-label" for="pemAgentProfile">Agent Profile</label>
+      <select id="pemAgentProfile" class="form-select">
         <option value="">&mdash; none (a profile LCP only routes for) &mdash;</option>
         {% for a in agent_choices %}<option value="{{ a }}">{{ a }}</option>{% endfor %}
       </select>
-      <div style="font-size:0.625rem;color:hsl(var(--muted-foreground));margin-top:0.125rem">
-        The Hermes profile this route serves. Declared here, not guessed from a name — the card shows the declared mapping, and flags a derived one as a suggestion.
+      <div class="form-help">
+        The agent profile this route serves. Declared here, not guessed from a name — the card shows the declared mapping, and flags a derived one as a suggestion.
       </div>
     </div>
-    <div style="margin-bottom:0.75rem">
-      <label style="display:block;font-size:0.6875rem;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:hsl(var(--muted-foreground));margin-bottom:0.25rem">Routing</label>
-      <select id="pemRoutingMode" onchange="onRoutingToggle()">
+    <div class="form-field">
+      <label class="form-label" for="pemRoutingMode">Routing</label>
+      <select id="pemRoutingMode" class="form-select" onchange="onRoutingToggle()">
         <option value="">&mdash; inherit the gateway setting &mdash;</option>
         <option value="static">static &mdash; walk the chain in order</option>
         <option value="dynamic">dynamic &mdash; let the router score the chain</option>
       </select>
-      <div id="pemRoutingHint" style="font-size:0.625rem;color:hsl(var(--muted-foreground));margin-top:0.125rem"></div>
+      <div id="pemRoutingHint" class="form-help"></div>
     </div>
-    <div style="margin-bottom:0.75rem">
-      <label style="display:block;font-size:0.6875rem;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:hsl(var(--muted-foreground));margin-bottom:0.25rem">Intents</label>
+    <div class="form-field">
+      <label class="form-label" for="pemNewIntent">Intents</label>
       <div id="pemIntentsList" class="rule-chips" style="margin-bottom:0.375rem"></div>
-      <div style="display:flex;gap:0.375rem">
-        <input id="pemNewIntent" placeholder="e.g. code planning" onkeydown="if(event.key==='Enter'){event.preventDefault();addIntent();}"
-          style="flex:1;padding:0.3rem 0.5rem;background:hsl(var(--background));border:1px solid hsl(var(--card-border));border-radius:var(--radius);color:hsl(var(--foreground));font-size:0.75rem">
+      <div class="form-row">
+        <input id="pemNewIntent" class="form-input" placeholder="e.g. code planning" onkeydown="if(event.key==='Enter'){event.preventDefault();addIntent();}">
         <button class="btn-sm btn-primary" onclick="addIntent()">+ Add</button>
       </div>
-      <div style="font-size:0.625rem;color:hsl(var(--muted-foreground));margin-top:0.125rem">
+      <div class="form-help">
         What this profile is for. When routing is dynamic, the message's intent is weighed against these.
       </div>
     </div>
     <input id="pemMarginGate" type="hidden" value="">
-    <div style="margin-bottom:0.75rem">
-      <label style="display:block;font-size:0.6875rem;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:hsl(var(--muted-foreground));margin-bottom:0.25rem">Access Control</label>
+    <div class="form-field">
+      <div class="form-label">Access Control</div>
       <label class="toggle" id="pemAuthWrap" title="Require an API key for this profile">
         <input type="checkbox" id="pemAuthRequired" onchange="this.parentNode.querySelector('.toggle-label').textContent = this.checked ? 'API key required' : 'No key required (public)'">
         <span class="toggle-track" aria-hidden="true"></span>
         <span class="toggle-label" id="pemAuthLabel">API key required</span>
       </label>
     </div>
-    <div style="margin-bottom:0.75rem">
-      <label style="display:block;font-size:0.6875rem;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:hsl(var(--muted-foreground));margin-bottom:0.25rem">Budget</label>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem">
-        <div><label style="font-size:0.625rem;color:hsl(var(--muted-foreground))">Monthly Cap ($)</label><input id="pemBudgetAmount" type="number" min="0" step="0.01" placeholder="0 = unlimited" style="width:100%;padding:0.3rem 0.5rem;background:hsl(var(--background));border:1px solid hsl(var(--card-border));border-radius:var(--radius);color:hsl(var(--foreground));font-size:0.75rem"></div>
-        <div><label style="font-size:0.625rem;color:hsl(var(--muted-foreground))">Action</label><select id="pemBudgetAction" style="width:100%;padding:0.3rem 0.5rem;background:hsl(var(--background));border:1px solid hsl(var(--card-border));border-radius:var(--radius);color:hsl(var(--foreground));font-size:0.75rem"><option value="log">Log &amp; Alert</option><option value="block">Block (429)</option></select></div>
-      </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;margin-top:0.375rem">
-        <div><label style="font-size:0.625rem;color:hsl(var(--muted-foreground))">Alert Thresholds (%)</label><input id="pemBudgetThresholds" placeholder="50,80,90" style="width:100%;padding:0.3rem 0.5rem;background:hsl(var(--background));border:1px solid hsl(var(--card-border));border-radius:var(--radius);color:hsl(var(--foreground));font-size:0.75rem"></div>
-        <div><label style="font-size:0.625rem;color:hsl(var(--muted-foreground))">Current Spend</label><input id="pemBudgetSpend" readonly style="width:100%;padding:0.3rem 0.5rem;background:hsl(var(--secondary));border:1px solid hsl(var(--card-border));border-radius:var(--radius);color:hsl(var(--muted-foreground));font-size:0.75rem"></div>
-      </div>
-    </div>
-    <div style="margin-bottom:0.75rem">
-      <label style="display:block;font-size:0.6875rem;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:hsl(var(--muted-foreground));margin-bottom:0.25rem">Blocked Tools</label>
-      <div id="pemToolsList" style="display:flex;flex-wrap:wrap;gap:0.25rem;margin-bottom:0.375rem"></div>
-      <div style="display:flex;gap:0.375rem">
-        <input id="pemNewTool" placeholder="tool_name" style="flex:1;padding:0.3rem 0.5rem;background:hsl(var(--background));border:1px solid hsl(var(--card-border));border-radius:var(--radius);color:hsl(var(--foreground));font-size:0.75rem">
+    <div class="form-field">
+      <label class="form-label" for="pemNewTool">Blocked Tools</label>
+      <div id="pemToolsList" class="rule-chips" style="margin-bottom:0.375rem"></div>
+      <div class="form-row">
+        <input id="pemNewTool" class="form-input" placeholder="tool_name">
         <button class="btn-sm btn-primary" onclick="addBlockedTool()">+ Add</button>
       </div>
     </div>
-    <div>
-      <label style="display:block;font-size:0.6875rem;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:hsl(var(--muted-foreground));margin-bottom:0.25rem">Fallback Chain (drag to reorder)</label>
+    <div class="form-field">
+      <div class="form-label">Fallback Chain (drag to reorder)</div>
       <ul class="chain-list" id="pemChainList"></ul>
       <button class="btn-sm btn-primary" onclick="addChainStep()" style="margin-top:0.25rem">+ Add Step</button>
     </div>
   </div>
   <div class="modal-footer dialog-footer">
-    <span id="pemSaveStatus" style="font-size:0.6875rem;color:hsl(var(--muted-foreground));margin-right:auto"></span>
-    <button class="btn-sm btn-primary" id="pemSaveBtn" onclick="saveProfileEdit()">Save</button>
+    <span id="pemSaveStatus" class="form-help" style="margin-right:auto;margin-top:0"></span>
+    <button class="btn-sm btn-primary" id="pemSaveBtn" onclick="saveProfileEdit()">Create Profile</button>
     <button class="btn-sm" onclick="closeProfileEdit()">Cancel</button>
   </div>
 </div>

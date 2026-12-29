@@ -76,7 +76,7 @@ def test_the_tab_strip_is_server_rendered_links(cfg, engine):
     assert re.findall(r'href="([^"]+)"', strip) == [
         "/providers", "/providers?tab=health", "/providers?tab=capabilities"]
     assert [m for m in re.findall(r'>([^<]+)</a>', strip)] == [
-        "Endpoints", "Health &amp; Failovers", "Model Capabilities"]
+        "Registry", "Health &amp; Failovers", "Model Capabilities"]
 
 
 def test_the_client_side_tab_switcher_is_gone(cfg, engine):
@@ -106,7 +106,7 @@ def test_an_unknown_tab_falls_back_to_config(cfg, engine):
 def test_the_page_carries_a_breadcrumb(cfg, engine):
     html = page(cfg, engine, {"tab": "config"})
     assert '<nav class="breadcrumbs"' in html
-    assert ">Endpoints<" in html
+    assert ">Registry<" in html
 
 
 # ── 2. one panel, one script per tab ────────────────────────────────────────

@@ -12,11 +12,12 @@ Three log realms currently sit in separate tables under the same costs.db:
 Until now nothing tied them together. This module introduces the missing
 correlation key — ``conversation_id`` — on both tables:
 
-* NEW calls are stamped at write time with the client's real per-conversation
-  header (``x-opencode-session``, sent by Hermes >= 0.21). Rows written by
-  clients WITHOUT that header (or pre-date this change) get NULL and are
-  covered by a one-time BACKFILL: same (profile, model), gaps <= 5 minutes
-  form one conversation.
+* NEW calls are stamped at write time with a harness-agnostic per-conversation
+  id: an explicit session header (``x-opencode-session``, ``x-session-id``, ...),
+  a request-body session key, or a content anchor resolved from the stored
+  transcript when the client sends none. Rows written before that identity
+  existed get NULL and are covered by a one-time BACKFILL: same (profile, model),
+  gaps <= 5 minutes form one conversation.
 * The backfill is deterministic and idempotent (fills NULLs only).
 
 The view then renders conversations newest-first: a short summary (first user
@@ -36,8 +37,9 @@ from typing import Any, Dict, List, Optional, Tuple
 # pagination window for every log view, so no view invents its own ORDER BY.
 from ..ui import tables
 
-# conversation_id values are opaque strings: either the client's session
-# header or a deterministic backfill id like "c<10 hex>".
+# conversation_id values are opaque strings: a client session header, an
+# ``auto-<hash>`` id assigned when the client sent none, or a deterministic
+# backfill id like "c<10 hex>".
 _CONV_SQLITE = "data/costs.db"
 
 # ── Sort allow-lists ────────────────────────────────────────────────────────

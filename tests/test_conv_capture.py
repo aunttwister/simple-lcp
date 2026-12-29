@@ -124,11 +124,36 @@ class TestCaptureRequest:
         con.close()
         assert tuple(row) == ("l2", "m1", "live", 2, 2)
 
-    def test_unidentified_request_is_a_noop(self, store):
-        assert conv_store.capture_request(None, self.BODY, reply="4") == 0
+    def test_headerless_request_opens_an_auto_conversation(self, store):
+        n = conv_store.capture_request(None, self.BODY, reply="4",
+                                       profile="l2", model="m1")
+        assert n == 2
+        con = conv_store._connect()
+        rows = con.execute("SELECT conversation_id, profile FROM conversations").fetchall()
+        con.close()
+        assert len(rows) == 1
+        assert rows[0]["conversation_id"].startswith("auto-")
+        assert rows[0]["profile"] == "l2"
+        assert [r["content"] for r in conv_store.read_messages(rows[0]["conversation_id"])] == [
+            "what is 2+2", "4"]
+
+    def test_headerless_continuation_reuses_the_auto_conversation(self, store):
+        assert conv_store.capture_request(None, self.BODY, reply="4", profile="l2") == 2
+        body2 = {"messages": self.BODY["messages"] + [
+            {"role": "assistant", "content": "4"},
+            {"role": "user", "content": "and 3+3"},
+        ]}
+        assert conv_store.capture_request(None, body2, reply="6", profile="l2") == 2
+        con = conv_store._connect()
+        ids = [r[0] for r in con.execute("SELECT conversation_id FROM conversations").fetchall()]
+        con.close()
+        assert len(ids) == 1
+        assert [r["content"] for r in conv_store.read_messages(ids[0])] == [
+            "what is 2+2", "4", "and 3+3", "6"]
 
     def test_empty_message_list_is_a_noop(self, store):
         assert conv_store.capture_request("sess-7", {"messages": []}) == 0
+        assert conv_store.capture_request(None, {"messages": []}) == 0
 
     def test_a_store_failure_never_raises(self, store, monkeypatch):
         """Capture is bookkeeping — it must not be able to fail a request."""

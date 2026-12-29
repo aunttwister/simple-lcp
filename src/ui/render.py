@@ -159,7 +159,7 @@ _LEGACY_PAGE_TABS = {
     # CUR-330: the dashboard name IS the homepage now — the overview left
     # Activity, so the alias points at the home page instead.
     "pages/dashboard.html": ("pages/home.html", "overview", {}),
-    "pages/logs.html": ("pages/activity.html", "logs",
+    "pages/logs.html": ("pages/traffic.html", "requests",
                         {"view": {"tab": "requests"}, "params": {}}),
     # CUR-358: Providers is its own page again — the alias points at the real
     # template, not through Models (which no longer has a providers tab).

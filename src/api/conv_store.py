@@ -1,7 +1,13 @@
 """LCP's own conversation message store.
 
-LCP keys a conversation by the client's ``x-opencode-session`` header, which the
-``lcp`` model-provider plugin makes every Hermes agent send (its own session id).
+A conversation is identified harness-agnostically: first from any session or
+conversation header the client sends (``x-opencode-session`` for Hermes/OpenCode,
+``x-session-id`` for OMP, and other common variants), then from request-body
+session keys, and finally from the message history itself. The message-history
+fallback lets a client that sends no session header still have its transcript
+grouped: the first request opens a conversation, and later requests are matched
+back to it by the hashes of messages already stored (``conv_anchors``).
+
 This module owns the *messages* of those conversations, so LCP is self-sufficient:
 it no longer has to reach into another application's session database to answer
 "what was said in this conversation".
@@ -30,6 +36,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import uuid
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
@@ -39,6 +46,37 @@ from .work_conversations import db_path
 #: Per-message storage cap. A row over this stores a prefix and records the real
 #: length in ``content_len``; 578 of the 258 k rows in the current corpus exceed it.
 MESSAGE_CAP = 64 * 1024
+
+#: Headers any harness may use to carry a per-conversation id. Ordered: an
+#: explicit LCP header wins, then harness-native names. Values are opaque and
+#: kept verbatim so existing conversations continue to resolve.
+SESSION_HEADERS = (
+    "x-lcp-conversation-id",
+    "x-lcp-session-id",
+    "x-opencode-session",
+    "x-session-id",
+    "x-conversation-id",
+    "x-claude-code-session-id",
+    "x-client-session-id",
+    "x-codex-session-id",
+    "x-pi-session-id",
+    "x-chat-session-id",
+    "session-id",
+    "conversation-id",
+)
+
+#: Same idea for clients that put the session in the JSON body instead.
+_BODY_SESSION_KEYS = ("conversation_id", "session_id", "thread_id",
+                      "conversationId", "sessionId", "threadId")
+
+_ANCHOR_DDL = """
+CREATE TABLE IF NOT EXISTS conv_anchors (
+    msg_hash TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    profile TEXT,
+    PRIMARY KEY (msg_hash, conversation_id)
+)
+"""
 
 _CONV_MESSAGES_DDL = """
 CREATE TABLE IF NOT EXISTS conv_messages (
@@ -118,6 +156,7 @@ def ensure_store() -> None:
     con = _connect()
     try:
         con.execute(_CONV_MESSAGES_DDL)
+        con.execute(_ANCHOR_DDL)
         con.commit()
     finally:
         con.close()
@@ -246,7 +285,8 @@ def _prepare(message: dict[str, Any],
 
 def append_messages(conversation_id: str, messages: Iterable[dict[str, Any]],
                     *, origin: str,
-                    con: Optional[sqlite3.Connection] = None) -> int:
+                    con: Optional[sqlite3.Connection] = None,
+                    prepared: Optional[list[dict[str, Any]]] = None) -> int:
     """Append *messages* to a conversation, skipping those already stored.
 
     Returns the number of rows actually written, so a caller can tell "imported"
@@ -270,8 +310,9 @@ def append_messages(conversation_id: str, messages: Iterable[dict[str, Any]],
     still preserves legitimate repeats: an identical "ok" sent twice is stored
     twice, because the count is compared, not membership.
     """
-    _tool_names = _tool_name_lookup(messages)
-    prepared = [_prepare(m, _tool_names) for m in messages]
+    if prepared is None:
+        _tool_names = _tool_name_lookup(messages)
+        prepared = [_prepare(m, _tool_names) for m in messages]
     if not prepared:
         return 0
 
@@ -320,7 +361,7 @@ def append_messages(conversation_id: str, messages: Iterable[dict[str, Any]],
 
 
 #: Sorts the Conversations history table offers. ``COALESCE`` because a migrated
-#: row may carry only ``started_at``/``ended_at`` (from the Hermes session) while a
+#: row may carry only ``started_at``/``ended_at`` (from the imported session) while a
 #: live row carries ``first_seen``/``last_seen`` (from the activity window).
 HISTORY_SORTS = (
     ("newest", "Newest activity first",
@@ -336,7 +377,7 @@ def list_conversations(params: Optional[dict[str, Any]] = None) -> dict[str, Any
     """A page of the conversation history, newest activity first.
 
     Reads only LCP's own tables — this is the query behind the history table, and
-    it must not depend on the Hermes schema it was migrated from.
+    it must not depend on the schema the original corpus was migrated from.
 
     ``ensure_store()`` runs first on purpose: this is a READ, and the tables used to
     be created only by the first write. On a fresh install with no traffic yet, the
@@ -406,7 +447,7 @@ def list_conversations(params: Optional[dict[str, Any]] = None) -> dict[str, Any
             "agent_generated": r["agent_generated"],
             "agent_identity": r["agent_identity"],
             # A conversation whose requests were never stamped has calls/tokens/
-            # cost all at 0 — 3,666 of 5,051 here, all `source='hermes'`. Those
+            # cost all at 0 — imported rows from the original corpus. Those
             # zeros are "not measured", not "nothing spent": one of them has 5,874
             # messages. `measured` lets the view say "—" instead of "$0.0000".
             "measured": (r["calls"] or 0) > 0,
@@ -725,6 +766,169 @@ def _dump(value: Any) -> str:
         return str(value)
 
 
+def _prepared_for(messages: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Prepare raw request messages once, with tool names resolved."""
+    message_list = list(messages)
+    names = _tool_name_lookup(message_list)
+    return [_prepare(m, names) for m in message_list]
+
+
+def _clean_session_value(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
+    text = str(value).strip().strip('"').strip("'").strip()
+    if not text or len(text) > 200 or any(ord(c) < 32 for c in text):
+        return None
+    return text
+
+
+def _header_lookup(headers: Any, name: str) -> Optional[str]:
+    """Case-insensitive header read for both HTTPMessage and test dicts."""
+    if headers is None:
+        return None
+    try:
+        value = headers.get(name)
+        if value is not None:
+            return value
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        lowered = name.lower()
+        for key, value in headers.items():
+            if str(key).lower() == lowered:
+                return value
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def session_from_headers(headers: Any) -> Optional[str]:
+    """Return the first non-empty session id carried by any known header."""
+    for name in SESSION_HEADERS:
+        value = _clean_session_value(_header_lookup(headers, name))
+        if value:
+            return value
+    return None
+
+
+def session_from_body(body: Any) -> Optional[str]:
+    """Return a session id explicitly present in the JSON request body."""
+    if not isinstance(body, dict):
+        return None
+    for key in _BODY_SESSION_KEYS:
+        value = _clean_session_value(body.get(key))
+        if value:
+            return value
+    for container in ("metadata", "extra_body"):
+        meta = body.get(container)
+        if isinstance(meta, dict):
+            for key in _BODY_SESSION_KEYS:
+                value = _clean_session_value(meta.get(key))
+                if value:
+                    return value
+    return None
+
+
+def _find_anchored_conversation(prepared: list[dict[str, Any]],
+                                profile: Optional[str]) -> Optional[str]:
+    """Find an existing conversation whose stored messages overlap this request.
+
+    Used only when the client sends no session header. A headerless client's
+    second request re-sends the earlier messages, so hashing those messages and
+    looking them up in ``conv_anchors`` resolves the conversation. The first
+    request has no anchor yet and opens a new conversation through
+    :func:`identify_conversation`.
+    """
+    hashes = [m["msg_hash"] for m in prepared if m.get("msg_hash")]
+    if not hashes:
+        return None
+    # Bound the IN list: SQLite's variable limit and long transcripts.
+    unique = list(dict.fromkeys(hashes))[:500]
+    marks = ",".join("?" * len(unique))
+    con = _connect()
+    try:
+        con.execute(_ANCHOR_DDL)
+        rows = con.execute(
+            "SELECT a.conversation_id, COUNT(*) AS matches, "
+            "       COALESCE(c.last_seen, c.first_seen, '') AS seen "
+            "FROM conv_anchors a "
+            "JOIN conversations c ON c.conversation_id = a.conversation_id "
+            "WHERE a.msg_hash IN (%s) "
+            "  AND (? IS NULL OR a.profile IS NULL OR a.profile = '' OR a.profile = ?) "
+            "GROUP BY a.conversation_id "
+            "ORDER BY matches DESC, seen DESC "
+            "LIMIT 1" % marks, unique + [profile, profile]).fetchone()
+        return rows[0] if rows else None
+    except Exception:  # noqa: BLE001 — identity lookup must never fail a request
+        return None
+    finally:
+        con.close()
+
+
+def identify_conversation(prepared: list[dict[str, Any]],
+                          profile: Optional[str] = None) -> Optional[str]:
+    """Resolve a conversation id for a request without an explicit session id."""
+    found = _find_anchored_conversation(prepared, profile)
+    if found:
+        return found
+    hashes = [m["msg_hash"] for m in prepared if m.get("msg_hash")]
+    if not hashes:
+        return None
+    # A deterministic seed keeps this reproducible for logs; the random suffix
+    # keeps two new sessions with the same opening message in separate rows.
+    seed = "%s|%s|%s" % (profile or "", hashes[0], uuid.uuid4().hex)
+    return "auto-" + hashlib.sha1(seed.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def record_anchors(conversation_id: str, prepared: list[dict[str, Any]],
+                   profile: Optional[str] = None) -> None:
+    """Remember message hashes so a later headerless request can find this thread."""
+    if not conversation_id or not prepared:
+        return
+    rows = [
+        (m["msg_hash"], conversation_id, profile)
+        for m in prepared if m.get("msg_hash")
+    ]
+    if not rows:
+        return
+    # Bound the write: a long transcript is re-sent in full on every request.
+    # Keeping the opening and the newest messages is enough to match the next
+    # headerless continuation without rewriting thousands of anchors each turn.
+    if len(rows) > 300:
+        rows = rows[:100] + rows[-200:]
+    con = _connect()
+    try:
+        con.execute(_ANCHOR_DDL)
+        con.executemany(
+            "INSERT OR IGNORE INTO conv_anchors (msg_hash, conversation_id, profile) "
+            "VALUES (?, ?, ?)", rows)
+        con.commit()
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        con.close()
+
+
+def resolve_conversation_id(headers: Any = None, body: Any = None,
+                            profile: Optional[str] = None) -> Optional[str]:
+    """Resolve a conversation id from headers, body, or stored message anchors.
+
+    Never raises: this is bookkeeping beside a request that is already being
+    served. Returns None only when the request has neither a session identifier
+    nor any messages to identify it by.
+    """
+    try:
+        explicit = session_from_headers(headers) or session_from_body(body)
+        if explicit:
+            return explicit
+        messages = _extract_messages(body or {})
+        return identify_conversation(_prepared_for(messages), profile)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def capture_request(conversation_id: Optional[str], body: dict[str, Any],
                     reply: Optional[str] = None, *, ts: Optional[str] = None,
                     reply_tool_calls: Optional[list] = None,
@@ -748,8 +952,6 @@ def capture_request(conversation_id: Optional[str], body: dict[str, Any],
     Returns rows written; **0** when there is nothing to do, and it never raises:
     an unidentified or unstoreable request is a missing row, not a failed request.
     """
-    if not conversation_id:
-        return 0
     try:
         # Default the timestamp rather than leaving it None: the handler does not
         # pass one, and a None here left every live conversation with no activity
@@ -763,9 +965,18 @@ def capture_request(conversation_id: Optional[str], body: dict[str, Any],
             if reply_tool_calls:
                 turn["tool_calls"] = reply_tool_calls
             messages.append(turn)
+        if not messages:
+            return 0
         for m in messages:
             m.setdefault("ts", ts)
-        written = append_messages(conversation_id, messages, origin="capture")
+        prepared = _prepared_for(messages)
+        if not conversation_id:
+            conversation_id = identify_conversation(prepared, profile)
+        if not conversation_id:
+            return 0
+        written = append_messages(conversation_id, messages, origin="capture",
+                                  prepared=prepared)
+        record_anchors(conversation_id, prepared, profile)
         if written:
             upsert_conversation(conversation_id, profile=profile, model=model,
                                 source="live", last_message_ts=ts,

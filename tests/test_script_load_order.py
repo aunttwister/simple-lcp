@@ -20,7 +20,7 @@ PAGES = ROOT / "src/ui/templates/jinja/pages"
 PAGE_SCRIPTS = (
     "overview.js", "usage.js", "profiles.js", "settings.js",
     "traffic-conversations.js", "providers-tab.js", "providers-config.js",
-    "providers-health.js", "providers-routing.js", "providers-capabilities.js",
+    "providers-health.js", "providers-capabilities.js",
 )
 
 

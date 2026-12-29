@@ -136,8 +136,11 @@ class DashboardEndpoints:
                 target += "?profile=" + quote(str(qs["profile"]))
             self._redirect(target)
             return
-        if view == "conversations":
-            self._redirect("/traffic")
+        if tab == "conversations" or view == "conversations":
+            from urllib.parse import urlencode
+            q = {k: v for k, v in qs.items()
+                 if k in ("profile", "q", "per", "sort", "page")}
+            self._redirect("/traffic" + (("?" + urlencode(q)) if q else ""))
             return
         if tab == "evidence":
             self._redirect("/traffic?tab=evidence")
@@ -262,8 +265,8 @@ class DashboardEndpoints:
         self._redirect("/providers?tab=capabilities")
 
     def _serve_routing_definitions_page(self):
-        """Legacy /routing-definitions — redirects to /providers?tab=capabilities."""
-        self._redirect("/providers?tab=capabilities")
+        """Legacy /routing-definitions — routing lives with Profiles."""
+        self._redirect("/profiles")
 
     def _serve_model_limits_api(self):
         """GET /api/models/limits — the capability flags the vision gate reads.
@@ -561,8 +564,8 @@ class DashboardEndpoints:
             self._send_json({"error": str(e)}, 500)
 
     def _serve_keys_dashboard(self):
-        """Legacy /keys — now the API Keys tab of Profiles (M2)."""
-        self._redirect("/profiles?tab=keys")
+        """Legacy /keys — API keys live on each profile; land on the directory."""
+        self._redirect("/profiles")
 
     def _serve_providers_page(self):
         """Server-rendered Providers page (?tab=health|config|routing|capabilities).

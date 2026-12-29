@@ -297,16 +297,12 @@ def render_profiles_page(config, engine=None, params=None) -> str:
                                          for n in names_for_status})
     agent_choices = sorted(agents)
     cards = groups['declared'] + groups['lcp_only']
-    prefixes = Counter(c['name'].split('-', 1)[0] for c in cards if '-' in c['name'])
+    # Group by what a profile is, never by an arbitrary name prefix: the
+    # directory shows two kinds (with an agent behind them, or gateway-only),
+    # and unclaimed agents stay in their own section below.
     families = {}
     for card in cards:
-        prefix, sep, _ = card['name'].partition('-')
-        if sep and prefixes[prefix] > 1:
-            label = prefix + '-'
-        elif card.get('agent'):
-            label = 'Agent-backed'
-        else:
-            label = 'Gateway-only'
+        label = 'Gateway profiles' if card.get('agent') else 'Gateway-only profiles'
         families.setdefault(label, []).append(card)
     crumbs = _crumbs(("Profiles", None))
     ctx = {"active_page": "profiles", "tab": tab, "params": params,
@@ -348,7 +344,7 @@ def render_alerts_page(config, engine=None) -> str:
 #: (see ``sections/sec_providers_script.html``) — so the tuple is the page's whole
 #: contract: tab id, label, and the sentence the page uses to say what it answers.
 PROVIDER_PANES = (
-    ("config", "Endpoints", "registered upstream endpoints, credentials, and declared models"),
+    ("config", "Registry", "registered upstream endpoints, credentials, and declared models"),
     ("health", "Health & Failovers", "live circuit-breaker health matrix and failover log"),
     ("capabilities", "Model Capabilities", "vision, thinking, and context flags per model"),
 )
@@ -778,7 +774,7 @@ def in_progress_payload(engine=None) -> dict:
 
     ``task`` is the joined conversation name — the closest thing the estate has
     to a human-readable answer for *what* a call is for. It is ``None`` when the
-    client sent no ``x-opencode-session`` header, and the page says "untagged"
+    client sent no session header, and the page says "untagged"
     rather than inventing a label.
     """
     from ..api import inflight as in_flight
@@ -913,7 +909,7 @@ def render_traffic_page(config, engine=None, params=None, headers=None) -> str:
     labels = {
         "conversations": "Live & Conversations",
         "requests": "Requests",
-        "decisions": "Routing log",
+        "decisions": "Routing decisions",
         "evidence": "Audit & Evidence",
     }
     ctx = {

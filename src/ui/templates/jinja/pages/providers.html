@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Providers · {{ pane_label | default('Endpoints') }} — LCP{% endblock %}
+{% block title %}Providers · {{ pane_label | default('Registry') }} — LCP{% endblock %}
 
 {% block head_extra %}
 {% include "sections/sec_providers_head.html" %}
@@ -12,7 +12,7 @@
 </p>
 
 <div class="page-tabs">
-  <a class="tab-btn{% if pane == 'config' %} active{% endif %}" href="/providers"{% if pane == 'config' %} aria-current="page"{% endif %}>Endpoints</a>
+  <a class="tab-btn{% if pane == 'config' %} active{% endif %}" href="/providers"{% if pane == 'config' %} aria-current="page"{% endif %}>Registry</a>
   <a class="tab-btn{% if pane == 'health' %} active{% endif %}" href="/providers?tab=health"{% if pane == 'health' %} aria-current="page"{% endif %}>Health &amp; Failovers</a>
   <a class="tab-btn{% if pane == 'capabilities' %} active{% endif %}" href="/providers?tab=capabilities"{% if pane == 'capabilities' %} aria-current="page"{% endif %}>Model Capabilities</a>
 </div>

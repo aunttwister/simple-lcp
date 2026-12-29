@@ -76,7 +76,7 @@
     <div class="set-aside">
       <h2>Gateway runtime</h2>
       <p>
-        Stream silence timeouts for failover recovery and background refresh cadence for provider balances.
+        Stream silence timeouts for failover recovery. Provider usage cache refresh lives in Spend.
       </p>
     </div>
     <div class="set-card">
@@ -94,27 +94,9 @@
         </div>
         <div class="set-foot-meta" id="relayOverrides" style="margin-top:-0.5rem"></div>
         <div class="set-foot-meta" id="relayStatus" role="status" aria-live="polite" style="display:none"></div>
-
-        <hr class="set-divider">
-
-        <div class="set-row">
-          <div class="set-row-label">
-            <b>Usage scrape refresh interval</b>
-            <span>Background worker polls provider balances and quotas so pages stay instant.</span>
-          </div>
-          <div class="sc-form-row">
-            <input id="setCacheTtl" type="number" min="1" max="1440" step="1" style="width:6.5rem" autocomplete="off" aria-label="Refresh interval in minutes">
-            <span class="muted" style="font-size:0.78rem">min</span>
-            <button type="button" class="btn btn-primary btn-sm" id="setCacheSave">Save</button>
-          </div>
-        </div>
       </div>
       <div class="set-card-foot">
-        <span class="set-foot-meta" id="setCacheStatus" role="status" aria-live="polite">Per-provider timeout overrides live under Providers.</span>
-        <div class="set-foot-actions">
-          <button type="button" class="btn btn-outline btn-sm" id="setCacheRefresh">Refresh cache now</button>
-          <button type="button" class="btn btn-outline btn-sm" id="setCacheClear">Clear cache</button>
-        </div>
+        <span class="set-foot-meta">Provider usage cache refresh lives in <a href="/spend">Spend &rsaquo; Usage</a>.</span>
       </div>
     </div>
   </section>

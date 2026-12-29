@@ -62,6 +62,13 @@ function closeSidebar() {
         if (count > 0) {
           badge.textContent = count;
           badge.style.display = 'inline-block';
+          badge.title = count + ' active alerts — open Alerts';
+          badge.style.cursor = 'pointer';
+          badge.onclick = function (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            window.location.href = '/spend?tab=alerts';
+          };
         } else {
           badge.style.display = 'none';
         }

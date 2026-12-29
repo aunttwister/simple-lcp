@@ -121,41 +121,6 @@
   });
   loadRelay();
 
-  // ── Usage scrape cache ──
-  var ttlIn = document.getElementById('setCacheTtl');
-  var cSt = document.getElementById('setCacheStatus');
-  fetch('/api/settings', {credentials: 'same-origin'}).then(function (r) { return r.json(); })
-    .then(function (d) {
-      var sec = (d && d.settings && d.settings.cost_cache_default_ttl) || (d && d.default_ttl_seconds) || 900;
-      if (ttlIn) ttlIn.value = Math.max(1, Math.round(Number(sec) / 60));
-    }).catch(function () { if (ttlIn) ttlIn.value = 15; });
-
-  var saveCacheBtn = document.getElementById('setCacheSave');
-  if (saveCacheBtn) saveCacheBtn.addEventListener('click', function () {
-    var mins = parseInt(ttlIn.value, 10) || 15;
-    cSt.textContent = 'Saving…';
-    api('POST', '/api/settings', { cost_cache_default_ttl: mins * 60 }).then(function (d) {
-      cSt.textContent = (d && d.error) ? d.error : ('Refresh interval saved (' + mins + ' min).');
-      cSt.style.color = (d && d.error) ? 'hsl(var(--red-fg))' : 'hsl(var(--green-fg))';
-    }).catch(function () { cSt.textContent = 'Save failed.'; });
-  });
-  var refBtn = document.getElementById('setCacheRefresh');
-  if (refBtn) refBtn.addEventListener('click', function () {
-    cSt.textContent = 'Refreshing…';
-    api('POST', '/api/settings/cache/refresh', {}).then(function () {
-      cSt.textContent = 'Background cache refresh queued.';
-      cSt.style.color = 'hsl(var(--green-fg))';
-    }).catch(function () { cSt.textContent = 'Refresh failed.'; });
-  });
-  var clrBtn = document.getElementById('setCacheClear');
-  if (clrBtn) clrBtn.addEventListener('click', function () {
-    cSt.textContent = 'Clearing…';
-    api('POST', '/api/settings/cache/clear', {}).then(function () {
-      cSt.textContent = 'Usage cache cleared.';
-      cSt.style.color = 'hsl(var(--green-fg))';
-    }).catch(function () { cSt.textContent = 'Clear failed.'; });
-  });
-
   // ── Conversation titling ──
   var btn = document.getElementById('titlingSave');
   var status = document.getElementById('titlingStatus');

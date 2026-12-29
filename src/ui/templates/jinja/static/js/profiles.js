@@ -1,26 +1,17 @@
-var _addProfileMode = false;
-
-// M2d: `prefillAgent` is the uncovered Hermes profile the operator clicked, so the
+// M2d: `prefillAgent` is the uncovered agent profile the operator clicked, so the
 // create flow starts from the thing they picked rather than from an empty name.
 function openAddProfile(prefillAgent) {
-  _addProfileMode = true;
-  _editProfileName = '';
   _editProfileTools = [];
   _editProfileChain = [];
   _editProfileIntents = [];
   api('GET', '/api/providers').then(function(d) {
     _allProviders = d.providers || {};
-    _allChains = d.profile_chains || {};
     document.getElementById('pemProfileTitle').textContent = 'Add Profile';
     document.getElementById('pemNameRow').style.display = '';
     document.getElementById('pemName').value = '';
     document.getElementById('pemAuthRequired').checked = true;
     document.getElementById('pemDescription').value = '';
     document.getElementById('pemAuthLabel').textContent = 'API key required';
-    document.getElementById('pemBudgetAmount').value = '';
-    document.getElementById('pemBudgetAction').value = 'log';
-    document.getElementById('pemBudgetThresholds').value = '';
-    document.getElementById('pemBudgetSpend').value = '';
     document.getElementById('pemSaveStatus').textContent = '';
     document.getElementById('pemSaveBtn').textContent = 'Create Profile';
     document.getElementById('pemAgentProfile').value = prefillAgent || '';
@@ -55,12 +46,10 @@ function deleteProfile(name) {
   });
 }
 
-var _editProfileName = '';
 var _editProfileTools = [];
 var _editProfileChain = [];
 var _editProfileIntents = [];
 var _allProviders = {};
-var _allChains = {};
 
 // M2d: a profile's intents — what it is for. Free-text chips, because the labels
 // are the operator's own words ("code planning", "architecture planning") and the
@@ -120,45 +109,6 @@ function escHtml(s) {
   });
 }
 
-function editProfile(name) {
-  _addProfileMode = false;
-  _editProfileName = name;
-  api('GET', '/api/providers').then(function(d) {
-    _allProviders = d.providers || {};
-    _allChains = d.profile_chains || {};
-    _editProfileChain = JSON.parse(JSON.stringify(_allChains[name] || []));
-    api('GET', '/api/profiles').then(function(pd) {
-      var prof = (pd.profiles || {})[name] || {};
-      _editProfileTools = (prof.forbidden || []).slice();
-      _editProfileIntents = (prof.intents || []).slice();
-      document.getElementById('pemProfileTitle').textContent = 'Edit Profile: ' + name.toUpperCase();
-      document.getElementById('pemNameRow').style.display = 'none';
-      document.getElementById('pemDescription').value = prof.description || '';
-      document.getElementById('pemName').value = '';
-      document.getElementById('pemSaveBtn').textContent = 'Save';
-      var authReq = prof.auth_required !== false;
-      document.getElementById('pemAuthRequired').checked = authReq;
-      document.getElementById('pemAuthLabel').textContent = authReq ? 'API key required' : 'No key required (public)';
-      // The declared mapping wins; when there is none the derived proposal is
-      // shown, so confirming it is one Save rather than typing a name.
-      document.getElementById('pemAgentProfile').value = prof.agent_profile || prof.suggested_agent_profile || '';
-      document.getElementById('pemRoutingMode').value = prof.routing || '';
-      // M3: the gate round-trips like the other profile fields. Off is shown blank
-      // rather than as 0, so "unset" is visible instead of implied.
-      var gate = prof.intent_margin_gate;
-      document.getElementById('pemMarginGate').value =
-        (gate === null || gate === undefined || Number(gate) === 0) ? '' : gate;
-      onRoutingToggle();
-      renderPemTools();
-      renderPemChain();
-      renderPemIntents();
-      // Load profile budget
-      loadProfileBudget(name);
-      openDialog('profileEditModal');
-    });
-  });
-}
-
 function closeProfileEdit() {
   closeDialog('profileEditModal');
 }
@@ -207,14 +157,14 @@ function renderPemChain() {
       }
       html += '<li class="chain-item" data-idx="' + i + '">';
       html += '<span class="drag-handle">⋮⋮</span>';
-      html += '<select onchange="_editProfileChain[' + i + '].provider = this.value; var _pm = ((_allProviders[this.value] || {}).models || []); _editProfileChain[' + i + '].model = (_pm.length ? _pm[0] : _editProfileChain[' + i + '].model); renderPemChain();" style="background:hsl(var(--background));border:1px solid hsl(var(--card-border));border-radius:4px;color:hsl(var(--foreground));padding:0.125rem 0.375rem;font-size:0.6875rem">';
+      html += '<select class="form-select" onchange="_editProfileChain[' + i + '].provider = this.value; var _pm = ((_allProviders[this.value] || {}).models || []); _editProfileChain[' + i + '].model = (_pm.length ? _pm[0] : _editProfileChain[' + i + '].model); renderPemChain();">';
       provNames.forEach(function(pn) {
         var sel = s.provider === pn ? ' selected' : '';
         html += '<option value="' + pn + '"' + sel + '>' + pn + '</option>';
       });
       html += '</select>';
       var models = provModels;
-      html += '<select onchange="_editProfileChain[' + i + '].model = this.value" style="background:hsl(var(--background));border:1px solid hsl(var(--card-border));border-radius:4px;color:hsl(var(--foreground));padding:0.125rem 0.375rem;font-size:0.6875rem">';
+      html += '<select class="form-select" onchange="_editProfileChain[' + i + '].model = this.value">';
       models.forEach(function(m) {
         var sel = s.model === m ? ' selected' : '';
         html += '<option value="' + m + '"' + sel + '>' + m + '</option>';
@@ -265,105 +215,39 @@ function marginGateValue() {
 }
 
 function saveProfileEdit() {
+  // Creation only: editing a profile's chain, policy, and budget lives on its
+  // own tabs (/profiles/<name>), so the modal cannot drift or duplicate them.
   var statusEl = document.getElementById('pemSaveStatus');
   statusEl.textContent = 'Saving...';
   statusEl.style.color = 'hsl(var(--amber-fg))';
+  var name = document.getElementById('pemName').value.trim().toLowerCase();
+  if (!name) { statusEl.textContent = 'Enter a profile name'; statusEl.style.color = 'hsl(var(--red-fg))'; return; }
   var chain = _editProfileChain.map(function(s) {
-    var bu = '';
-    var old = _allChains[_editProfileName] || [];
-    old.forEach(function(o) {
-      if (o.provider === s.provider && o.model === s.model) bu = o.base_url || '';
-    });
-    return {provider: s.provider, model: s.model, base_url: bu};
+    return {provider: s.provider, model: s.model, base_url: ''};
   });
-
-  if (_addProfileMode) {
-    var name = document.getElementById('pemName').value.trim().toLowerCase();
-    if (!name) { statusEl.textContent = 'Enter a profile name'; statusEl.style.color = 'hsl(var(--red-fg))'; return; }
-    return api('POST', '/api/profiles', {
-      name: name,
-      agent_profile: document.getElementById('pemAgentProfile').value,
-      routing: document.getElementById('pemRoutingMode').value,
-      intents: _editProfileIntents,
-      intent_margin_gate: marginGateValue(),
-      description: document.getElementById('pemDescription').value.trim()
-    }).then(function(create) {
-      if (!create.ok) { statusEl.textContent = create.error || 'Create failed'; statusEl.style.color = 'hsl(var(--red-fg))'; return; }
-      _editProfileName = name;
-      return api('PUT', '/api/chains/' + name, {chain: chain}).then(function() {
-        return api('PUT', '/api/profiles/' + name, {
-          forbidden_tools: _editProfileTools,
-          description: document.getElementById('pemDescription').value.trim(),
-          auth_required: document.getElementById('pemAuthRequired').checked
-        });
+  return api('POST', '/api/profiles', {
+    name: name,
+    agent_profile: document.getElementById('pemAgentProfile').value,
+    routing: document.getElementById('pemRoutingMode').value,
+    intents: _editProfileIntents,
+    intent_margin_gate: marginGateValue(),
+    description: document.getElementById('pemDescription').value.trim()
+  }).then(function(create) {
+    if (!create.ok) { statusEl.textContent = create.error || 'Create failed'; statusEl.style.color = 'hsl(var(--red-fg))'; return; }
+    return api('PUT', '/api/chains/' + name, {chain: chain}).then(function() {
+      return api('PUT', '/api/profiles/' + name, {
+        forbidden_tools: _editProfileTools,
+        description: document.getElementById('pemDescription').value.trim(),
+        auth_required: document.getElementById('pemAuthRequired').checked
       });
-    }).then(function() {
-      statusEl.textContent = 'Profile created';
-      statusEl.style.color = 'hsl(var(--green-fg))';
-      setTimeout(function() { location.reload(); }, 800);
-    }).catch(function(e) {
-      statusEl.textContent = 'Create failed: ' + (e.message || e);
-      statusEl.style.color = 'hsl(var(--red-fg))';
     });
-  }
-
-  api('PUT', '/api/chains/' + _editProfileName, {chain: chain}).then(function(chainResult) {
-    return api('PUT', '/api/profiles/' + _editProfileName, {
-      forbidden_tools: _editProfileTools,
-      description: document.getElementById('pemDescription').value.trim(),
-      auth_required: document.getElementById('pemAuthRequired').checked,
-      agent_profile: document.getElementById('pemAgentProfile').value,
-      routing: document.getElementById('pemRoutingMode').value,
-      intents: _editProfileIntents,
-      intent_margin_gate: marginGateValue()
-    });
-  }).then(function(profResult) {
-    if (profResult && profResult.error) {
-      statusEl.textContent = 'Save failed: ' + profResult.error;
-      statusEl.style.color = 'hsl(var(--red-fg))';
-      return;
-    }
-    // Also save budget
-    var amt = document.getElementById('pemBudgetAmount').value;
-    var budgetPromise;
-    if (amt || amt === '0') {
-      budgetPromise = api('PUT', '/api/profiles/' + _editProfileName + '/budget', {
-        amount: parseFloat(amt) || 0,
-        action: document.getElementById('pemBudgetAction').value,
-        threshold_pct: document.getElementById('pemBudgetThresholds').value || '80',
-        period: 'monthly'
-      });
-    } else {
-      budgetPromise = Promise.resolve();
-    }
-    return budgetPromise.then(function() {
-      if (profResult.ok) {
-        statusEl.textContent = 'Saved';
-        statusEl.style.color = 'hsl(var(--green-fg))';
-        setTimeout(function() { location.reload(); }, 800);
-      } else {
-        statusEl.textContent = 'Save failed';
-        statusEl.style.color = 'hsl(var(--red-fg))';
-      }
-    });
+  }).then(function() {
+    statusEl.textContent = 'Profile created';
+    statusEl.style.color = 'hsl(var(--green-fg))';
+    setTimeout(function() { location.reload(); }, 800);
   }).catch(function(e) {
-    statusEl.textContent = 'Save failed: ' + (e.message || e);
+    statusEl.textContent = 'Create failed: ' + (e.message || e);
     statusEl.style.color = 'hsl(var(--red-fg))';
-  });
-}
-
-function loadProfileBudget(name) {
-  document.getElementById('pemBudgetAmount').value = '';
-  document.getElementById('pemBudgetSpend').value = '';
-  document.getElementById('pemBudgetAction').value = 'log';
-  document.getElementById('pemBudgetThresholds').value = '80';
-  api('GET', '/api/profiles/' + name + '/budget').then(function(d) {
-    if (d.budget) {
-      document.getElementById('pemBudgetAmount').value = d.budget.amount || 0;
-      document.getElementById('pemBudgetSpend').value = '$' + (d.budget.current_spend || 0).toFixed(2) + ' (' + d.budget.spend_pct + '%)';
-      document.getElementById('pemBudgetAction').value = d.budget.action || 'log';
-      document.getElementById('pemBudgetThresholds').value = d.budget.threshold_pct || '80';
-    }
   });
 }
 

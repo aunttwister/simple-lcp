@@ -2870,8 +2870,8 @@ def record_cost(engine, profile: str, model: str, provider: str, cost_info: dict
                 api_key_id: int | None = None) -> None:
     """Record cost data to SQLite and track against budgets.
 
-    ``conversation_id`` (optional): the client's real per-conversation id
-    (``x-opencode-session``). Stamped onto the new row AND the routing
+    ``conversation_id`` (optional): the resolved per-conversation id (client
+    session header, body key, or content anchor). Stamped onto the new row AND the routing
     decisions written during this call, so the unified Conversations view can
     group request + provider logs by conversation. NULL (no header present /
     legacy) is later covered by the deterministic burst backfill.

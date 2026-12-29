@@ -20,7 +20,7 @@ SECTIONS = ROOT / "src/ui/templates/jinja/sections"
 
 #: Panels that poll a live endpoint (the log table's 1 s clock is separate).
 POLLING_FILES = (
-    "providers-health.js", "providers-routing.js", "sidebar.js",
+    "providers-health.js", "sidebar.js",
     "usage.js", "header-status.js",
 )
 
@@ -52,7 +52,6 @@ def test_each_panel_still_polls_on_the_original_interval():
     """The gate must not have changed how often a visible panel refreshes."""
     expect = {
         "providers-health.js": ["everyVisible(10000", "everyVisible(15000"],
-        "providers-routing.js": ["everyVisible(15000", "everyVisible(60000"],
         "sidebar.js": ["everyVisible(15000"],
         "usage.js": ["everyVisible(15000"],
         "header-status.js": ["everyVisible(15000"],

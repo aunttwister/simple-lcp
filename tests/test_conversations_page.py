@@ -272,8 +272,8 @@ class TestRetiredRealm:
         path = os.path.join(os.path.dirname(__file__), "..", "src", "ui",
                             "templates", "jinja", "sections", "sec_logs.html")
         body = open(path, encoding="utf-8").read()
-        assert "tab_link('conversations'" not in body
-        assert "tab_link('requests'" in body
+        assert "tab_link(" not in body
+        assert "/activity?tab=logs" not in body
 
     def test_the_logs_view_default_is_not_the_retired_realm(self):
         from src.ui.pages import _logs_view

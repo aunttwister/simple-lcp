@@ -135,7 +135,6 @@ def _resolve_pricing(config, provider: str, model: str) -> dict | None:
 
 
 #: Headers a client uses to declare that it is an autonomous agent rather than a person.
-#: Sent by the Hermes fleet (see `model.default_headers` in each profile's config.yaml).
 AGENT_GENERATED_HEADER = "X-Agent-Generated"
 AGENT_IDENTITY_HEADER = "X-Agent-Identity"
 
@@ -936,6 +935,14 @@ class LCPHandler(
             # step can serve it. Non-streaming was never profile-gated (bounded by
             # per-step timeouts) and is unchanged.
 
+            # Harness-agnostic conversation identity: an explicit session header
+            # (x-opencode-session, x-session-id, x-conversation-id, ...), a
+            # body-level conversation key, or the stored message history when the
+            # client sends none. Resolved once and reused by the in-flight view,
+            # cost ledger, and transcript capture.
+            conversation_id = conv_store.resolve_conversation_id(
+                self.headers, body=body, profile=profile)
+
             # Register the request as in-flight. The `requests` table gains
             # its row only in record_cost(), after the reply has left, so a
             # call that is still running is visible nowhere else. Cleared in
@@ -946,7 +953,7 @@ class LCPHandler(
                 primary_step["provider"],
                 prompt_tokens=estimation.get("input_tokens", 0),
                 stream=bool(body.get("stream", False)),
-                conversation_id=self.headers.get("x-opencode-session"),
+                conversation_id=conversation_id,
                 tools=len(body.get("tools") or []),
             )
 
@@ -961,18 +968,6 @@ class LCPHandler(
 
             streaming = body.get("stream", False)
 
-            # The client's per-conversation id, when it sends one. Hermes attaches
-            # its agent session id to every LCP request (see the `lcp` user
-            # provider plugin), so agent traffic is identified; other clients may
-            # still omit it.
-            #
-            # This MUST be bound before the accounting calls below: they read
-            # `conversation_id`, and the ternary they used only evaluated that name
-            # when the header was present — so the undefined name stayed latent
-            # while no client sent the header, then raised NameError for every
-            # identified request and silently dropped its cost row.
-            conversation_id = self.headers.get("x-opencode-session")
-
             # Who drove this request, as the caller declares it (alembic 027). Three
             # states, deliberately: a declared agent (1), a caller that says it is not
             # (0), and a caller that said nothing (None) — an unlabelled request must not
@@ -981,7 +976,8 @@ class LCPHandler(
             agent_generated, agent_identity = _caller_provenance(self.headers)
 
             # Outbound requests must always carry a stable per-conversation header
-            # (`x-opencode-session`); fall back to a per-profile id.
+            # (`x-opencode-session`); fall back to a per-profile id for headerless
+            # clients with no messages to anchor by.
             session_id = conversation_id or f"lcp-{profile}"
 
             # Try provider chain
