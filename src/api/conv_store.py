@@ -293,6 +293,62 @@ def _decode_stored_rows(con: sqlite3.Connection, conversation_id: str,
         raise
 
 
+def _canonical_tool_calls(value: Any) -> Optional[str]:
+    """Semantic identity form for tool_calls, for hash matching only.
+
+    ``function.arguments`` is a JSON string whose whitespace/key order differs
+    between a streamed reply and the client's next request (OMP stores compact
+    arguments; the stream extractor preserves pretty JSON). Serialising the
+    canonical structure lets both forms hash to the same key without rewriting
+    the stored, lossless text.
+    """
+    if value is None:
+        return None
+    try:
+        parsed = json.loads(value) if isinstance(value, str) else value
+    except (TypeError, ValueError):
+        return value if isinstance(value, str) else None
+    if not isinstance(parsed, list):
+        return None
+    out = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function") if isinstance(item.get("function"), dict) else {}
+        args = fn.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.dumps(json.loads(args), ensure_ascii=False,
+                                  sort_keys=True, separators=(",", ":"))
+            except (TypeError, ValueError):
+                pass
+        elif args is not None:
+            args = json.dumps(args, ensure_ascii=False, sort_keys=True,
+                              separators=(",", ":"))
+        out.append({
+            "id": item.get("id"),
+            "type": item.get("type") or "function",
+            "function": {
+                "name": fn.get("name") or item.get("name"),
+                "arguments": args,
+            },
+        })
+    return json.dumps(out, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"))
+
+
+def _hash_variants(role: Any, content: Any, tool_name: Any,
+                   tool_call_id: Any, tool_calls: Any,
+                   reasoning: Any) -> set[str]:
+    variants = {_hash_fields(role, content, tool_name, tool_call_id,
+                             tool_calls, reasoning)}
+    canonical = _canonical_tool_calls(tool_calls)
+    if canonical is not None and canonical != tool_calls:
+        variants.add(_hash_fields(role, content, tool_name, tool_call_id,
+                                  canonical, reasoning))
+    return variants
+
+
 def _message_keys(row: dict[str, Any], *, incoming: bool) -> set[str]:
     """Every hash under which a row can match, across hash generations.
 
@@ -316,23 +372,23 @@ def _message_keys(row: dict[str, Any], *, incoming: bool) -> set[str]:
     raw_hash = row.get("msg_hash")
     if raw_hash:
         keys.add(raw_hash)
-    base = _hash_fields(role, content, tool_name, tool_call_id,
-                        tool_calls, reasoning)
+    variants = _hash_variants(role, content, tool_name, tool_call_id,
+                              tool_calls, reasoning)
     if incoming:
-        keys.add(base)
+        keys.update(variants)
         if role == "tool":
-            keys.add(_hash_fields(role, content, None, tool_call_id,
-                                  tool_calls, reasoning))
+            keys.update(_hash_variants(role, content, None, tool_call_id,
+                                       tool_calls, reasoning))
         return keys
 
     content_len = row.get("content_len")
     truncated = bool(row.get("truncated")) or (
         isinstance(content_len, int) and content_len > len(content))
     if not truncated:
-        keys.add(base)
+        keys.update(variants)
         if role == "tool":
-            keys.add(_hash_fields(role, content, None, tool_call_id,
-                                  tool_calls, reasoning))
+            keys.update(_hash_variants(role, content, None, tool_call_id,
+                                       tool_calls, reasoning))
         return keys
 
     # A truncated row stores only the prefix. Historical rows hashed that
@@ -341,10 +397,11 @@ def _message_keys(row: dict[str, Any], *, incoming: bool) -> set[str]:
     # hash already separates bodies that share a prefix. Add prefix variants
     # only when the stored raw hash is one of them (or absent), otherwise two
     # long bodies with the same prefix would collide again.
-    prefix_variants = {base}
+    prefix_variants = set(variants)
     if role == "tool":
-        prefix_variants.add(_hash_fields(role, content, None, tool_call_id,
-                                         tool_calls, reasoning))
+        prefix_variants.update(_hash_variants(role, content, None,
+                                              tool_call_id, tool_calls,
+                                              reasoning))
     legacy_prefix = _hash_fields(role, content, tool_name, tool_call_id)
     prefix_variants.add(legacy_prefix)
     if role == "tool":
@@ -1008,6 +1065,33 @@ def _extract_messages(body: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+_EPHEMERAL_SIDECHANNEL_MARKERS = (
+    "Ephemeral side-channel turn; reuses current conversation context.",
+    "<composer-prediction>",
+    "Predict the user's next message in this conversation.",
+)
+
+
+def _is_ephemeral_side_channel(messages: Iterable[dict[str, Any]]) -> bool:
+    """True for harness prompt-cache / prediction turns on the same session.
+
+    OMP runs ephemeral turns (composer prediction, recap) through the same
+    endpoint and session header, appending synthetic user messages and an
+    assistant prediction. Those are not part of the conversation transcript.
+    """
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, list):
+            text = "".join(
+                p.get("text", "") for p in content
+                if isinstance(p, dict) and p.get("type") == "text")
+        else:
+            text = content if isinstance(content, str) else ""
+        if any(marker in text for marker in _EPHEMERAL_SIDECHANNEL_MARKERS):
+            return True
+    return False
+
+
 def _dump(value: Any) -> str:
     import json
     try:
@@ -1220,6 +1304,8 @@ def capture_request(conversation_id: Optional[str], body: dict[str, Any],
                 turn["tool_calls"] = reply_tool_calls
             messages.append(turn)
         if not messages:
+            return 0
+        if _is_ephemeral_side_channel(messages):
             return 0
         for m in messages:
             m.setdefault("ts", ts)
