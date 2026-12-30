@@ -143,3 +143,25 @@ def test_marker_in_older_history_does_not_skip_capture(store):
         {"role": "user", "content": "normal follow-up"}]}
     assert conv_store.capture_request("c1", body, reply="answer") > 0
     assert conv_store.read_messages("c1")[-1]["content"] == "answer"
+
+
+def test_polluted_stored_order_does_not_reappend_history(store):
+    """Stored rows left out of order by earlier capture distortion must still match."""
+    stored = [
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "a2"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+    ]
+    assert conv_store.append_messages("c1", stored, origin="capture") == 6
+    incoming = [
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "a2"},
+        {"role": "user", "content": "u3"},
+    ]
+    assert conv_store.append_messages("c1", incoming, origin="capture") == 1
+    assert conv_store.read_messages("c1")[-1]["content"] == "u3"

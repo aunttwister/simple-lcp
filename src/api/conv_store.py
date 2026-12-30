@@ -34,7 +34,6 @@ showing a shortened body.
 
 from __future__ import annotations
 
-import bisect
 import hashlib
 import json
 import sqlite3
@@ -432,36 +431,34 @@ def _suffix_prefix_overlap(stored_keys: list[set[str]],
     return 0
 
 
-def _ordered_surplus(stored_keys: list[set[str]],
-                     incoming: list[dict[str, Any]],
-                     incoming_keys: list[set[str]]) -> list[dict[str, Any]]:
-    """Incoming rows not already represented in stored order.
+def _multiset_surplus(stored_keys: list[set[str]],
+                      incoming: list[dict[str, Any]],
+                      incoming_keys: list[set[str]]) -> list[dict[str, Any]]:
+    """Incoming rows whose multiplicity exceeds the stored conversation.
 
-    Greedy order-preserving matching: each incoming row claims the earliest
-    still-unclaimed stored row after the previous match. Repeats consume one
-    stored copy each; order changes are not hidden by counts.
+    Order-independent on purpose: historical capture distortion left stored
+    rows out of canonical order (and with replay duplicates). Each incoming
+    row consumes one unused stored row; genuine repeats still append once the
+    stored copies are exhausted.
     """
     index: dict[str, list[int]] = {}
     for pos, keys in enumerate(stored_keys):
         for key in keys:
             index.setdefault(key, []).append(pos)
-    pointer = 0
+    used: set[int] = set()
     surplus: list[dict[str, Any]] = []
     for row, keys in zip(incoming, incoming_keys):
         best = None
         for key in keys:
-            positions = index.get(key)
-            if not positions:
-                continue
-            j = bisect.bisect_left(positions, pointer)
-            if j < len(positions):
-                p = positions[j]
-                if best is None or p < best:
-                    best = p
+            for p in index.get(key, ()):
+                if p not in used:
+                    if best is None or p < best:
+                        best = p
+                    break
         if best is None:
             surplus.append(row)
         else:
-            pointer = best + 1
+            used.add(best)
     return surplus
 
 
@@ -600,10 +597,10 @@ def append_messages(conversation_id: str, messages: Iterable[dict[str, Any]],
         incoming_keys = [_message_keys(m, incoming=True) for m in prepared]
 
         overlap = _suffix_prefix_overlap(stored_keys, incoming_keys)
-        if overlap:
-            surplus = list(prepared[overlap:])
+        if overlap and overlap == len(incoming_keys):
+            surplus = []
         else:
-            surplus = _ordered_surplus(stored_keys, prepared, incoming_keys)
+            surplus = _multiset_surplus(stored_keys, prepared, incoming_keys)
         if not surplus:
             con.commit()
             return 0
