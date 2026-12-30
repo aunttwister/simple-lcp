@@ -16,6 +16,8 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, TypeVar
 
+from sqlalchemy.exc import OperationalError as SAOperationalError
+
 from .capabilities import prepare_body
 from .circuit_breaker import get_circuit_breaker
 from .cost_plugins import get_registry
@@ -2853,6 +2855,43 @@ def _stamp_identity(provider: str, model: str, at: str, engine=None) -> dict:
             "unresolved_reason": None}
 
 
+def _record_write_retry_settings() -> tuple[int, int]:
+    """Bounded retry policy for request accounting under SQLite write locks."""
+    try:
+        attempts = int(os.environ.get("LCP_DB_WRITE_RETRIES", "5"))
+    except ValueError:
+        attempts = 5
+    try:
+        backoff_ms = int(os.environ.get("LCP_DB_WRITE_BACKOFF_MS", "200"))
+    except ValueError:
+        backoff_ms = 200
+    return max(1, min(attempts, 20)), max(0, min(backoff_ms, 5000))
+
+
+def _is_locked_db_error(exc: Exception) -> bool:
+    orig = getattr(exc, "orig", exc)
+    return isinstance(orig, Exception) and "locked" in str(orig).lower()
+
+
+def _insert_request_with_retry(session, make_request, *, profile, provider):
+    attempts, backoff_ms = _record_write_retry_settings()
+    for attempt in range(attempts):
+        req = make_request()
+        try:
+            session.add(req)
+            session.commit()
+            return req
+        except SAOperationalError as exc:
+            session.rollback()
+            if not _is_locked_db_error(exc) or attempt == attempts - 1:
+                raise
+            delay_ms = min(backoff_ms * (2 ** attempt), 5000)
+            logger.warning("cost_record_retry", profile=profile,
+                           provider=provider, attempt=attempt + 1,
+                           delay_ms=delay_ms, error=str(exc)[:200])
+            if delay_ms:
+                time.sleep(delay_ms / 1000.0)
+    raise RuntimeError("unreachable")
 def _engine_db_path(engine) -> "str | None":
     """The file behind a SQLAlchemy engine, so identity is read from its own database."""
     try:
@@ -2899,30 +2938,31 @@ def record_cost(engine, profile: str, model: str, provider: str, cost_info: dict
 
     rid = None
     with get_session(engine) as session:
-        req = RequestModel(
-            timestamp=ts,
-            profile=profile,
-            model=model,
-            provider=provider,
-            prompt_tokens=cost_info.get("prompt_tokens", 0),
-            completion_tokens=cost_info.get("completion_tokens", 0),
-            cache_hit_tokens=cost_info.get("cache_hit_tokens", 0),
-            cache_miss_tokens=cost_info.get("cache_miss_tokens", 0),
-            cost=cost,
-            latency_ms=cost_info.get("latency_ms", 0),
-            success=1 if success else 0,
-            error_type=error_type,
-            error_detail=error_detail,
-            tools_blocked=",".join(tools_blocked) if tools_blocked else None,
-            deployment_id=identity["deployment_id"],
-            release_id=identity["release_id"],
-            registry_version=identity["registry_version"],
-            agent_generated=generated_flag,
-            agent_identity=(agent_identity or None),
-            api_key_id=api_key_id,
-        )
-        session.add(req)
-        session.commit()
+        def _make_request():
+            return RequestModel(
+                timestamp=ts,
+                profile=profile,
+                model=model,
+                provider=provider,
+                prompt_tokens=cost_info.get("prompt_tokens", 0),
+                completion_tokens=cost_info.get("completion_tokens", 0),
+                cache_hit_tokens=cost_info.get("cache_hit_tokens", 0),
+                cache_miss_tokens=cost_info.get("cache_miss_tokens", 0),
+                cost=cost,
+                latency_ms=cost_info.get("latency_ms", 0),
+                success=1 if success else 0,
+                error_type=error_type,
+                error_detail=error_detail,
+                tools_blocked=",".join(tools_blocked) if tools_blocked else None,
+                deployment_id=identity["deployment_id"],
+                release_id=identity["release_id"],
+                registry_version=identity["registry_version"],
+                agent_generated=generated_flag,
+                agent_identity=(agent_identity or None),
+                api_key_id=api_key_id,
+            )
+        req = _insert_request_with_retry(
+            session, _make_request, profile=profile, provider=provider)
         rid = req.id
 
     # Stamp the conversation correlation id (client's real session header) onto
@@ -2931,7 +2971,6 @@ def record_cost(engine, profile: str, model: str, provider: str, cost_info: dict
     if conversation_id and rid is not None:
         try:
             from .work_conversations import stamp_new
-            ts = req.timestamp
             stamp_new(request_id=rid, conversation_id=conversation_id,
                       profile=profile, ts=ts)
         except Exception:  # noqa: BLE001
