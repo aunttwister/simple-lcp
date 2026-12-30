@@ -19,11 +19,12 @@ Two writers feed one table:
 * the live capture appends the messages of each request as it is served, with
   ``origin='capture'``.
 
-Both go through :func:`append_messages`, which is **positional and idempotent**:
-it compares the incoming sequence against what is stored and appends only the
-suffix that is not already there. Re-running the migration therefore adds nothing
-the second time, and the next request of a live conversation adds only its new
-turns — no duplicated transcripts.
+Both go through :func:`append_messages`, which matches **ordered histories** and
+is idempotent: it aligns the incoming sequence with what is stored (including
+windows, compaction and repeated turns) and appends only turns not already
+represented in order. Re-running the migration therefore adds nothing the second
+time, and the next request of a live conversation adds only its new turns — no
+duplicated transcripts.
 
 Content is capped at :data:`MESSAGE_CAP` per message. ``content_len`` always
 records the true length and ``truncated`` flags the row, so a capped row stays
@@ -33,11 +34,11 @@ showing a shortened body.
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import sqlite3
 import uuid
-from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
@@ -157,6 +158,7 @@ def ensure_store() -> None:
     try:
         con.execute(_CONV_MESSAGES_DDL)
         con.execute(_ANCHOR_DDL)
+        _payloads().ensure_payload_schema(con)
         con.commit()
     finally:
         con.close()
@@ -186,20 +188,224 @@ def _ensure_rollup_columns() -> None:
         con.close()
 
 
-def content_hash(role: Optional[str], content: Optional[str],
-                 tool_name: Optional[str] = None,
-                 tool_call_id: Optional[str] = None) -> str:
-    """Identity of a message within its conversation: role + body + tool linkage.
+def _canonical_tool_calls(value: Any) -> Optional[str]:
+    """Stable text of a ``tool_calls`` value for hashing/matching.
 
-    Deliberately over the *full* body, not a prefix: two tool results can share a
-    long header and differ only at the end, and deduping those would corrupt the
-    transcript.
+    Lists and their serialised JSON form have to identify the same turn; a dict
+    key order must not manufacture a different message. ``None``, an empty list
+    and ``"[]"`` all mean "no calls".
     """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            return value or None
+    if value is None or value == [] or value == {} or value == "":
+        return None
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                          separators=(",", ":"))
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _canonical_reasoning(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    text = value if isinstance(value, str) else str(value)
+    return text if text != "" else None
+
+
+def _hash_fields(role: Optional[str], content: Optional[str],
+                 tool_name: Optional[str], tool_call_id: Optional[str],
+                 tool_calls: Any = None, reasoning: Any = None) -> str:
     h = hashlib.sha1()
     for part in (role or "", content or "", tool_name or "", tool_call_id or ""):
         h.update(part.encode("utf-8", "replace"))
         h.update(b"\x00")
+    calls = _canonical_tool_calls(tool_calls)
+    if calls is not None:
+        h.update(b"\x01tool_calls\x00")
+        h.update(calls.encode("utf-8", "replace"))
+        h.update(b"\x00")
+    reasoning_text = _canonical_reasoning(reasoning)
+    if reasoning_text is not None:
+        h.update(b"\x01reasoning\x00")
+        h.update(reasoning_text.encode("utf-8", "replace"))
+        h.update(b"\x00")
     return h.hexdigest()
+
+
+def content_hash(role: Optional[str], content: Optional[str],
+                 tool_name: Optional[str] = None,
+                 tool_call_id: Optional[str] = None, *,
+                 tool_calls: Any = None,
+                 reasoning: Any = None) -> str:
+    """Identity of a message within its conversation.
+
+    Role, body, tool linkage, tool calls and reasoning all participate. A
+    message with neither calls nor reasoning hashes exactly as it did before
+    those fields were included, so existing rows keep matching. The body hashed
+    by callers is the full body (``_prepare`` hashes before applying the storage
+    cap), so two long bodies sharing a prefix stay distinct.
+    """
+    return _hash_fields(role, content, tool_name, tool_call_id,
+                        tool_calls=tool_calls, reasoning=reasoning)
+
+
+def _payloads():
+    """The payload side-table module (imported lazily to keep legacy light)."""
+    from . import conv_payloads
+    return conv_payloads
+
+
+def _decode_stored_rows(con: sqlite3.Connection, conversation_id: str,
+                        rows: Iterable[Any], *, matching: bool = False
+                        ) -> list[dict[str, Any]]:
+    raw = [dict(r) for r in rows]
+    if not raw:
+        return raw
+    payloads = _payloads()
+    if matching:
+        mode = payloads.mode()
+        if mode == "dual":
+            # Dual keeps every inline field equal to its ref, so matching can
+            # read inline without inflating every row on each capture.
+            return raw
+        if mode == "legacy":
+            if not con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='conv_payload_refs'").fetchone():
+                return raw
+            if not con.execute(
+                "SELECT 1 FROM conv_payload_refs WHERE conversation_id=? LIMIT 1",
+                (conversation_id,)).fetchone():
+                return raw
+    try:
+        return payloads.decode_message_rows(con, conversation_id, raw)
+    except sqlite3.OperationalError as exc:
+        # A pre-payload database (tests / rolled-back schema) still has legacy
+        # inline fields; only an absent side table falls back, never corruption.
+        if "no such table" in str(exc) and "conv_payload" in str(exc):
+            return raw
+        raise
+
+
+def _message_keys(row: dict[str, Any], *, incoming: bool) -> set[str]:
+    """Every hash under which a row can match, across hash generations.
+
+    Raw stored hashes are kept alongside hashes recomputed from the row's
+    fields: historical rows hashed over a capped prefix or before ``tool_calls``
+    and ``reasoning`` participated, and tool-name enrichment changed a stored
+    row's name without rewriting its source hash. Tool rows ignore ``tool_name``
+    for matching because the name is enriched metadata, not message identity.
+    """
+    role = row.get("role")
+    content = row.get("content")
+    if content is None:
+        content = ""
+    elif not isinstance(content, str):
+        content = str(content)
+    tool_name = row.get("tool_name")
+    tool_call_id = row.get("tool_call_id")
+    tool_calls = row.get("tool_calls")
+    reasoning = row.get("reasoning")
+    keys: set[str] = set()
+    raw_hash = row.get("msg_hash")
+    if raw_hash:
+        keys.add(raw_hash)
+    base = _hash_fields(role, content, tool_name, tool_call_id,
+                        tool_calls, reasoning)
+    if incoming:
+        keys.add(base)
+        if role == "tool":
+            keys.add(_hash_fields(role, content, None, tool_call_id,
+                                  tool_calls, reasoning))
+        return keys
+
+    content_len = row.get("content_len")
+    truncated = bool(row.get("truncated")) or (
+        isinstance(content_len, int) and content_len > len(content))
+    if not truncated:
+        keys.add(base)
+        if role == "tool":
+            keys.add(_hash_fields(role, content, None, tool_call_id,
+                                  tool_calls, reasoning))
+        return keys
+
+    # A truncated row stores only the prefix. Historical rows hashed that
+    # prefix (with or without tool-name enrichment, with or without calls and
+    # reasoning in the hash); current rows hash the full body, so their raw
+    # hash already separates bodies that share a prefix. Add prefix variants
+    # only when the stored raw hash is one of them (or absent), otherwise two
+    # long bodies with the same prefix would collide again.
+    prefix_variants = {base}
+    if role == "tool":
+        prefix_variants.add(_hash_fields(role, content, None, tool_call_id,
+                                         tool_calls, reasoning))
+    legacy_prefix = _hash_fields(role, content, tool_name, tool_call_id)
+    prefix_variants.add(legacy_prefix)
+    if role == "tool":
+        prefix_variants.add(_hash_fields(role, content, None, tool_call_id))
+    if raw_hash is None or raw_hash in prefix_variants:
+        keys.update(prefix_variants)
+    return keys
+
+
+def _keys_match(a: set[str], b: set[str]) -> bool:
+    return not a.isdisjoint(b)
+
+
+def _suffix_prefix_overlap(stored_keys: list[set[str]],
+                           incoming_keys: list[set[str]]) -> int:
+    ns, ni = len(stored_keys), len(incoming_keys)
+    if not ns or not ni:
+        return 0
+    start = max(0, ns - ni)
+    first = incoming_keys[0]
+    for p in range(start, ns):
+        if not _keys_match(stored_keys[p], first):
+            continue
+        k = ns - p
+        if all(_keys_match(stored_keys[p + j], incoming_keys[j])
+               for j in range(1, k)):
+            return k
+    return 0
+
+
+def _ordered_surplus(stored_keys: list[set[str]],
+                     incoming: list[dict[str, Any]],
+                     incoming_keys: list[set[str]]) -> list[dict[str, Any]]:
+    """Incoming rows not already represented in stored order.
+
+    Greedy order-preserving matching: each incoming row claims the earliest
+    still-unclaimed stored row after the previous match. Repeats consume one
+    stored copy each; order changes are not hidden by counts.
+    """
+    index: dict[str, list[int]] = {}
+    for pos, keys in enumerate(stored_keys):
+        for key in keys:
+            index.setdefault(key, []).append(pos)
+    pointer = 0
+    surplus: list[dict[str, Any]] = []
+    for row, keys in zip(incoming, incoming_keys):
+        best = None
+        for key in keys:
+            positions = index.get(key)
+            if not positions:
+                continue
+            j = bisect.bisect_left(positions, pointer)
+            if j < len(positions):
+                p = positions[j]
+                if best is None or p < best:
+                    best = p
+        if best is None:
+            surplus.append(row)
+        else:
+            pointer = best + 1
+    return surplus
 
 
 def _tool_name_lookup(messages: Iterable[dict[str, Any]]) -> dict[str, str]:
@@ -248,6 +454,7 @@ def _prepare(message: dict[str, Any],
     raw = message.get("content")
     body = raw if isinstance(raw, str) else ("" if raw is None else str(raw))
     true_len = len(body)
+    full_body = body
     truncated = true_len > MESSAGE_CAP
     if truncated:
         body = body[:MESSAGE_CAP]
@@ -267,6 +474,7 @@ def _prepare(message: dict[str, Any],
     tool_calls = message.get("tool_calls")
     if not isinstance(tool_calls, str):
         tool_calls = _dump(tool_calls) if tool_calls else None
+    reasoning = message.get("reasoning")
     return {
         "role": role,
         "content": body,
@@ -275,11 +483,14 @@ def _prepare(message: dict[str, Any],
         "tool_name": tool_name,
         "tool_call_id": tool_call_id,
         "tool_calls": tool_calls or None,
-        "reasoning": message.get("reasoning"),
+        "reasoning": reasoning,
         "ts": message.get("ts"),
         "active": int(message.get("active", 1) or 0),
         "compacted": int(message.get("compacted", 0) or 0),
-        "msg_hash": content_hash(role, body, tool_name, tool_call_id),
+        # Hash the FULL body before the storage cap: two bodies that share their
+        # first MESSAGE_CAP characters still differ only at the end.
+        "msg_hash": content_hash(role, full_body, tool_name, tool_call_id,
+                                 tool_calls=tool_calls, reasoning=reasoning),
     }
 
 
@@ -292,60 +503,74 @@ def append_messages(conversation_id: str, messages: Iterable[dict[str, Any]],
     Returns the number of rows actually written, so a caller can tell "imported"
     from "already present" without re-reading.
 
-    Dedup is by MULTISET, not by position. The incoming hashes are counted, the
-    stored hashes are counted, and only the surplus — ``incoming_count -
-    stored_count`` copies of each message — is appended, in incoming order.
+    Dedup matches ORDERED histories, not counts. A stored suffix that equals the
+    incoming prefix (a full-history continuation, a compacted tail, or a client
+    window) anchors the replay and only the new suffix is appended. If no such
+    alignment exists, the incoming sequence is matched greedily in order against
+    the stored rows so middle compaction and changed turns append only what is
+    new, while repeated identical turns keep their multiplicity.
 
-    Positional (longest-common-prefix) dedup assumed the incoming list is an
-    append-only continuation of what is stored. That holds for a re-import of an
-    unchanged session, but not for the live capture path: `capture_request` sends
-    the client's full history, and the client COMPACTS. A compaction removes
-    messages from the middle, so the incoming list diverges from the stored one
-    early, the prefix stops at the first divergence, and everything after it is
-    appended again — history that was already stored. Measured in prod: one
-    conversation held 193,930 rows for 57 distinct user messages, and a single
-    tool_call_id was stored 222 times. Total 3.55M rows for 629 live conversations.
-
-    Counting per hash is order-independent, so compaction cannot defeat it, and it
-    still preserves legitimate repeats: an identical "ok" sent twice is stored
-    twice, because the count is compared, not membership.
+    The read and write run in one ``BEGIN IMMEDIATE`` transaction so concurrent
+    writers serialize and cannot both claim the same ``seq``. In dual/compressed
+    modes payload refs are written on the same connection after ``INSERT`` and
+    before ``commit`` — any payload failure rolls the whole batch back.
     """
     if prepared is None:
-        _tool_names = _tool_name_lookup(messages)
-        prepared = [_prepare(m, _tool_names) for m in messages]
+        message_list = list(messages)
+        _tool_names = _tool_name_lookup(message_list)
+        prepared = [_prepare(m, _tool_names) for m in message_list]
     if not prepared:
         return 0
 
     own = con is None
     if own:
         con = _connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+        except Exception:
+            con.close()
+            raise
     try:
-        stored = con.execute(
-            "SELECT msg_hash FROM conv_messages WHERE conversation_id=? ORDER BY seq",
+        stored_raw = [dict(r) for r in con.execute(
+            "SELECT seq, role, content, content_len, truncated, tool_name, "
+            "       tool_call_id, tool_calls, reasoning, msg_hash "
+            "FROM conv_messages WHERE conversation_id=? ORDER BY seq",
             (conversation_id,),
-        ).fetchall()
-        stored_hashes = [r["msg_hash"] for r in stored]
-        stored_count = Counter(h for h in stored_hashes if h)
+        ).fetchall()]
+        stored = _decode_stored_rows(con, conversation_id, stored_raw,
+                                     matching=True)
+        stored_keys = [_message_keys(row, incoming=False) for row in stored]
+        incoming_keys = [_message_keys(m, incoming=True) for m in prepared]
 
-        seen: Counter = Counter()
-        surplus: list = []
-        for m in prepared:
-            h = m["msg_hash"]
-            seen[h] += 1
-            if h and seen[h] <= stored_count.get(h, 0):
-                continue          # already stored, this many times
-            surplus.append(m)
-
+        overlap = _suffix_prefix_overlap(stored_keys, incoming_keys)
+        if overlap:
+            surplus = list(prepared[overlap:])
+        else:
+            surplus = _ordered_surplus(stored_keys, prepared, incoming_keys)
         if not surplus:
-            return 0  # nothing new (identical re-run, or a compacted prefix)
+            con.commit()
+            return 0
 
-        next_seq = len(stored_hashes)
-        rows = [
-            (conversation_id, next_seq + i, m["role"], m["content"], m["content_len"],
-             m["truncated"], m["tool_name"], m["tool_call_id"], m["tool_calls"],
-             m["reasoning"], m["ts"], m["active"], m["compacted"], m["msg_hash"], origin)
-            for i, m in enumerate(surplus)
-        ]
+        next_seq = max((r["seq"] for r in stored_raw
+                        if r.get("seq") is not None), default=-1) + 1
+        payloads = _payloads()
+        mode = payloads.mode()
+        rows = []
+        pending_refs = []
+        for i, m in enumerate(surplus):
+            seq = next_seq + i
+            fields = {"content": m.get("content"),
+                      "tool_calls": m.get("tool_calls"),
+                      "reasoning": m.get("reasoning")}
+            stored_fields = payloads.fields_for_storage(mode, fields)
+            rows.append((
+                conversation_id, seq, m.get("role"), stored_fields["content"],
+                m.get("content_len"), m.get("truncated"), m.get("tool_name"),
+                m.get("tool_call_id"), stored_fields["tool_calls"],
+                stored_fields["reasoning"], m.get("ts"), m.get("active"),
+                m.get("compacted"), m.get("msg_hash"), origin,
+            ))
+            pending_refs.append((seq, fields))
         con.executemany(
             "INSERT OR REPLACE INTO conv_messages "
             "(conversation_id, seq, role, content, content_len, truncated, tool_name, "
@@ -353,8 +578,18 @@ def append_messages(conversation_id: str, messages: Iterable[dict[str, Any]],
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             rows,
         )
+        if mode != "legacy":
+            for seq, fields in pending_refs:
+                payloads.write_message_refs(con, conversation_id, seq, fields,
+                                            mode=mode)
         con.commit()
         return len(rows)
+    except Exception:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        raise
     finally:
         if own:
             con.close()
@@ -501,10 +736,21 @@ def conversation_audit(conversation_id: str) -> dict[str, Any]:
         assistants = con.execute(
             "SELECT COUNT(*) FROM conv_messages WHERE conversation_id=? AND role='assistant'",
             (conversation_id,)).fetchone()[0]
-        first_ask = con.execute(
-            "SELECT content, ts FROM conv_messages WHERE conversation_id=? AND role='user' "
-            "AND content IS NOT NULL AND content != '' ORDER BY seq LIMIT 1",
-            (conversation_id,)).fetchone()
+        first_ask = None
+        cur = con.execute(
+            "SELECT seq, role, content, content_len, truncated, tool_name, "
+            "       tool_call_id, tool_calls, reasoning, ts, active, compacted, "
+            "       origin, msg_hash "
+            "FROM conv_messages WHERE conversation_id=? AND role='user' "
+            "ORDER BY seq", (conversation_id,))
+        while first_ask is None:
+            batch = cur.fetchmany(200)
+            if not batch:
+                break
+            for row in _decode_stored_rows(con, conversation_id, batch):
+                if row.get("content") not in (None, ""):
+                    first_ask = row
+                    break
 
         keys = rollup.keys()
         result = {
@@ -585,20 +831,24 @@ def read_messages(conversation_id: str, limit: int = 2000,
             params.append(int(after))
             sql += " ORDER BY seq LIMIT ?"
             params.append(limit)
-            return [dict(r) for r in con.execute(sql, tuple(params))]
+            return _decode_stored_rows(con, conversation_id,
+                                       con.execute(sql, tuple(params)))
         if before is not None:
             # The window ENDING at `before` (exclusive), for paging backwards:
             # the panel shows the newest slice first, so "load earlier" asks for
             # the rows just before the oldest one it already has.
             sql += " AND seq < ? ORDER BY seq DESC LIMIT ?"
-            return [dict(r) for r in reversed(list(con.execute(
-                sql, tuple(params) + (int(before), limit))))]
+            rows = list(con.execute(
+                sql, tuple(params) + (int(before), limit)))
+            return _decode_stored_rows(con, conversation_id, reversed(rows))
         if newest:
             sql += " ORDER BY seq DESC LIMIT ?"
-            return [dict(r) for r in reversed(list(con.execute(
-                sql, tuple(params) + (limit,))))]
+            rows = list(con.execute(
+                sql, tuple(params) + (limit,)))
+            return _decode_stored_rows(con, conversation_id, reversed(rows))
         sql += " ORDER BY seq LIMIT ?"
-        return [dict(r) for r in con.execute(sql, tuple(params) + (limit,))]
+        return _decode_stored_rows(con, conversation_id,
+                                   con.execute(sql, tuple(params) + (limit,)))
     finally:
         con.close()
 
@@ -851,20 +1101,24 @@ def _find_anchored_conversation(prepared: list[dict[str, Any]],
     try:
         con.execute(_ANCHOR_DDL)
         rows = con.execute(
-            "SELECT a.conversation_id, COUNT(*) AS matches, "
-            "       COALESCE(c.last_seen, c.first_seen, '') AS seen "
+            "SELECT a.conversation_id, COUNT(DISTINCT a.msg_hash) AS matches "
             "FROM conv_anchors a "
             "JOIN conversations c ON c.conversation_id = a.conversation_id "
             "WHERE a.msg_hash IN (%s) "
-            "  AND (? IS NULL OR a.profile IS NULL OR a.profile = '' OR a.profile = ?) "
+            "  AND a.profile IS ? "
             "GROUP BY a.conversation_id "
-            "ORDER BY matches DESC, seen DESC "
-            "LIMIT 1" % marks, unique + [profile, profile]).fetchone()
-        return rows[0] if rows else None
+            "ORDER BY matches DESC" % marks, unique + [profile]).fetchall()
     except Exception:  # noqa: BLE001 — identity lookup must never fail a request
         return None
     finally:
         con.close()
+    if not rows:
+        return None
+    best = rows[0][1]
+    winners = [r[0] for r in rows if r[1] == best]
+    # A tie between conversations is not continuation evidence: guessing would
+    # merge two histories. The caller opens a fresh auto conversation instead.
+    return winners[0] if len(winners) == 1 else None
 
 
 def identify_conversation(prepared: list[dict[str, Any]],

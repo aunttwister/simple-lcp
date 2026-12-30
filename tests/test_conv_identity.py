@@ -114,3 +114,54 @@ class TestResolveConversation:
 
     def test_resolution_never_raises_on_garbage(self, store):
         assert conv_store.resolve_conversation_id(object(), body=object(), profile="l2") is None
+
+
+# ── Phase 2: profile-scoped, unambiguous continuation evidence ───────────────
+
+
+class TestProfileScopedUnambiguousContinuation:
+    BODY = {"messages": [{"role": "user", "content": "hello"}]}
+
+    def test_anchor_without_a_profile_does_not_match_a_scoped_request(self, store):
+        first = conv_store.resolve_conversation_id({}, body=self.BODY, profile=None)
+        conv_store.capture_request(first, self.BODY, reply="hi", profile=None)
+        followup = {"messages": self.BODY["messages"] + [
+            {"role": "assistant", "content": "hi"},
+            {"role": "user", "content": "next"},
+        ]}
+        # A profile-scoped request must not inherit an unscoped conversation by
+        # shared history alone.
+        scoped = conv_store.resolve_conversation_id({}, body=followup, profile="l2")
+        assert scoped != first
+
+    def test_profile_anchor_does_not_match_an_unscoped_request(self, store):
+        conv_store.capture_request("sess-l2", self.BODY, reply="hi", profile="l2")
+        followup = {"messages": self.BODY["messages"] + [
+            {"role": "assistant", "content": "hi"},
+            {"role": "user", "content": "next"},
+        ]}
+        got = conv_store.resolve_conversation_id({}, body=followup, profile=None)
+        assert got != "sess-l2"
+
+    def test_ambiguous_continuation_opens_a_new_conversation(self, store):
+        body = {"messages": [{"role": "user", "content": "same opening"}]}
+        followup = {"messages": body["messages"] + [
+            {"role": "assistant", "content": "same reply"},
+            {"role": "user", "content": "next"},
+        ]}
+        conv_store.capture_request("dup-a", body, reply="same reply", profile="l2")
+        conv_store.capture_request("dup-b", body, reply="same reply", profile="l2")
+        got = conv_store.resolve_conversation_id({}, body=followup, profile="l2")
+        assert got not in {"dup-a", "dup-b"}
+        assert got.startswith("auto-")
+
+    def test_stronger_evidence_wins_when_histories_differ(self, store):
+        hello = {"messages": [{"role": "user", "content": "hello"}]}
+        conv_store.capture_request("better-a", hello, reply="hi", profile="l2")
+        conv_store.capture_request("better-b", hello, reply="bye", profile="l2")
+        followup = {"messages": hello["messages"] + [
+            {"role": "assistant", "content": "hi"},
+            {"role": "user", "content": "more"},
+        ]}
+        assert conv_store.resolve_conversation_id(
+            {}, body=followup, profile="l2") == "better-a"
