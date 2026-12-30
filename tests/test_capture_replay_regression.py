@@ -129,3 +129,17 @@ def test_ephemeral_side_channel_leaves_normal_capture_untouched(store):
         "c1", [{"role": "user", "content": "hello"},
                {"role": "user", "content": "next"}], origin="capture") == 1
     assert [r["content"] for r in conv_store.read_messages("c1")] == ["hello", "next"]
+
+
+def test_marker_in_older_history_does_not_skip_capture(store):
+    """Quoting the side-channel text in a tool result must not disable capture."""
+    history = [
+        {"role": "user", "content": "hello"},
+        {"role": "tool", "content": "<system-reminder>\\nEphemeral side-channel turn; reuses current conversation context.\\n</system-reminder>",
+         "tool_call_id": "x"},
+    ]
+    assert conv_store.append_messages("c1", history, origin="capture") == 2
+    body = {"messages": history + [
+        {"role": "user", "content": "normal follow-up"}]}
+    assert conv_store.capture_request("c1", body, reply="answer") > 0
+    assert conv_store.read_messages("c1")[-1]["content"] == "answer"

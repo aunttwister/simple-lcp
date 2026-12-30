@@ -1076,10 +1076,15 @@ def _is_ephemeral_side_channel(messages: Iterable[dict[str, Any]]) -> bool:
     """True for harness prompt-cache / prediction turns on the same session.
 
     OMP runs ephemeral turns (composer prediction, recap) through the same
-    endpoint and session header, appending synthetic user messages and an
-    assistant prediction. Those are not part of the conversation transcript.
+    endpoint and session header, appending synthetic user messages as the tail
+    of the request. Only inspect the tail: a normal conversation may quote the
+    marker in an earlier tool result or assistant message, and that must not
+    disable capture for every subsequent request.
     """
-    for m in messages:
+    tail = list(messages)[-2:]
+    for m in tail:
+        if m.get("role") != "user":
+            continue
         content = m.get("content")
         if isinstance(content, list):
             text = "".join(
@@ -1087,7 +1092,11 @@ def _is_ephemeral_side_channel(messages: Iterable[dict[str, Any]]) -> bool:
                 if isinstance(p, dict) and p.get("type") == "text")
         else:
             text = content if isinstance(content, str) else ""
-        if any(marker in text for marker in _EPHEMERAL_SIDECHANNEL_MARKERS):
+        head = text.lstrip()[:1000]
+        if (head.startswith("<composer-prediction>")
+                or head.startswith("<composer-recap>")
+                or any(marker in head
+                       for marker in _EPHEMERAL_SIDECHANNEL_MARKERS)):
             return True
     return False
 
