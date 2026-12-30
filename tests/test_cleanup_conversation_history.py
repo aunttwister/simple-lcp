@@ -83,6 +83,27 @@ def test_replayed_history_is_removed_but_genuine_repeats_survive():
     assert con.execute("SELECT message_count FROM conversations").fetchone()[0] == 8
 
 
+def test_same_tool_call_id_with_different_content_is_preserved():
+    con = _db()
+    call = [{"id": "call_a", "type": "function",
+             "function": {"name": "tool", "arguments": "{}"}}]
+    _row(con, "c", 0, "user", "hello", "t1")
+    _row(con, "c", 1, "assistant", "", "t1", tool_calls=call)
+    _row(con, "c", 2, "tool", "result-a", "t1", tool_call_id="call_a")
+    _row(con, "c", 3, "assistant", "done", "t1")
+    # replay batch with an extra distinct message reusing the same tool id
+    _row(con, "c", 4, "user", "hello", "t2")
+    _row(con, "c", 5, "assistant", "", "t2", tool_calls=call)
+    _row(con, "c", 6, "tool", "result-a", "t2", tool_call_id="call_a")
+    _row(con, "c", 7, "assistant", "done", "t2")
+    _row(con, "c", 8, "tool", "result-b", "t2", tool_call_id="call_a")
+    stats = CLEANUP.cleanup(con, preserve_since=None)
+    assert stats["dropped"] == 4
+    contents = [r[0] for r in con.execute(
+        "SELECT content FROM conv_messages WHERE role='tool' ORDER BY seq")]
+    assert contents == ["result-a", "result-b"]
+
+
 def test_post_cutoff_rows_are_copied_untouched():
     con = _db()
     call = [{"id": "call_a", "type": "function",

@@ -200,22 +200,16 @@ def cleanup(con: sqlite3.Connection, *, preserve_since: str | None = None) -> di
         for batch in batches:
             batch_meta = []
             dup_keys = 0
-            dup_tool = False
             for row in batch:
                 key, call_ids = identities[row["seq"]]
                 if key in seen_keys:
                     dup_keys += 1
-                if row["role"] == "assistant":
-                    if call_ids and all(cid_ in seen_assistant_ids for cid_ in call_ids):
-                        dup_tool = True
-                elif row["role"] == "tool" and row["tool_call_id"]:
-                    if row["tool_call_id"] in seen_tool_ids:
-                        dup_tool = True
                 batch_meta.append((row, key, call_ids))
 
+            ratio = dup_keys / max(1, len(batch))
             is_replay = bool(
-                dup_tool
-                or (len(batch) >= 8 and dup_keys / max(1, len(batch)) >= 0.30)
+                (len(batch) >= 4 and dup_keys >= 2 and ratio >= 0.50)
+                or (len(batch) >= 8 and ratio >= 0.30)
             )
             if is_replay:
                 replay_batch_count += 1
@@ -224,15 +218,8 @@ def cleanup(con: sqlite3.Connection, *, preserve_since: str | None = None) -> di
             for row, key, call_ids in batch_meta:
                 post_cutoff = bool(preserve_since and row["ts"] and row["ts"] >= preserve_since)
                 reason = None
-                if not post_cutoff:
-                    if row["role"] == "assistant" and call_ids and all(
-                            c in seen_assistant_ids for c in call_ids):
-                        reason = "duplicate_tool_call"
-                    elif row["role"] == "tool" and row["tool_call_id"] and \
-                            row["tool_call_id"] in seen_tool_ids:
-                        reason = "duplicate_tool_result"
-                    elif is_replay and key in seen_keys:
-                        reason = "replay_duplicate"
+                if not post_cutoff and is_replay and key in seen_keys:
+                    reason = "replay_duplicate"
                 if reason is not None:
                     stats["dropped"] += 1
                     reason_counts[reason] += 1
