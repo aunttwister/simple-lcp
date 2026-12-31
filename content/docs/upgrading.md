@@ -14,8 +14,8 @@ docker compose -f docker-compose.quickstart.yml exec lcp python3 -c \
 python3 -c "import sqlite3; s=sqlite3.connect('data/costs.db'); d=sqlite3.connect('data/costs.db.pre-upgrade.bak'); s.backup(d); d.close(); s.close()"
 ```
 
-Also keep `LCP_SECRET_KEY` and the data directory (SQLite database, tiktoken cache,
-avatars, optional `.lcp_secret_key`). That is the entire state.
+Also keep `LCP_SECRET_KEY` and the data directory (SQLite database, `tiktoken_cache/`,
+`avatars/`, `tools/` and optional `.lcp_secret_key`). That is the entire state.
 
 ## Applying the upgrade
 

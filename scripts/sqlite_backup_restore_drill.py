@@ -14,12 +14,26 @@ gate:
   * SQLite ``integrity_check`` and ``foreign_key_check``
   * conversation payload integrity plus payload/reference digests
   * the request ledger (``requests``): every column, id order, totals
-  * the ordered decoded transcript (``conv_messages`` per conversation by seq)
+  * the ordered decoded transcript (``conv_messages`` per conversation by seq,
+    including row ids)
+  * the schema plus every other user table (all columns and rows)
 
-The source database is never modified, no network is used, and reports carry
-counts and SHA-256 digests only -- never transcript content, credentials or
-reasoning text.  Exit 0 when every gate passes, 2 when verification fails,
-1 for usage or I/O errors.
+The source database file is not modified and no network is used.  Opening a
+WAL-mode source read-only can create or leave ``-wal``/``-shm`` sidecars beside
+it when they were absent; a source directory that cannot create them needs a
+standalone snapshot first.  Reports carry counts and SHA-256 digests only --
+never transcript content, credentials or reasoning text.  ``--keep-workdir``
+leaves plaintext database copies in a private (0700/0600) workspace; remove it
+when finished.
+
+This command is a drill, not an in-place restore.  Restoring over an existing
+path is refused, as is a destination with stale ``-wal``/``-shm``/``-journal``
+sidecars.  For a real restore, restore the archive to a fresh path, stop the
+service, move the old database together with its sidecars aside, install the
+restored file, and restart.
+
+Exit 0 when every gate passes, 2 when verification fails, 1 for usage or I/O
+errors.
 """
 from __future__ import annotations
 
@@ -49,9 +63,14 @@ _FORMAT = "lcp-sqlite-backup-v1"
 _TRANSCRIPT_FIELDS = (
     "seq", "role", "content", "content_len", "truncated", "tool_name",
     "tool_call_id", "tool_calls", "reasoning", "ts", "active", "compacted",
-    "msg_hash", "origin",
+    "msg_hash", "origin", "id",
 )
-_GATES = ("integrity", "foreign_keys", "payloads", "ledger", "transcript")
+_SPECIALIZED_TABLES = frozenset((
+    "requests", "conv_messages", "conversations", "conv_payloads",
+    "conv_payload_refs",
+))
+_GATES = ("integrity", "foreign_keys", "payloads", "ledger", "transcript",
+          "database")
 _UNSET = object()
 
 
@@ -134,6 +153,9 @@ class _HashWriter:
         return self._sha.hexdigest()
 
 
+_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+
+
 def _unlink_quiet(path: str) -> None:
     try:
         os.unlink(path)
@@ -141,14 +163,42 @@ def _unlink_quiet(path: str) -> None:
         pass
 
 
+def _unlink_db_files(path: str) -> None:
+    _unlink_quiet(path)
+    for suffix in _SIDECAR_SUFFIXES:
+        _unlink_quiet(path + suffix)
+
+
+def _create_private(path: str, label: str) -> int:
+    try:
+        return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError as exc:
+        raise DrillError("%s already exists" % label) from exc
+
+
+def _open_exclusive(path: str, label: str):
+    return os.fdopen(_create_private(path, label), "wb")
+
+
+def _reject_existing_db_path(path: str, label: str) -> None:
+    if os.path.lexists(path):
+        raise DrillError("%s already exists" % label)
+    for suffix in _SIDECAR_SUFFIXES:
+        if os.path.lexists(path + suffix):
+            raise DrillError("%s sidecar already exists: %s" % (label, suffix))
+
+
 def take_snapshot(source_path: str, snapshot_path: str) -> None:
     """Copy *source_path* online (source read-only) to a standalone file."""
     if not os.path.isfile(source_path):
         raise DrillError("source database does not exist: %s" % source_path)
-    if os.path.exists(snapshot_path):
-        raise DrillError("snapshot path already exists")
+    _reject_existing_db_path(snapshot_path, "snapshot path")
     src = _connect_ro(source_path)
+    created = False
     try:
+        fd = _create_private(snapshot_path, "snapshot path")
+        created = True
+        os.close(fd)
         dst = sqlite3.connect(snapshot_path, isolation_level=None)
         try:
             try:
@@ -163,30 +213,41 @@ def take_snapshot(source_path: str, snapshot_path: str) -> None:
                 raise DrillError("snapshot is not a single rollback-journal file")
         finally:
             dst.close()
-    except Exception:
-        _unlink_quiet(snapshot_path)
+        for suffix in _SIDECAR_SUFFIXES:
+            if os.path.lexists(snapshot_path + suffix):
+                raise DrillError("snapshot left a sidecar file: %s" % suffix)
+        os.chmod(snapshot_path, 0o600)
+    except BaseException:
+        if created:
+            _unlink_db_files(snapshot_path)
         raise
     finally:
         src.close()
-    for suffix in ("-wal", "-shm", "-journal"):
-        if os.path.exists(snapshot_path + suffix):
-            raise DrillError("snapshot left a sidecar file: %s" % suffix)
-    os.chmod(snapshot_path, 0o600)
 
 
 def _write_manifest(path: str, meta: dict) -> None:
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(meta, fh, sort_keys=True)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    directory = os.path.dirname(os.path.abspath(path))
+    prefix = os.path.basename(path) + "."
+    fd, tmp = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(meta, fh, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        _unlink_quiet(tmp)
+        raise
 
 
 def _read_manifest(path: str) -> dict:
     try:
         with open(path, "r", encoding="utf-8") as fh:
             meta = json.load(fh)
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
+        raise DrillError("manifest unreadable: %s" % type(exc).__name__) from exc
+    except ValueError as exc:
         raise DrillMismatch("manifest unreadable: %s" % type(exc).__name__) from exc
     if not isinstance(meta, dict):
         raise DrillMismatch("manifest is not an object")
@@ -211,19 +272,50 @@ def _read_manifest(path: str) -> dict:
 
 def compress_snapshot(snapshot_path: str, archive_path: str,
                       manifest_path: str, *, level: int = _DEFAULT_LEVEL) -> dict:
-    level = int(level)
+    try:
+        level = int(level)
+    except (TypeError, ValueError) as exc:
+        raise DrillError("zstd level must be an integer") from exc
     if not 1 <= level <= 22:
         raise DrillError("zstd level must be between 1 and 22")
+    if not os.path.isfile(snapshot_path):
+        raise DrillError("snapshot database does not exist: %s" % snapshot_path)
+    for suffix in _SIDECAR_SUFFIXES:
+        if os.path.lexists(snapshot_path + suffix):
+            raise DrillError("snapshot has a sidecar file: %s" % suffix)
+    with open(snapshot_path, "rb") as fh:
+        header = fh.read(100)
+    if (len(header) >= 20 and header[:16] == b"SQLite format 3\x00"
+            and (header[18] == 2 or header[19] == 2)):
+        raise DrillError("snapshot is not a rollback-journal database")
+    if os.path.lexists(archive_path):
+        raise DrillError("archive path already exists")
+    if os.path.lexists(manifest_path):
+        raise DrillError("manifest path already exists")
+    resolved = (os.path.realpath(snapshot_path), os.path.realpath(archive_path),
+                os.path.realpath(manifest_path))
+    if len(set(resolved)) != 3:
+        raise DrillError("snapshot, archive and manifest paths must be distinct")
     cctx = zstandard.ZstdCompressor(level=level, write_checksum=True,
                                     write_content_size=True)
+    archive_created = False
     try:
-        with open(snapshot_path, "rb") as src, open(archive_path, "wb") as dst:
-            reader = _HashReader(src)
-            writer = _HashWriter(dst)
-            cctx.copy_stream(reader, writer)
+        with open(snapshot_path, "rb") as src:
+            archive_fh = _open_exclusive(archive_path, "archive path")
+            archive_created = True
+            with archive_fh as dst:
+                reader = _HashReader(src)
+                writer = _HashWriter(dst)
+                cctx.copy_stream(reader, writer)
     except zstandard.ZstdError as exc:
+        if archive_created:
+            _unlink_quiet(archive_path)
         raise DrillError("archive compression failed: %s"
                          % type(exc).__name__) from exc
+    except BaseException:
+        if archive_created:
+            _unlink_quiet(archive_path)
+        raise
     meta = {
         "format": _FORMAT,
         "codec": "zstd",
@@ -235,8 +327,12 @@ def compress_snapshot(snapshot_path: str, archive_path: str,
         "compression_ratio": (round(writer.count / reader.count, 6)
                               if reader.count else 0.0),
     }
-    os.chmod(archive_path, 0o600)
-    _write_manifest(manifest_path, meta)
+    try:
+        os.chmod(archive_path, 0o600)
+        _write_manifest(manifest_path, meta)
+    except BaseException:
+        _unlink_quiet(archive_path)
+        raise
     return meta
 
 
@@ -245,40 +341,57 @@ def restore_archive(archive_path: str, manifest_path: str,
     meta = _read_manifest(manifest_path)
     if os.path.basename(archive_path) != meta["archive"]:
         raise DrillMismatch("archive name does not match manifest")
-    if os.path.exists(dest_path):
-        raise DrillError("restore path already exists")
+    _reject_existing_db_path(dest_path, "restore path")
     expected_raw = meta["raw_bytes"]
     total = 0
     hasher = hashlib.sha256()
+    dest_created = False
+    archive_size = 0
     try:
-        with open(archive_path, "rb") as src, open(dest_path, "wb") as dst:
-            reader = _HashReader(src)
-            dctx = zstandard.ZstdDecompressor()
-            with dctx.stream_reader(reader, read_across_frames=False) as stream:
-                while True:
-                    chunk = stream.read(_CHUNK)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > expected_raw:
-                        raise DrillMismatch("restored size exceeds manifest")
-                    hasher.update(chunk)
-                    dst.write(chunk)
-            archive_digest = reader.hexdigest
-            consumed = reader.count
-    except DrillMismatch:
-        _unlink_quiet(dest_path)
+        with open(archive_path, "rb") as src:
+            dst = _open_exclusive(dest_path, "restore path")
+            dest_created = True
+            with dst:
+                archive_size = os.fstat(src.fileno()).st_size
+                reader = _HashReader(src)
+                dctx = zstandard.ZstdDecompressor()
+                with dctx.stream_reader(reader, read_across_frames=False) as stream:
+                    while True:
+                        chunk = stream.read(_CHUNK)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > expected_raw:
+                            raise DrillMismatch("restored size exceeds manifest")
+                        hasher.update(chunk)
+                        dst.write(chunk)
+                archive_digest = reader.hexdigest
+                consumed = reader.count
+    except (DrillMismatch, DrillError):
+        if dest_created:
+            _unlink_quiet(dest_path)
         raise
-    except (OSError, zstandard.ZstdError) as exc:
-        _unlink_quiet(dest_path)
+    except OSError as exc:
+        if dest_created:
+            _unlink_quiet(dest_path)
+        raise DrillError("archive restore I/O failed: %s"
+                         % type(exc).__name__) from exc
+    except zstandard.ZstdError as exc:
+        if dest_created:
+            _unlink_quiet(dest_path)
         raise DrillMismatch("archive restore failed: %s"
                             % type(exc).__name__) from exc
-    archive_size = os.path.getsize(archive_path)
+    except BaseException:
+        if dest_created:
+            _unlink_quiet(dest_path)
+        raise
     checks = (
         (archive_digest == meta["archive_sha256"], "archive checksum mismatch"),
         (total == expected_raw, "restored size mismatch"),
         (hasher.hexdigest() == meta["raw_sha256"], "restored checksum mismatch"),
         (consumed == archive_size, "archive has unread trailing bytes"),
+        (archive_size == meta["stored_bytes"],
+         "archive size does not match manifest"),
     )
     for ok, message in checks:
         if not ok:
@@ -368,6 +481,56 @@ def _payload_fingerprint(con: sqlite3.Connection, batch_size: int,
         "compressed_only_rows": result["compressed_only_rows"],
         "orphan_payloads": result["orphan_payloads"],
         "digest": h.hexdigest(),
+    }
+
+
+def _database_fingerprint(con: sqlite3.Connection, names: set) -> dict:
+    schema = hashlib.sha256(b"schema-v1\0")
+    schema_rows = con.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master "
+        "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name").fetchall()
+    for row in schema_rows:
+        for value in row:
+            _feed_value(schema, value)
+        schema.update(b"|")
+    tables = hashlib.sha256(b"tables-v1\0")
+    table_count = 0
+    rows_total = 0
+    for table in sorted(names):
+        if table in _SPECIALIZED_TABLES or table.startswith("sqlite_"):
+            continue
+        quoted = table.replace('"', '""')
+        info = con.execute('PRAGMA table_info("%s")' % quoted).fetchall()
+        cols = [row[1] for row in info]
+        if not cols:
+            continue
+        pk = [row[1] for row in sorted(
+            (row for row in info if row[5]), key=lambda row: row[5])]
+        order = _quote_columns(pk) if pk else "rowid"
+        tables.update(("table-v1:" + table + "\0").encode("utf-8"))
+        for col in cols:
+            _feed_value(tables, col)
+        tables.update(b"|")
+        sql = "SELECT %s FROM \"%s\" ORDER BY %s" % (
+            _quote_columns(cols), quoted, order)
+        try:
+            cursor = con.execute(sql)
+        except sqlite3.OperationalError:
+            sql = "SELECT %s FROM \"%s\" ORDER BY %s" % (
+                _quote_columns(cols), quoted, _quote_columns(cols))
+            cursor = con.execute(sql)
+        count = 0
+        for row in cursor:
+            for value in row:
+                _feed_value(tables, value)
+            count += 1
+        rows_total += count
+        table_count += 1
+    return {
+        "schema_digest": schema.hexdigest(),
+        "digest": tables.hexdigest(),
+        "tables": table_count,
+        "rows": rows_total,
     }
 
 
@@ -484,6 +647,12 @@ def _transcript_fingerprint(con: sqlite3.Connection, batch_size: int,
 
 
 def fingerprint_db(path: str, *, batch_size: int = _DEFAULT_BATCH) -> dict:
+    try:
+        batch_size = int(batch_size)
+    except (TypeError, ValueError) as exc:
+        raise DrillError("batch_size must be an integer") from exc
+    if batch_size < 1:
+        raise DrillError("batch_size must be >= 1")
     con = _connect_ro(path)
     try:
         names = _table_names(con)
@@ -503,9 +672,11 @@ def fingerprint_db(path: str, *, batch_size: int = _DEFAULT_BATCH) -> dict:
         ledger = _ledger_fingerprint(con)
         transcript = _transcript_fingerprint(
             con, batch_size, payload_present, names)
+        database = _database_fingerprint(con, names)
         return {
             "integrity": integrity, "foreign_keys": foreign_keys,
             "payloads": payloads, "ledger": ledger, "transcript": transcript,
+            "database": database,
         }
     finally:
         con.close()
@@ -515,7 +686,13 @@ def verify_pair(snapshot_path: str, restored_path: str, *,
                 batch_size: int = _DEFAULT_BATCH) -> dict:
     try:
         expected = fingerprint_db(snapshot_path, batch_size=batch_size)
+    except sqlite3.DatabaseError as exc:
+        raise DrillMismatch("sqlite verification failed: %s"
+                            % type(exc).__name__) from exc
+    try:
         actual = fingerprint_db(restored_path, batch_size=batch_size)
+    except DrillError as exc:
+        raise DrillMismatch("restored database invalid: %s" % exc) from exc
     except sqlite3.DatabaseError as exc:
         raise DrillMismatch("sqlite verification failed: %s"
                             % type(exc).__name__) from exc
@@ -534,6 +711,7 @@ def verify_pair(snapshot_path: str, restored_path: str, *,
         "payloads": actual["payloads"],
         "ledger": {"ok": True, **actual["ledger"]},
         "transcript": {"ok": True, **actual["transcript"]},
+        "database": {"ok": True, **actual["database"]},
     }
 
 
@@ -541,7 +719,11 @@ def run_drill(db_path: str, *, work_dir: str = None, keep: bool = False,
               level: int = _DEFAULT_LEVEL,
               batch_size: int = _DEFAULT_BATCH) -> dict:
     t0 = time.time()
-    if int(batch_size) < 1:
+    try:
+        batch_size = int(batch_size)
+    except (TypeError, ValueError) as exc:
+        raise DrillError("batch_size must be an integer") from exc
+    if batch_size < 1:
         raise DrillError("batch_size must be >= 1")
     source = os.path.abspath(db_path)
     if not os.path.isfile(source):
@@ -586,11 +768,24 @@ def run_drill(db_path: str, *, work_dir: str = None, keep: bool = False,
         return report
     finally:
         if not keep:
-            shutil.rmtree(root, ignore_errors=True)
+            active_error = sys.exc_info()[0]
+            try:
+                shutil.rmtree(root)
+            except OSError as exc:
+                if active_error is None:
+                    raise DrillError(
+                        "could not remove drill workspace: %s"
+                        % type(exc).__name__) from exc
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(1, "%s: error: %s\n" % (self.prog, message))
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         description="Offline isolated compressed SQLite backup/restore drill")
     parser.add_argument("--db", required=True,
                         help="source SQLite database (opened read-only)")

@@ -66,7 +66,8 @@ setup, creating missing tables and ensuring the conversation store exists
 (17 tables on a fresh database). It does **not** run Alembic and does not alter
 existing tables. For a database that must be migration-managed, run
 `python -m alembic upgrade head` against the correct database before first boot;
-`alembic.ini` targets `sqlite:///./data/costs.db`, not `COST_DB`.
+`alembic.ini` targets `sqlite:///./data/costs.db`, not `COST_DB`; for a non-default database pass an
+explicit URL (for example `alembic -x` or override `sqlalchemy.url` in the Alembic configuration).
 
 ## Estate deployment
 

@@ -80,7 +80,7 @@ Modern AI-first developer Linux distributions (such as **Omarchy** and Hyprland-
 - [x] Retired 22 legacy benchmark/LMArena/MDM modules, dropped `duckdb`, simplified schema to 14 tables at `alembic 042` (current head `046`; 17 tables including conversation payload storage)
 - [x] Generalized `provider_types` for OpenAI, Anthropic, DeepSeek, OpenRouter, Google, Ollama, vLLM, and custom slugs
 - [x] Entity-owned endpoint modules under `src/server/api/` and `GET /api/status/bar`
-- [x] Verified pre-042 → 042 migration & rollback path, 2,918 passing tests (later migrations `043`–`046` are additive/data-only; `042` remains one-way)
+- [x] Verified pre-042 → 042 migration & rollback path (latest local run: 3,922 passed, 30 skipped; later migrations `043`–`046` are additive/data-only; `042` remains one-way)
 
 ### Next (Phase 4 — Public Launch)
 - [ ] Automated GHCR multi-arch container publishing & GitHub Releases workflow

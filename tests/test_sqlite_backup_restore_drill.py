@@ -379,6 +379,15 @@ def test_missing_payload_dependency_and_orphan_refs_are_detected(tmp_path):
     assert "payload" in str(exc.value)
 
 
+def test_restored_missing_required_table_is_a_verification_failure(tmp_path):
+    db = _seed_db(tmp_path)
+    snap, restored = _snapshot_pair(tmp_path, db)
+    _tamper(restored, "DROP TABLE requests")
+    with pytest.raises(DRILL.DrillMismatch) as exc:
+        DRILL.verify_pair(str(snap), str(restored))
+    assert "required table missing" in str(exc.value)
+
+
 def test_ledger_tamper_is_detected(tmp_path):
     db = _seed_db(tmp_path)
     snap, restored = _snapshot_pair(tmp_path, db)
@@ -515,6 +524,184 @@ def test_missing_source_and_missing_tables_fail_cleanly(tmp_path):
     assert report["status"] == "error"
     assert "required table missing" in report["error"]
     assert list(work.iterdir()) == []
+
+
+def test_compress_refuses_to_overwrite_or_alias_existing_paths(tmp_path):
+    db = _seed_db(tmp_path)
+    snap = tmp_path / "snap.db"
+    DRILL.take_snapshot(str(db), str(snap))
+    snap_bytes = snap.read_bytes()
+    archive = tmp_path / "backup.db.zst"
+    manifest = tmp_path / "backup.manifest.json"
+    DRILL.compress_snapshot(str(snap), str(archive), str(manifest))
+    archive_bytes = archive.read_bytes()
+    manifest_bytes = manifest.read_bytes()
+
+    with pytest.raises(DRILL.DrillError, match="already exists"):
+        DRILL.compress_snapshot(str(snap), str(archive), str(manifest))
+    assert archive.read_bytes() == archive_bytes
+    assert manifest.read_bytes() == manifest_bytes
+
+    with pytest.raises(DRILL.DrillError, match="already exists"):
+        DRILL.compress_snapshot(str(snap), str(snap),
+                                str(tmp_path / "unused.json"))
+    assert snap.read_bytes() == snap_bytes
+
+    with pytest.raises(DRILL.DrillError, match="already exists"):
+        DRILL.compress_snapshot(str(snap), str(tmp_path / "unused.zst"),
+                                str(snap))
+    assert snap.read_bytes() == snap_bytes
+
+    clashing = tmp_path / "same"
+    with pytest.raises(DRILL.DrillError, match="distinct"):
+        DRILL.compress_snapshot(str(snap), str(clashing), str(clashing))
+    assert not clashing.exists()
+
+    with pytest.raises(DRILL.DrillError, match="already exists"):
+        DRILL.take_snapshot(str(db), str(snap))
+
+
+def test_compress_rejects_wal_header_and_snapshot_sidecars(tmp_path):
+    wal_db = tmp_path / "wal.db"
+    con = sqlite3.connect(str(wal_db))
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("CREATE TABLE requests (id INTEGER PRIMARY KEY, cost REAL)")
+    con.commit()
+    con.close()
+    assert not (tmp_path / "wal.db-wal").exists()
+    with pytest.raises(DRILL.DrillError, match="rollback-journal"):
+        DRILL.compress_snapshot(str(wal_db), str(tmp_path / "wal.zst"),
+                                str(tmp_path / "wal.json"))
+    assert not (tmp_path / "wal.zst").exists()
+
+    db = _seed_db(tmp_path)
+    snap = tmp_path / "snap.db"
+    DRILL.take_snapshot(str(db), str(snap))
+    (tmp_path / "snap.db-wal").write_bytes(b"")
+    with pytest.raises(DRILL.DrillError, match="sidecar"):
+        DRILL.compress_snapshot(str(snap), str(tmp_path / "side.zst"),
+                                str(tmp_path / "side.json"))
+    assert not (tmp_path / "side.zst").exists()
+
+
+def test_restore_rejects_stale_destination_sidecars_and_manifest_size(tmp_path):
+    db = _seed_db(tmp_path)
+    snap = tmp_path / "snap.db"
+    DRILL.take_snapshot(str(db), str(snap))
+    archive = tmp_path / "backup.db.zst"
+    manifest = tmp_path / "backup.manifest.json"
+    DRILL.compress_snapshot(str(snap), str(archive), str(manifest))
+
+    dest = tmp_path / "restored.db"
+    journal = Path(str(dest) + "-journal")
+    journal.write_bytes(b"stale journal")
+    with pytest.raises(DRILL.DrillError, match="sidecar"):
+        DRILL.restore_archive(str(archive), str(manifest), str(dest))
+    assert not dest.exists()
+    assert journal.read_bytes() == b"stale journal"
+
+    dest2 = tmp_path / "restored2.db"
+    meta = json.loads(manifest.read_text())
+    meta["stored_bytes"] += 1
+    bad_manifest = tmp_path / "bad-size.json"
+    bad_manifest.write_text(json.dumps(meta))
+    with pytest.raises(DRILL.DrillMismatch, match="size does not match"):
+        DRILL.restore_archive(str(archive), str(bad_manifest), str(dest2))
+    assert not dest2.exists()
+
+    missing = tmp_path / "missing" / archive.name
+    missing.parent.mkdir()
+    with pytest.raises(DRILL.DrillError):
+        DRILL.restore_archive(str(missing), str(manifest),
+                              str(tmp_path / "restored3.db"))
+    assert not (tmp_path / "restored3.db").exists()
+
+    missing_manifest = tmp_path / "missing.manifest.json"
+    with pytest.raises(DRILL.DrillError):
+        DRILL.restore_archive(str(archive), str(missing_manifest),
+                              str(tmp_path / "restored4.db"))
+    assert not (tmp_path / "restored4.db").exists()
+
+    existing = tmp_path / "existing.db"
+    existing.write_bytes(b"keep me")
+    with pytest.raises(DRILL.DrillError, match="already exists"):
+        DRILL.restore_archive(str(archive), str(manifest), str(existing))
+    assert existing.read_bytes() == b"keep me"
+
+    outside = tmp_path / "outside.db"
+    link = tmp_path / "link-restore.db"
+    link.symlink_to(outside)
+    with pytest.raises(DRILL.DrillError, match="already exists"):
+        DRILL.restore_archive(str(archive), str(manifest), str(link))
+    assert not outside.exists()
+    assert link.is_symlink()
+
+
+def test_take_snapshot_refuses_dangling_symlink_destination(tmp_path):
+    db = _seed_db(tmp_path)
+    target = tmp_path / "outside.db"
+    link = tmp_path / "link.db"
+    link.symlink_to(target)
+    with pytest.raises(DRILL.DrillError, match="already exists"):
+        DRILL.take_snapshot(str(db), str(link))
+    assert not target.exists()
+    assert link.is_symlink()
+
+    snap = tmp_path / "snap.db"
+    sidecar = Path(str(snap) + "-wal")
+    sidecar.write_bytes(b"stale")
+    with pytest.raises(DRILL.DrillError, match="sidecar"):
+        DRILL.take_snapshot(str(db), str(snap))
+    assert not snap.exists()
+    assert sidecar.read_bytes() == b"stale"
+
+
+def test_fingerprint_rejects_invalid_batch_size(tmp_path):
+    db = _seed_db(tmp_path)
+    with pytest.raises(DRILL.DrillError, match="batch_size"):
+        DRILL.fingerprint_db(str(db), batch_size=0)
+
+
+def test_cli_usage_errors_exit_one():
+    missing = _run()
+    assert missing.returncode == 1
+    assert "usage" in missing.stderr.lower()
+    bad_level = _run("--db", "x.db", "--level", "loud")
+    assert bad_level.returncode == 1
+    assert "usage" in bad_level.stderr.lower()
+
+
+def test_untracked_tables_schema_and_row_ids_are_verified(tmp_path):
+    db = _seed_db(tmp_path)
+    con = sqlite3.connect(str(db))
+    con.execute(
+        "CREATE TABLE api_keys (id INTEGER PRIMARY KEY, name TEXT, secret TEXT)")
+    con.execute("INSERT INTO api_keys (name, secret) VALUES ('k', 'v')")
+    con.commit()
+    con.close()
+    snap = tmp_path / "snap.db"
+    DRILL.take_snapshot(str(db), str(snap))
+
+    restored = tmp_path / "restored.db"
+    shutil.copyfile(snap, restored)
+    _tamper(restored, "UPDATE api_keys SET secret='tampered' WHERE id=1")
+    with pytest.raises(DRILL.DrillMismatch) as exc:
+        DRILL.verify_pair(str(snap), str(restored))
+    assert str(exc.value) == "restore verification failed: database"
+
+    restored2 = tmp_path / "restored2.db"
+    shutil.copyfile(snap, restored2)
+    _tamper(restored2, "UPDATE conv_messages SET id = id + 1000")
+    with pytest.raises(DRILL.DrillMismatch) as exc:
+        DRILL.verify_pair(str(snap), str(restored2))
+    assert str(exc.value) == "restore verification failed: transcript"
+
+    restored3 = tmp_path / "restored3.db"
+    shutil.copyfile(snap, restored3)
+    _tamper(restored3, "DROP TABLE api_keys")
+    with pytest.raises(DRILL.DrillMismatch) as exc:
+        DRILL.verify_pair(str(snap), str(restored3))
+    assert str(exc.value) == "restore verification failed: database"
 
 
 def test_corrupt_source_payload_fails_cli_without_leaking_content(tmp_path):

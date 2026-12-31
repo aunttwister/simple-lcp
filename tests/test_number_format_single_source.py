@@ -17,7 +17,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
-STATIC_JS = Path("src/ui/templates/jinja/static/js")
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+STATIC_JS = ROOT / "src/ui/templates/jinja/static/js"
 UI_JS = STATIC_JS / "ui.js"
 
 # A local formatter that scales to millions but not to billions: the exact shape of
@@ -46,7 +49,7 @@ def test_ui_js_exposes_tokens_with_a_billions_tier():
 
 def test_ui_js_loads_before_every_page_bundle():
     """Delegation only works if the source is already on the page."""
-    base = Path("src/ui/templates/jinja/base.html").read_text(encoding="utf-8")
+    base = (ROOT / "src/ui/templates/jinja/base.html").read_text(encoding="utf-8")
     assert 'src="/static/js/ui.js' in base
     assert base.index('src="/static/js/ui.js') < base.index('src="/static/js/sidebar.js')
 
@@ -84,7 +87,7 @@ console.log(JSON.stringify({
 """ % json.dumps(str(UI_JS))
     got = _run_in_node(script)
     if got is None:
-        return  # no node in this environment; the structural tests above still run
+        pytest.skip("node is required to execute the UI formatter")
     assert got["billions"] == "2.9B", got
     assert got["exact_b"] == "1.0B", got
     # Just under a billion keeps the M tier and must NOT be rounded up to "1.0B".
@@ -99,7 +102,7 @@ console.log(JSON.stringify({
 
 def test_python_and_js_agree_on_the_tiers():
     """The server renders some cards; the client renders others. Same value, same string."""
-    py = Path("src/ui/dashboard.py").read_text(encoding="utf-8")
+    py = (ROOT / "src/ui/dashboard.py").read_text(encoding="utf-8")
     assert re.search(r"1_000_000_000", py), "dashboard.py lost its billions tier"
     for value in (2917900000, 50000, 1500):
         got = _run_in_node("""
@@ -111,7 +114,7 @@ vm.createContext(sandbox); vm.runInContext(fs.readFileSync(%s,'utf8'),sandbox);
 console.log(JSON.stringify(sandbox.window.LCPUI.tokens(%d)));
 """ % (json.dumps(str(UI_JS)), value))
         if got is None:
-            return
+            pytest.skip("node is required to execute the UI formatter")
         # mirror of dashboard.py::_fmt_num for the same value
         if value >= 1_000_000_000:
             want = f"{value/1_000_000_000:.1f}B"

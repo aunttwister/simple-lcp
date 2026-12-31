@@ -31,7 +31,7 @@ this not be a table in the SQLite file we already have?"
 
 ## The suite is the contract
 
-`[VERIFIED]` `pytest` runs **2,918 passing tests** (38 skipped when optional `lancedb` is absent, 15 integration deselected).
+`[VERIFIED]` `pytest` runs with skips depending on optional `lancedb`/`node` availability; latest local run: **3,922 passed, 30 skipped, 15 integration deselected**.
 
 ```bash
 python3 -m pytest -x -q              # the loop you iterate in

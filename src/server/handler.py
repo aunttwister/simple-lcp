@@ -15,6 +15,7 @@ from ..api.logging_config import get_logger
 from ..api.request_pipeline import (
     strip_forbidden_tools,
     delivered_turn_is_empty,
+    stream_delivered_output,
     calculate_cost,
     try_chain,
     record_cost,
@@ -1019,6 +1020,7 @@ class LCPHandler(
                 self.end_headers()
 
                 sse_parts = []
+                client_gone = False
                 try:
                     for chunk in response_body:
                         self.wfile.write(chunk)
@@ -1029,9 +1031,11 @@ class LCPHandler(
                     # write ever failed and the old write-error path could not
                     # see it. Not an error to report: the caller is gone, and the
                     # finally below closes the upstream socket immediately.
+                    client_gone = True
                     logger.info("client_disconnected_silent_upstream", path=self.path,
                                 stream="SSE")
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    client_gone = True
                     logger.debug("client_disconnected", path=self.path, stream="SSE")
                 finally:
                     # Cancel-on-disconnect (2026-11-26 storm): without this the
@@ -1059,6 +1063,12 @@ class LCPHandler(
                 # success verdict and the conversation capture both need it.
                 delivered_text = extract_sse_text(full_sse)
                 delivered_tool_calls = extract_sse_tool_calls(full_sse)
+                # Reasoning deltas, partial tool-call fragments and usage-only
+                # frames are output too, even though extract_sse_text does not
+                # carry them as prose. Use the same signal test as the peek and
+                # the post-handover audit so a reasoning-only or cancelled
+                # stream is not mislabelled ProviderEmptyResponseError.
+                stream_had_output = stream_delivered_output(full_sse)
                 # Cost accounting is bookkeeping that runs AFTER the stream has
                 # gone out. A failure in it — an unpriceable model, a DB hiccup —
                 # must never surface as a 500 on a response the client already
@@ -1095,12 +1105,17 @@ class LCPHandler(
                     # delivered nothing. That turn is NOT a success: recording it
                     # as one is what kept a dead lane first in the chain for 9.5 h
                     # (79 rows, success=1, completion_tokens=0) and kept the
-                    # breaker from ever tripping. Same predicate the pipeline's
-                    # post-handover audit uses — no assistant text, no tool call,
-                    # no billed output.
-                    empty_turn = delivered_turn_is_empty(
-                        delivered_text, delivered_tool_calls,
-                        cost_info.get("completion_tokens"),
+                    # breaker from ever tripping. A stream aborted by a client
+                    # disconnect has not finished: the provider emitted bytes
+                    # (reasoning/tool fragments) but the final usage chunk never
+                    # arrived, so that is not an empty provider turn either.
+                    empty_turn = (
+                        not client_gone
+                        and not stream_had_output
+                        and delivered_turn_is_empty(
+                            delivered_text, delivered_tool_calls,
+                            cost_info.get("completion_tokens"),
+                        )
                     )
                     if empty_turn:
                         logger.warning("stream_empty_turn_delivered", profile=profile,
@@ -1301,6 +1316,11 @@ class LCPHandler(
                        agent_generated=agent_generated, agent_identity=agent_identity,
  api_key_id=getattr(self, '_current_key_id', None))
             self._send_error(e)
+        except ClientDisconnectedError:
+            # Client left during capacity wait or before the first stream byte
+            # (peek_stream_output re-raises it). Nobody is left to receive a
+            # response, and there is no provider verdict to record.
+            logger.info("client_disconnected_before_response", path=self.path)
         except LCPError as e:
             logger.error("lcp_error", profile=profile, error=str(e))
             self._send_error(e)

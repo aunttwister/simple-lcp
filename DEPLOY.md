@@ -242,7 +242,7 @@ facts rather than inventing:
   `container_name`, because a fixed name forbids a second instance on the same host. `-p <name>`
   or `COMPOSE_PROJECT_NAME` is how you run more than one.
 - **State is one directory:** `/app/data`, holding `costs.db` (SQLite), `tiktoken_cache/`,
-  `avatars/`, and possibly `.lcp_secret_key`. Back that up; nothing else is state.
+  `avatars/`, `tools/`, and possibly `.lcp_secret_key`. Back that up; nothing else is state.
   `/opt/lcp-modules` is a cache — safe to lose, expensive to rebuild.
 - **Startup runs migrations (container):** the image command is
   `alembic upgrade head && python3 -m src.main`, so every start applies pending migrations. Do not

@@ -1,7 +1,7 @@
 """Integration tests against the live dev instance on port 8734.
 
-Set LCP_TEST_URL to override (e.g. http://localhost:8735 for Docker).
-Run with: pytest -m integration
+Set LCP_TEST_URL explicitly (e.g. http://localhost:8735 for a non-prod instance).
+Run with: LCP_TEST_URL=http://localhost:8735 pytest -m integration
 """
 import json
 import os
@@ -11,7 +11,9 @@ import urllib.error
 import csv
 import io
 
-BASE_URL = os.environ.get("LCP_TEST_URL", "http://localhost:8734")
+BASE_URL = os.environ.get("LCP_TEST_URL")
+if not BASE_URL:
+    pytest.skip("set LCP_TEST_URL to an explicit non-production server URL", allow_module_level=True)
 
 pytestmark = pytest.mark.integration
 

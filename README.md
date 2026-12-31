@@ -188,8 +188,9 @@ Three tabs: what you spent, what you allowed, what fired.
 
 ![Spend & Alerts — Budgets](docs/screenshots/07-spend-budgets.png)
 
-Create a budget against one profile or globally: name, cap in USD, period (monthly or lifetime),
-breach action — **Log & Alert** or **Block (HTTP 429)** — and the alert thresholds as percentages.
+Create a budget against one profile, provider, key or globally: name, cap in USD, period (monthly
+or lifetime), allowance-window unit/window options where applicable, breach action — **Log & Alert**
+or **Block (HTTP 429)** — and the alert thresholds as percentages.
 Budgets are checked pre-flight, before the call is forwarded, which is why *Block* is a hard stop
 and not a warning. The table below shows each budget's utilisation, spend against cap, action and
 status. The same cap is editable from the profile's own Tools & Budget tab; it is one number in one
@@ -257,11 +258,10 @@ selected means every profile), a spend limit and an optional expiry; the secret 
 creation. The table shows prefix, allowed profiles, budget, limit, status and date, with rotate and
 revoke per row, so a leaked key is one click from dead.
 
-**Known limitation (as of 2026-12):** the per-key spend limit is stored and displayed but is not yet
-enforced on the request path — a key over its own limit still gets served. The enforced hard stop is
-a budget with **Block (HTTP 429)** (Spend & Alerts → Budgets, or the profile's Tools & Budget tab),
-which is checked before the call is forwarded. Key-scoped budgets exist in the schema but the UI
-does not create them yet.
+Per-key spend limits are enforced as key-scoped budgets: creating or rotating a key creates a
+matching budget row (migration 045 backfills existing keys), and a key over its limit is subject to
+the configured **Block (HTTP 429)** action. Key-scoped budgets are visible in the budget table and
+can be managed there alongside profile-, provider- and global-scoped budgets.
 
 ### Providers — `/providers`
 
@@ -275,7 +275,8 @@ Where the upstreams live, whether they are alive, and what they can actually do.
   gemini, gemini_api) that fills the base URL and vendor family; you supply the key and pick models.
 - **Provider form** — name, type (vendor family, which decides which usage/cost panel applies),
   base URL, API key (encrypted at rest; blank keeps the stored one), **max concurrent streams** (a
-  real ceiling is refused with a fast 503, never queued), **silence timeout** in seconds (a local
+  real ceiling waits within the relay's bounded wait budget before failing over; when every
+  chain step is exhausted the request returns 503), **silence timeout** in seconds (a local
   cold start and a cloud API need different values), and the selected models. **Test connection**
   and **Discover models** read the endpoint's own catalogue; a new provider needs one successful
   test before it can be saved.
@@ -645,15 +646,14 @@ Tests: `tests/test_client_disconnect_watch.py`.
 
 ```bash
 python3 -m pytest                 # unit suite (integration marker excluded by default)
-python3 -m pytest -m integration  # tests that require a running server
+LCP_TEST_URL=http://localhost:8735 python3 -m pytest -m integration  # explicit non-prod target
 python3 scripts/config-parity.py --seed
 python3 -m alembic heads          # must print a single head (046)
 ```
 
-3,403 passing tests, 0 skipped, 15 integration deselected (measured 2026-12-06 on Linux/Python 3.11 with
-the optional `lancedb` extra installed — without it those tests skip instead of passing). CI runs the
-suite on Python 3.11 and 3.12 — see `.github/workflows/ci.yml`, which also validates seeded config with
-`scripts/config-parity.py --seed`.
+Latest local run: 3,922 passed, 30 skipped, 15 integration deselected. Skip counts vary with optional
+`lancedb` and `node` availability; CI runs the suite on Python 3.11 and 3.12 — see
+`.github/workflows/ci.yml`, which also validates seeded config with `scripts/config-parity.py --seed`.
 
 ## Documentation
 

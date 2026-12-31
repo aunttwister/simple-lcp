@@ -742,7 +742,9 @@ def peek_stream_output(reader) -> tuple[list[bytes], str]:
     in kind — the reader has ended, so no more frames are coming, and the peek
     has proven exactly as much as one that saw ``finish_reason``.
 
-    Never raises: a peek must not be able to kill a stream.
+    Never raises on the stream itself: a read failure inside the peek is handed
+    over unjudged. ``ClientDisconnectedError`` is the one exception that
+    propagates — a gone client is not a provider verdict.
     """
     buf: list[bytes] = []
     total = 0
@@ -755,6 +757,13 @@ def peek_stream_output(reader) -> tuple[list[bytes], str]:
         except StopIteration:
             exhausted = True
             break
+        except ClientDisconnectedError:
+            # The CLIENT left while the stream was still silent (typically while
+            # queued behind a saturated upstream). That is not a statement about
+            # the provider's content: propagating lets try_chain abort without
+            # recording a provider success or failure, and stops the handler
+            # from recording an empty-provider ledger row for a client cancel.
+            raise
         except Exception:  # noqa: BLE001 — the relay reports real read errors
             # A read FAILURE is not proof of an empty turn: a broken socket, a
             # reset upstream or a decoding error must not be laundered into an
@@ -835,6 +844,23 @@ def is_empty_completion(resp) -> bool:
         # Real tokens were billed — the answer exists even if content is blank.
         return False
     return True
+
+
+def stream_delivered_output(raw) -> bool:
+    """True when a delivered SSE buffer carried any usable assistant output.
+
+    Uses the same signal test as ``peek_stream_output`` and the post-handover
+    audit: prose, a tool/function call (including partial argument fragments),
+    reasoning deltas, or billed output tokens. The handler uses this so a
+    reasoning-only stream (or a tool-call fragment stream) is not later
+    misclassified as ``ProviderEmptyResponseError`` just because the final usage
+    chunk never arrived or ``delta.content`` was empty.
+    """
+    if not raw:
+        return False
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8", "replace")
+    return _stream_chunk_signals(raw)[0]
 
 
 def delivered_turn_is_empty(text, tool_calls, completion_tokens) -> bool:
@@ -1421,6 +1447,7 @@ def _monitored_stream(reader: Any, head: Any, plugin, provider_name: str,
     buf: list[bytes] = []
 
     def _gen():
+        completed = False
         try:
             if head is not None:
                 buf.append(head if isinstance(head, bytes) else str(head).encode("utf-8", "replace"))
@@ -1428,6 +1455,17 @@ def _monitored_stream(reader: Any, head: Any, plugin, provider_name: str,
             for chunk in inner:
                 buf.append(chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace"))
                 yield chunk
+            completed = True
+        except ClientDisconnectedError:
+            # The client left mid-stream: the stream did not finish, so its
+            # silence says nothing about the provider. Close-up (GeneratorExit)
+            # lands in finally with completed False for the same reason.
+            raise
+        except Exception:
+            # A provider-side read failure is still a failure of this stream;
+            # keep auditing it as before rather than treating it as a cancel.
+            completed = True
+            raise
         finally:
             try:
                 payload = b"".join(buf)
@@ -1445,7 +1483,7 @@ def _monitored_stream(reader: Any, head: Any, plugin, provider_name: str,
                         provider=provider_name,
                         reason=reason,
                     )
-                else:
+                elif completed:
                     # The peek only judges the HEAD. A wire that emits a role
                     # delta (or keepalives) and then goes quiet for the whole
                     # relay ceiling reaches the client, so the peek's verdict is
@@ -1459,6 +1497,14 @@ def _monitored_stream(reader: Any, head: Any, plugin, provider_name: str,
                     # is the same FACT as the CUR-397 empty turn (the reader
                     # ended with nothing), so it is counted as `stream_exhausted`
                     # and the pair is marked broken for the NEXT request.
+                    #
+                    # Only a stream that ran to its end (or failed upstream)
+                    # can prove the provider returned nothing. A stream the
+                    # client disconnected from (or the handler closed early)
+                    # has not finished; recording it as an empty response
+                    # blamed healthy providers for client timeouts during
+                    # saturation (2026-12-31: 4 of 5 empty ledger rows were
+                    # client disconnects after reasoning deltas).
                     has_output, _ = _stream_chunk_signals(payload)
                     if not has_output:
                         empty_output.note(provider_name, "stream_exhausted")
@@ -2462,7 +2508,11 @@ def try_chain(profile_name: str, profile_cfg: dict, body: dict, config,
                 # anything to the client. Otherwise re-emit the peeked bytes as
                 # the head of the stream.
                 if not isinstance(resp, dict):  # an actual iterable reader
-                    buffered, verdict = peek_stream_output(resp)
+                    try:
+                        buffered, verdict = peek_stream_output(resp)
+                    except ClientDisconnectedError:
+                        close_upstream_stream(resp)
+                        raise
                     if verdict in ("empty", "empty_exhausted"):
                         # HTTP 200 that terminated without content or a tool
                         # call. Two shapes, one verdict: a bare finish_reason
