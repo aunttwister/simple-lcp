@@ -240,8 +240,7 @@ class TestResizerIsReachable:
 
     def test_the_resizer_stacks_above_the_panel_body(self):
         import pathlib
-        css = pathlib.Path(
-            "src/ui/templates/jinja/static/dashboard.css").read_text()
+        css = (pathlib.Path(__file__).resolve().parent.parent / "src/ui/templates/jinja/static/dashboard.css").read_text()
         block = css.split(".conv-resizer {", 1)[1].split("}", 1)[0]
         assert "z-index" in block, block
         z = int(block.split("z-index:", 1)[1].split(";", 1)[0].strip())
@@ -250,15 +249,13 @@ class TestResizerIsReachable:
     def test_the_resizer_has_a_resting_visual(self):
         """A handle nobody can find is not a feature: it needs a visible groove."""
         import pathlib
-        css = pathlib.Path(
-            "src/ui/templates/jinja/static/dashboard.css").read_text()
+        css = (pathlib.Path(__file__).resolve().parent.parent / "src/ui/templates/jinja/static/dashboard.css").read_text()
         assert ".conv-resizer::before" in css
 
     def test_the_panel_width_rides_a_css_variable(self):
         """The drag drives --conv-width; the page margin must follow the same var."""
         import pathlib
-        css = pathlib.Path(
-            "src/ui/templates/jinja/static/dashboard.css").read_text()
+        css = (pathlib.Path(__file__).resolve().parent.parent / "src/ui/templates/jinja/static/dashboard.css").read_text()
         assert "var(--conv-width, var(--detail-width))" in css
         # CUR-381 moved this behaviour to a static asset; read the script the
         # page actually loads (section_js expands the partial's <script src>).

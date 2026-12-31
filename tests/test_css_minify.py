@@ -12,7 +12,8 @@ import re
 import subprocess
 from pathlib import Path
 
-STATIC = Path("src/ui/templates/jinja/static")
+ROOT = Path(__file__).resolve().parent.parent
+STATIC = ROOT / "src/ui/templates/jinja/static"
 SOURCES = [STATIC / "dashboard.css", STATIC / "theme.css"]
 
 
@@ -21,7 +22,7 @@ def _min_path(src: Path) -> Path:
 
 
 def test_base_html_links_the_minified_sheets():
-    base = Path("src/ui/templates/jinja/base.html").read_text(encoding="utf-8")
+    base = (ROOT / "src/ui/templates/jinja/base.html").read_text(encoding="utf-8")
     assert 'href="/static/dashboard.min.css?v=' in base
     assert 'href="/static/theme.min.css?v=' in base
     assert 'href="/static/dashboard.css?v=' not in base, \

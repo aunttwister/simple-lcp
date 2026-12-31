@@ -17,12 +17,13 @@ from pathlib import Path
 
 from page_js import section_js
 
-TEMPLATE = Path("src/ui/templates/jinja/sections/sec_providers_script.html")
-MARKUP = Path("src/ui/templates/jinja/sections/sec_providers.html")
+ROOT = Path(__file__).resolve().parent.parent
+TEMPLATE = ROOT / "src/ui/templates/jinja/sections/sec_providers_script.html"
+MARKUP = ROOT / "src/ui/templates/jinja/sections/sec_providers.html"
 #: CUR-358 — the page-local CSS moved out of the section markup into a head partial
 #: (included by the page's `head_extra`, like every other page here). These tests
 #: used to grep MARKUP for the style; they grep the file that now owns it.
-STYLE = Path("src/ui/templates/jinja/sections/sec_providers_head.html")
+STYLE = ROOT / "src/ui/templates/jinja/sections/sec_providers_head.html"
 
 # Provider names that have existed in this estate. A JS array literal holding two
 # or more of them is the hardcoded column list this test exists to prevent.

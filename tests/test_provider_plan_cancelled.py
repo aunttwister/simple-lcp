@@ -538,11 +538,12 @@ def test_render_page_publishes_cancelled_plan_for_ui(tmp_path):
 
 def test_usage_ui_tells_the_operator_the_sub_is_not_active():
     import pathlib
-    js = pathlib.Path("src/ui/templates/jinja/static/js/usage.js").read_text()
+    root = pathlib.Path(__file__).resolve().parent.parent
+    js = (root / "src/ui/templates/jinja/static/js/usage.js").read_text()
     assert "function planBanner" in js
     assert "no longer active" in js
     assert "tab-note" in js
-    ph = pathlib.Path("src/ui/templates/jinja/static/js/providers-health.js").read_text()
+    ph = (root / "src/ui/templates/jinja/static/js/providers-health.js").read_text()
     assert "st === 'cancelled'" in ph
     assert "not active" in ph
     assert "hcCancelled" in ph
