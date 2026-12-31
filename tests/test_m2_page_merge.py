@@ -82,6 +82,27 @@ def test_spend_tabs_isolate_sections(cfg):
     assert 'id="cacheRows"' not in alerts
 
 
+def test_primary_pages_render_with_env_configured_provider(cfg, monkeypatch):
+    """A provider whose key comes from api_key_env must not break page rendering.
+
+    Guards the renderer's module-level Jinja environment against a local variable
+    shadowing it while provider credentials are resolved for the Auth column.
+    """
+    cfg.providers["deepseek"]["api_key_env"] = "DEEPSEEK_API_KEY"
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-smoke")
+    for html in (
+        render_home_page(cfg),
+        render_traffic_page(cfg),
+        render_spend_page(cfg),
+        render_profiles_page(cfg),
+        render_providers_page(cfg),
+        render_settings_page(cfg),
+    ):
+        assert html.lstrip().startswith("<!DOCTYPE html>")
+        assert 'id="gwStatusPill"' in html
+    assert "key stored" in render_providers_page(cfg)
+
+
 def test_all_six_primary_pages_render_html(cfg):
     for html in (
         render_home_page(cfg),

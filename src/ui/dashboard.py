@@ -560,26 +560,42 @@ def dashboard_context(config, engine, headers, profile_filter=None, period="14")
     filter_title = f" — {profile_filter.upper()}" if profile_filter else ""
 
     # ── Budget status cards ──
+    # Spend is derived from the ledger through budget_scope.snapshot — the same
+    # number the Spend > Budgets page and the gate use. The stored
+    # Budget.current_spend column is only a cache and can lag behind (or hold a
+    # pre-month value), which made the two pages disagree.
     budget_cards = []
     try:
+        from ..api import budget_scope
         from ..api.models import Budget, get_session as _get_sess
         with _get_sess(engine) as b_sess:
+            pct_reader = budget_scope.cache_pct_reader(engine)
             active_budgets = b_sess.query(Budget).filter(
                 Budget.status.in_(["active", "exceeded"]),
             ).order_by(Budget.name).all()
             for b in active_budgets:
-                pct = (b.current_spend / b.amount * 100) if b.amount > 0 else 0
+                derived = budget_scope.snapshot(b, b_sess, pct_reader=pct_reader)
+                measured = derived["current_spend"]
+                parts = []
+                if b.provider:
+                    parts.append("provider: " + str(b.provider))
+                if b.profile:
+                    parts.append("profile: " + str(b.profile))
+                if b.key_id:
+                    parts.append("key: " + str(b.key_id))
                 budget_cards.append({
                     "id": b.id,
                     "name": b.name,
                     "profile": b.profile or "global",
+                    "scope": " \u00b7 ".join(parts) if parts else "global",
                     "amount": b.amount,
-                    "current_spend": b.current_spend,
-                    "spend_pct": round(pct, 1),
-                    "period": b.period,
+                    "current_spend": measured if measured is not None else 0.0,
+                    "measured": measured is not None,
+                    "spend_pct": derived["spend_pct"],
+                    "period": derived["period"],
                     "action": b.action,
                     "status": b.status,
-                    "exceeded": b.status == "exceeded" or (b.amount > 0 and b.current_spend >= b.amount),
+                    "exceeded": derived["exceeded"],
                 })
     except Exception:
         pass

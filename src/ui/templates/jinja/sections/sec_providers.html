@@ -93,7 +93,7 @@
 {% if pane == 'config' %}
 <div class="pd-head-row" style="margin-bottom:0.75rem">
   <button class="btn btn-primary btn-sm" onclick="showAddProvForm()">+ Add provider</button>
-  <select id="provPreset" class="form-select" onchange="loadPreset()" style="max-width:16rem">
+  <select id="provPreset" class="form-select" onchange="loadPreset()" style="max-width:16rem" aria-label="Quick-add provider preset">
     <option value="">Quick-add preset…</option>
   </select>
   <span class="form-help" style="margin:0">A preset fills the base URL and family; you still supply the key and pick models.</span>
@@ -228,9 +228,9 @@
 </div>
 
 <div class="pd-head-row prov-filter-row" style="margin-bottom:0.5rem">
-  <input class="form-input" id="provFilterText" type="search" placeholder="Filter by name, type, or URL…"
+  <input class="form-input" id="provFilterText" type="search" placeholder="Filter by name, type, or URL…" aria-label="Filter providers"
          oninput="filterProviders()" autocomplete="off" style="max-width:18rem">
-  <select class="form-select" id="provFilterStatus" onchange="filterProviders()" style="max-width:12rem">
+  <select class="form-select" id="provFilterStatus" onchange="filterProviders()" style="max-width:12rem" aria-label="Filter providers by status">
     <option value="all">Status: all</option>
     <option value="active">Status: active</option>
     <option value="cancelled">Status: cancelled</option>

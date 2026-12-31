@@ -1190,3 +1190,31 @@ details.prou-sect[open] > summary {
     grid-template-columns: 1fr;
   }
 }
+
+/* ── Touch targets + mobile drawer (audit 2026-12-31) ────────────────────────
+   Desktop gets WCAG 2.2's 24px minimum on the compact controls; phones get a
+   comfortable tap height. The sidebar is fixed from top:0 and the overlay used
+   inset:0, both above the sticky topbar — so opening the drawer on a phone
+   covered the only toggle button and the sidebar brand. Keep the 52px topbar
+   above the drawer/overlay and start the drawer below it, so the same button
+   closes what it opened. */
+.view-toggle, .date-pill, .copy-btn, .pp-order-half, .task-chev-btn,
+.dialog-close, .modal-close { display: inline-flex; align-items: center; justify-content: center; min-height: 24px; }
+@media (max-width: 768px) {
+  .topbar { z-index: 126; padding: 0 0.75rem; }
+  .sidebar {
+    top: var(--topbar-height);
+    bottom: auto;
+    height: calc(100vh - var(--topbar-height));
+    height: calc(100dvh - var(--topbar-height));
+  }
+  .sidebar-overlay { top: var(--topbar-height); }
+  .sidebar-toggle { width: 44px; height: 44px; }
+  .gw-status-pill, .sb-brand-link { min-height: 36px; }
+  .sb-signout { min-height: 44px; }
+  .view-toggle, .date-pill, .copy-btn, .pp-order-half, .task-chev-btn,
+  .dialog-close, .modal-close, .ph-cell { min-height: 36px; }
+  .dialog-close, .modal-close { min-width: 36px; }
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  select, textarea { min-height: 40px; }
+}

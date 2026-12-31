@@ -6,6 +6,7 @@ and shared partials for sidebar/JS without any build step.
 """
 
 import json
+import os
 from datetime import date as _date
 from pathlib import Path
 
@@ -245,17 +246,31 @@ def render_page(template_name: str, config, engine=None, **kwargs) -> str:
         except Exception:
             provider_plan = {}
     profiles_list = list(config.profiles.keys()) if config is not None and hasattr(config, 'profiles') else []
-    # Which providers have an encrypted credential stored (UI-managed API key)?
-    provider_has_keys = {}
+    # Which providers have a usable credential: stored via the UI (encrypted row)
+    # OR supplied by the deployment through the provider's api_key_env. Checking
+    # only the store painted a red "missing" badge on providers that resolve at
+    # request time from the environment (env is the first precedence step in
+    # credential_store) and left the Overview's "add a provider key" banner up
+    # on an env-configured install.
+    provider_has_keys = {p: False for p in provider_names}
     if engine is not None and provider_names:
         try:
             from ..api.credential_store import get_credential_store
             store = get_credential_store(engine)
             if store is not None:
-                if hasattr(store, "has_many"):
-                    provider_has_keys = store.has_many(provider_names)
-                else:
-                    provider_has_keys = {p: store.has(p) for p in provider_names}
+                stored = (store.has_many(provider_names) if hasattr(store, "has_many")
+                          else {p: store.has(p) for p in provider_names})
+                provider_has_keys.update(stored)
+        except Exception:
+            pass
+    if config is not None and hasattr(config, "providers"):
+        try:
+            for _n, _pd in (config.providers or {}).items():
+                if not isinstance(_pd, dict):
+                    continue
+                _api_key_env = str(_pd.get("api_key_env") or "").strip()
+                if _api_key_env and os.environ.get(_api_key_env):
+                    provider_has_keys[_n] = True
         except Exception:
             pass
     ctx = {

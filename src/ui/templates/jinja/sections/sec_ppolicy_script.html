@@ -88,23 +88,26 @@
   };
 
   // Load & save profile budget
-  api('GET', '/api/profiles/' + encodeURIComponent(PROFILE) + '/budget').then(function (d) {
-    var b = d && d.budget;
-    var pill = el('polBudgetPill');
-    if (b && b.amount > 0) {
-      el('polBgtAmt').value = b.amount;
-      el('polBgtAct').value = b.action || 'log';
-      el('polBgtThr').value = b.threshold_pct || '50,80,90';
-      if (pill) pill.textContent = '$' + Number(b.current_spend || 0).toFixed(2) + ' / $' + Number(b.amount).toFixed(2);
-    } else {
-      el('polBgtAmt').value = '';
-      el('polBgtThr').value = '50,80,90';
+  function loadProfileBudget() {
+    api('GET', '/api/profiles/' + encodeURIComponent(PROFILE) + '/budget').then(function (d) {
+      var b = d && d.budget;
+      var pill = el('polBudgetPill');
+      if (b && b.amount > 0) {
+        el('polBgtAmt').value = b.amount;
+        el('polBgtAct').value = b.action || 'log';
+        el('polBgtThr').value = b.threshold_pct || '50,80,90';
+        if (pill) pill.textContent = '$' + Number(b.current_spend || 0).toFixed(2) + ' / $' + Number(b.amount).toFixed(2);
+      } else {
+        el('polBgtAmt').value = '';
+        el('polBgtThr').value = '50,80,90';
+        if (pill) pill.textContent = 'Unlimited';
+      }
+    }).catch(function () {
+      var pill = el('polBudgetPill');
       if (pill) pill.textContent = 'Unlimited';
-    }
-  }).catch(function () {
-    var pill = el('polBudgetPill');
-    if (pill) pill.textContent = 'Unlimited';
-  });
+    });
+  }
+  loadProfileBudget();
 
   window.polSaveBudget = function () {
     var amt = parseFloat(el('polBgtAmt').value) || 0;
@@ -115,8 +118,8 @@
       amount: amt, action: act, threshold_pct: thr, period: 'monthly'
     }).then(function (d) {
       if (d && d.error) { say('polBgtStatus', d.error, false); return; }
-      var pill = el('polBudgetPill');
-      if (pill) pill.textContent = amt > 0 ? ('$0.00 / $' + amt.toFixed(2)) : 'Unlimited';
+      // Re-read the budget so the pill shows the ledger-derived spend, not $0.
+      loadProfileBudget();
       say('polBgtStatus', amt > 0 ? 'Budget saved.' : 'Budget removed (unlimited).', true);
     }).catch(function () { say('polBgtStatus', 'Save failed.', false); });
   };

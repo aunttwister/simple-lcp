@@ -179,15 +179,22 @@ class TestPageRenderers:
         assert "Profiles — LCP" in html
 
     def test_render_profiles_page_with_budget(self, mock_config, temp_db):
-        """Profiles page renders profile-budget spend/limit when an engine is bound."""
+        """Profiles page renders profile-budget spend/limit from the ledger."""
+        from datetime import datetime, timezone
         from src.ui.pages import render_profiles_page
-        from src.api.models import Budget, get_session
+        from src.api.models import Budget, Request as RequestModel, get_session
         db_path, engine = temp_db
         with get_session(engine) as session:
             session.add(Budget(
                 name="L2 Cap", key_id=None, profile="l2",
-                amount=200.0, current_spend=50.0, period="monthly",
+                # current_spend is a stale cache; the displayed figure must come
+                # from the request ledger, as the budgets page and gate do.
+                amount=200.0, current_spend=999.0, period="monthly",
                 threshold_pct="50,80", action="block", status="active",
+            ))
+            session.add(RequestModel(
+                timestamp=datetime.now(timezone.utc).isoformat(), profile="l2",
+                model="test-model", provider="test_prov", cost=50.0, success=1,
             ))
             session.commit()
         html = render_profiles_page(mock_config, engine=engine)
@@ -195,6 +202,7 @@ class TestPageRenderers:
         # Budget column shows $spend/$limit for the l2 profile
         assert "$50.00/$200" in html
         assert "25.0%" in html
+        assert "999.00" not in html
 
     def test_render_profiles_page_budget_query_error_swallowed(self, mock_config, temp_db):
         """A failure querying profile budgets falls back to an empty dict."""

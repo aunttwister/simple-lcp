@@ -213,6 +213,15 @@ def test_endpoints_table_has_filter_and_auth_column_not_key(cfg, engine):
     assert 'data-unused="0"' in html
 
 
+def test_provider_key_supplied_by_env_is_not_marked_missing(cfg, engine, monkeypatch):
+    """Env credentials resolve first at request time, so the Auth column must count them."""
+    monkeypatch.setenv("OC", "sk-env")
+    html = page(cfg, engine)
+    row = html.split('data-name="opencode"', 1)[1].split("</tr>", 1)[0]
+    assert "key stored" in row
+    assert "missing" not in row
+
+
 def test_health_tab_has_stale_toggle_and_clean_button(cfg, engine):
     html = page(cfg, engine, {"tab": "health"})
     assert 'id="phShowStale"' in html

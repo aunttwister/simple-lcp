@@ -31,12 +31,11 @@
     <button data-status="resolved" onclick="setStatus('resolved', this)">Resolved</button>
   </div>
 
-  <div class="segmented">
-    <button class="active" data-rule="all" onclick="setRule('all', this)">All Rules</button>
-    <button data-rule="budget_breach" onclick="setRule('budget_breach', this)">Budget</button>
-    <button data-rule="provider_dead" onclick="setRule('provider_dead', this)">Provider</button>
-    <button data-rule="circuit_breaker_trip" onclick="setRule('circuit_breaker_trip', this)">Breaker</button>
-    <button data-rule="error_spike" onclick="setRule('error_spike', this)">Spike</button>
+  {# Rule filters are populated from the loaded alerts (renderRuleFilters) so a
+     rule the backend emits (provider_degraded, credit_low, ...) can never be
+     missing from the filter strip. #}
+  <div class="segmented" id="alertRuleFilters">
+    <button class="active" data-rule="all" onclick="setRule(this.dataset.rule, this)">All Rules</button>
   </div>
 
   <span style="flex:1"></span>

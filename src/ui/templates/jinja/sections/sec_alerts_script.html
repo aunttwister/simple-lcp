@@ -19,14 +19,41 @@ function setStatus(v, el) {
 }
 function setRule(v, el) {
   currentRule = v;
-  document.querySelectorAll('[data-rule]').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('#alertRuleFilters [data-rule]').forEach(b => b.classList.remove('active'));
   el.classList.add('active');
   renderAlerts();
+}
+
+var RULE_LABELS = {
+  budget_breach: 'Budget', provider_dead: 'Provider dead',
+  provider_degraded: 'Provider degraded', circuit_breaker_trip: 'Breaker',
+  circuit_breaker_recovery: 'Breaker recovery', error_spike: 'Spike',
+  credit_low: 'Credit floor', profile_invalid: 'Profile invalid'
+};
+
+function renderRuleFilters() {
+  var seg = document.getElementById('alertRuleFilters');
+  if (!seg) return;
+  var seen = {}, rules = [];
+  (allAlerts || []).forEach(function(a) {
+    var r = a && a.rule;
+    if (r && !seen[r]) { seen[r] = true; rules.push(r); }
+  });
+  if (currentRule !== 'all' && !seen[currentRule]) currentRule = 'all';
+  var html = '<button data-rule="all" onclick="setRule(this.dataset.rule, this)"' +
+    (currentRule === 'all' ? ' class="active"' : '') + '>All Rules</button>';
+  rules.forEach(function(r) {
+    html += '<button data-rule="' + escapeHtml(r) + '" onclick="setRule(this.dataset.rule, this)"' +
+      (currentRule === r ? ' class="active"' : '') + '>' +
+      escapeHtml(RULE_LABELS[r] || r) + '</button>';
+  });
+  seg.innerHTML = html;
 }
 
 function loadAlerts() {
   api('GET', '/api/alerts?limit=200').then(function(d) {
     allAlerts = d.alerts || [];
+    renderRuleFilters();
     var rb = document.getElementById('refreshBtn');
     if (rb) rb.title = 'Last refreshed ' + new Date().toISOString().slice(11,19) + ' UTC';
     var active = allAlerts.filter(function(a) { return a.status === 'firing'; }).length;
@@ -156,13 +183,13 @@ function renderThresholds() {
     if (!p.configured) tags += ' <span class="tag warn">plugin payloads but not a configured provider</span>';
     html += '<details class="provider-group">' +
       '<summary>' + escapeHtml(name) + ' ' + tags + '</summary>' +
-      '<table class="threshold-table">' +
+      '<div class="table-wrap"><table class="threshold-table">' +
       '<caption class="sr-only">Credit floors for ' + escapeHtml(name) + '</caption>' +
       '<thead><tr><th scope="col">Window</th><th scope="col">Vendor reports</th>' +
       '<th scope="col">Warn</th><th scope="col">Critical</th><th scope="col">On</th>' +
       '<th scope="col"><span class="sr-only">Actions</span></th></tr></thead>' +
       '<tbody>' + windows.map(function(w) { return thresholdRow(name, w); }).join('') + '</tbody>' +
-      '</table></details>';
+      '</table></div></details>';
   });
   host.innerHTML = html;
   var sub = document.getElementById('thresholdSummary');

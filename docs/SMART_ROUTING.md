@@ -63,7 +63,7 @@ flowchart TD
 
 No classifier, no cache, no extra AI call: the same request always walks the same chain. `routing_decisions.path` = `static`.
 
-### Auto Tier — Turn-1 effort classification
+### Auto Tier — request-scoped effort classification
 
 ```mermaid
 flowchart TD
@@ -83,7 +83,7 @@ flowchart TD
 
 One tiny call per distinct classification input; repeat inputs within the 300 s TTL cost nothing, while a different instruction is classified again.
 
-### Auto Intent — Turn-1 ranked intents
+### Auto Intent — request-scoped ranked intents
 
 ```mermaid
 flowchart TD

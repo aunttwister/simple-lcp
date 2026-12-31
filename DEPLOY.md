@@ -310,12 +310,18 @@ facts rather than inventing:
   runs to completion, default one batch and prints `next_after`).
 - **Do not run `docker compose down -v`** on a deployment you want to keep — `-v` deletes the
   volumes, which is the entire database.
-- **Upgrading (including pre-042 → 042):** Take an online backup first
-  (`sqlite3 "$LCP_HOST_DATA_DIR/costs.db" ".backup $LCP_HOST_DATA_DIR/costs.db.pre-upgrade.bak"`),
-  then `git pull && docker compose -f … up -d --build`. Migrations run on start. Alembic `042` is
-  one-way (it drops 23 retired benchmark/MDM tables and generalizes `provider_types`), so keep the
-  pre-upgrade backup for rollback. Profiles that used legacy Arena/Intent routing safely default to
-  `static` until you select `Auto Tier` in the UI.
+- **Upgrading:** Take an online backup first (see **Backup** above; the quickstart volume has no
+  host path until you copy the backup out), then `git pull && docker compose -f … up -d --build`.
+  The container command runs `alembic upgrade head` on start; the single current head is `046`.
+  Relevant migrations: `042` is one-way (drops 26 retired benchmark/MDM/ratings/user tables and
+  generalizes `provider_types`) — keep the pre-upgrade backup for rollback; `043` indexes
+  `requests`; `044` adds provider/key budget scope and request key attribution (no backfill);
+  `045` materialises key `spend_limit` rows; `046` adds Auto Intent v2 decision columns.
+  Profiles that used retired routing modes fall back to `static`. For a native install,
+  `python -m src.main` does not run Alembic and create_all does not alter existing tables; run
+  Alembic against the actual database (note `alembic.ini` targets `sqlite:///./data/costs.db`, not
+  `COST_DB`) or restore/recreate. A fresh DB created by native boot has no `alembic_version`, so do
+  not run `alembic upgrade head` blindly on it.
 - **Rebuilding does not require `down`.** `up -d --build` recreates in place; on a deployment that
   is also serving your own inference, `down` is the difference between a few seconds and an outage.
 

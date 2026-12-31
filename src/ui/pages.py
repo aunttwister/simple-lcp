@@ -31,19 +31,33 @@ def _crumbs(*parts) -> list:
 
 
 def _profile_budgets(engine) -> dict:
-    """Per-profile budget rows, keyed by profile name. {} when there is no engine."""
+    """Per-profile budget rows, keyed by profile name. {} when there is no engine.
+
+    Spend comes from the ledger through ``budget_scope.snapshot`` — the same call
+    the budget API and the enforcement gate make. Reading the stored
+    ``Budget.current_spend`` column showed a number that could disagree with the
+    Spend > Budgets page (it is a cache, not the source of truth).
+    """
     budgets = {}
     if engine is None:
         return budgets
     try:
+        from ..api import budget_scope
         from ..api.models import Budget, get_session as _gs
+        pct_reader = budget_scope.cache_pct_reader(engine)
         with _gs(engine) as s:
             for b in s.query(Budget).filter(Budget.key_id.is_(None), Budget.profile.isnot(None)).all():
+                derived = budget_scope.snapshot(b, s, pct_reader=pct_reader)
+                measured = derived["current_spend"]
                 budgets[b.profile] = {
                     "id": b.id, "name": b.name, "amount": b.amount,
-                    "current_spend": b.current_spend, "period": b.period,
+                    "current_spend": measured if measured is not None else 0.0,
+                    "measured": measured is not None,
+                    "period": derived["period"],
                     "threshold_pct": b.threshold_pct, "action": b.action, "status": b.status,
-                    "spend_pct": round((b.current_spend / b.amount * 100) if b.amount > 0 else 0, 1),
+                    "spend_pct": derived["spend_pct"],
+                    "exceeded": derived["exceeded"],
+                    "unit": derived["unit"],
                 }
     except Exception:
         pass
@@ -89,7 +103,10 @@ def _profile_card(config, name, pcfg, budgets, agent="", kind="profile",
         pb = budgets.get(name)
         budget_label = ""
         if pb:
-            budget_label = "$%.2f/$%.0f (%s%%)" % (pb["current_spend"], pb["amount"], pb["spend_pct"])
+            if pb.get("measured", True):
+                budget_label = "$%.2f/$%.0f (%s%%)" % (pb["current_spend"], pb["amount"], pb["spend_pct"])
+            else:
+                budget_label = "\u2014/$%.0f" % pb["amount"]
         routing = str(pcfg.get("routing") or "")
         intents = list(pcfg.get("intents") or [])
         smart_mode = ""
@@ -572,7 +589,7 @@ def _profile_routing_view(config, name, status=None) -> dict:
     return out
 
 
-def _profile_pool_view(config, name, routing_on=None) -> dict:
+def _profile_pool_view(config, name, routing_on=None, engine=None) -> dict:
     """The Models tab's view: the chain, and everything it could be picked from.
 
     The pool *is* the chain — the router scores exactly these `(provider, model)`
@@ -586,17 +603,29 @@ def _profile_pool_view(config, name, routing_on=None) -> dict:
     catalogue = []
     providers = config.providers if (config is not None and hasattr(config, "providers")) else {}
     import os
+    stored_keys = {}
+    if engine is not None and providers:
+        try:
+            from ..api.credential_store import get_credential_store
+            store = get_credential_store(engine)
+            if store is not None:
+                names = sorted(providers)
+                stored_keys = (store.has_many(names) if hasattr(store, "has_many")
+                               else {p: store.has(p) for p in names})
+        except Exception:
+            stored_keys = {}
     for pname in sorted(providers or {}):
         pdata = providers[pname] or {}
         env_var = pdata.get("api_key_env") or ""
         models = []
         for m in (pdata.get("models") or []):
             models.append(str(m))
+        has_key = (bool(os.environ.get(env_var)) if env_var else True) or bool(stored_keys.get(pname))
         catalogue.append({
             "provider": pname,
             "api_base": pdata.get("api_base", ""),
             "models": models,
-            "has_key": bool(os.environ.get(env_var)) if env_var else True,
+            "has_key": has_key,
             "key_env": env_var,
         })
     chain = []
@@ -728,7 +757,8 @@ def render_profile_detail_page(config, engine=None, name=None, params=None) -> s
                           if wanted in profiles
                           else {"available": False, "profile": wanted, "rules": [],
                                 "reason": "this is an agent profile, not a gateway profile"})
-        ctx["pool"] = (_profile_pool_view(config, wanted, routing_on=routing_on)
+        ctx["pool"] = (_profile_pool_view(config, wanted, routing_on=routing_on,
+                                          engine=engine)
                        if wanted in profiles
                        else {"chain": [], "catalogue": [], "providers": [],
                              "model_count": 0})
