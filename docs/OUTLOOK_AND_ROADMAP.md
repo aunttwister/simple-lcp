@@ -40,7 +40,7 @@ To make `simple-lcp` effortless to try in under 60 seconds, distribution should 
      ```bash
      LCP_ADMIN_TOKEN=... uvx simple-lcp
      ```
-   - `src/main.py` already initializes all 14 SQLite tables natively on boot without requiring Docker or manual Alembic commands.
+   - `src/main.py` already creates/ensures the SQLite schema natively on boot (17 tables on a fresh database) without requiring Docker or manual Alembic commands; existing tables are not altered by `create_all`.
 3. **Arch Linux / AUR & `systemd --user` Unit:**
    - Package `simple-lcp` as a lightweight `PKGBUILD` + `simple-lcp.service` user daemon storing state in `~/.local/share/simple-lcp/costs.db` and secrets in `~/.config/simple-lcp/env`.
 4. **First-Run Onboarding Flow:**
@@ -75,12 +75,12 @@ Modern AI-first developer Linux distributions (such as **Omarchy** and Hyprland-
 
 ### Shipped (Phases 1–3 — `v0.6.0`)
 - [x] Entity-first 6-page UI overhaul (`Overview`, `Traffic`, `Spend & Alerts`, `Profiles`, `Providers`, `Settings`) with Geist typography and sticky status topbar
-- [x] 2-mode Smart Routing (`Static` · `Auto Tier` with Turn-1 conversation caching and global Settings classifier)
-- [x] 3rd mode Auto Intent (`Auto Intent` — user-defined intents ranked by the Turn-1 classifier, with persisted proposals and one-click rule recommendations)
-- [x] Retired 22 legacy benchmark/LMArena/MDM modules, dropped `duckdb`, simplified schema to 14 tables (`alembic 042`)
+- [x] 2-mode Smart Routing (`Static` · `Auto Tier` with request-scoped classification caching and global Settings classifier)
+- [x] 3rd mode Auto Intent (`Auto Intent` — user-defined intents ranked by the classifier, with persisted proposals and one-click rule recommendations)
+- [x] Retired 22 legacy benchmark/LMArena/MDM modules, dropped `duckdb`, simplified schema to 14 tables at `alembic 042` (current head `046`; 17 tables including conversation payload storage)
 - [x] Generalized `provider_types` for OpenAI, Anthropic, DeepSeek, OpenRouter, Google, Ollama, vLLM, and custom slugs
 - [x] Entity-owned endpoint modules under `src/server/api/` and `GET /api/status/bar`
-- [x] Verified pre-042 → 042 migration & rollback path, 2,918 passing tests
+- [x] Verified pre-042 → 042 migration & rollback path, 2,918 passing tests (later migrations `043`–`046` are additive/data-only; `042` remains one-way)
 
 ### Next (Phase 4 — Public Launch)
 - [ ] Automated GHCR multi-arch container publishing & GitHub Releases workflow

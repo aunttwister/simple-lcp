@@ -304,18 +304,6 @@ def measured_value(session, budget, now: Optional[datetime] = None,
     ), "ledger"
 
 
-def scope_label(budget) -> str:
-    """Human label for what a budget measures — used in logs, alerts and the UI."""
-    parts = []
-    if getattr(budget, "provider", None):
-        parts.append(f"provider {budget.provider}")
-    if getattr(budget, "profile", None):
-        parts.append(f"profile {budget.profile}")
-    if getattr(budget, "key_id", None):
-        parts.append(f"key {budget.key_id}")
-    return " · ".join(parts) if parts else "everything"
-
-
 def is_exceeded(budget, measured: Optional[float]) -> bool:
     """Whether *measured* has reached the cap.
 

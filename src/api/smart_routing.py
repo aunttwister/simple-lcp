@@ -103,27 +103,6 @@ _TOKEN_RE = re.compile(r"[a-zA-Z0-9_\-]+")
 #
 # v1 kept two conversation-sticky caches here ((profile, conversation_id) -> label).
 # They are gone: see classification_cache.py for the content-addressed replacement.
-# The wrappers below survive only so old callers/tests keep importing cleanly.
-
-def get_cached_tier(profile: str, conversation_id: Optional[str]) -> Optional[str]:  # noqa: ARG001
-    """Deprecated no-op: labels are cached by request content, never by conversation."""
-    return None
-
-
-def set_cached_tier(profile: str, conversation_id: Optional[str], tier: str) -> None:  # noqa: ARG001
-    """Deprecated no-op."""
-    return None
-
-
-def get_cached_intent(profile: str, conversation_id: Optional[str]) -> Optional[str]:  # noqa: ARG001
-    """Deprecated no-op."""
-    return None
-
-
-def set_cached_intent(profile: str, conversation_id: Optional[str], label: str) -> None:  # noqa: ARG001
-    """Deprecated no-op."""
-    return None
-
 
 def clear_tier_cache() -> None:
     """Drop every cached classification (tier + intent share one content cache)."""

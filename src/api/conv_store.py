@@ -462,6 +462,21 @@ def _multiset_surplus(stored_keys: list[set[str]],
     return surplus
 
 
+def _tool_call_ids(value: Any) -> set[str]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            return set()
+    if not isinstance(value, list):
+        return set()
+    out = set()
+    for item in value:
+        if isinstance(item, dict) and item.get("id"):
+            out.add(str(item["id"]))
+    return out
+
+
 def _tool_name_lookup(messages: Iterable[dict[str, Any]]) -> dict[str, str]:
     """Map a ``tool_call_id`` to its tool's name from a capture batch.
 
@@ -595,12 +610,41 @@ def append_messages(conversation_id: str, messages: Iterable[dict[str, Any]],
                                      matching=True)
         stored_keys = [_message_keys(row, incoming=False) for row in stored]
         incoming_keys = [_message_keys(m, incoming=True) for m in prepared]
+        seen_call_ids: set[str] = set()
+        seen_result_ids: set[str] = set()
+        for row in stored:
+            if row.get("role") == "assistant":
+                seen_call_ids.update(_tool_call_ids(row.get("tool_calls")))
+            elif row.get("role") == "tool" and row.get("tool_call_id"):
+                seen_result_ids.add(row["tool_call_id"])
 
         overlap = _suffix_prefix_overlap(stored_keys, incoming_keys)
         if overlap and overlap == len(incoming_keys):
             surplus = []
         else:
             surplus = _multiset_surplus(stored_keys, prepared, incoming_keys)
+        if not surplus:
+            con.commit()
+            return 0
+        # A harness may replay compacted history whose tool results were replaced
+        # by placeholders (same tool_call_id, different content).  A tool_call_id
+        # identifies a call, so a repeated assistant call id or tool result id is
+        # a replay, not a new turn; only append rows carrying unseen ids.  This
+        # keeps compaction replays from duplicating the whole transcript.
+        filtered: list[dict[str, Any]] = []
+        for m in surplus:
+            call_ids = _tool_call_ids(m.get("tool_calls"))
+            if m.get("role") == "assistant" and call_ids and all(
+                    tid in seen_call_ids for tid in call_ids):
+                continue
+            if m.get("role") == "tool" and m.get("tool_call_id") in seen_result_ids:
+                continue
+            filtered.append(m)
+            if m.get("role") == "assistant":
+                seen_call_ids.update(call_ids)
+            elif m.get("role") == "tool" and m.get("tool_call_id"):
+                seen_result_ids.add(m["tool_call_id"])
+        surplus = filtered
         if not surplus:
             con.commit()
             return 0

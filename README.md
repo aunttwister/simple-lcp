@@ -69,7 +69,7 @@ evidence doc, because the point of the table is to show the failures too.
 |---|---|
 | `chain` | the ordered `(provider, model)` steps this profile may use — the order is the static fallback order |
 | `routing` | `static` (walk this chain in order) or `dynamic` (let the router score it); absent means inherit the gateway switch. See [Routing](#routing) |
-| routing mode | the Smart Routing mode for this profile — `static`, `auto_tier` (Turn-1 effort classification), or `auto_intent` (Turn-1 ranked user-defined intents). Set on **Chain & Routing** |
+| routing mode | the Smart Routing mode for this profile — `static`, `auto_tier` (request-scoped effort classification), or `auto_intent` (request-scoped ranked user-defined intents). Set on **Chain & Routing** |
 | `breaker` | circuit-breaker thresholds applied to this profile's own pool |
 | `forbidden_tools` | per-profile tool policy, applied on the request path (a list drops named tools; `null` denies every tool) |
 | `budget` / `alerts` | per-profile and global spend caps and webhook alerts |
@@ -221,7 +221,7 @@ utilisation. **Configure** opens the profile's three tabs.
 ![Profile — Chain & Routing](docs/screenshots/10-profile-routing.png)
 
 - **Routing mode** — three cards, one per mode: **Static** (strict top-to-bottom order, fail on
-  error), **Auto Tier** (a Turn-1 classifier labels the effort `trivial` / `standard` / `complex`
+  error), **Auto Tier** (a request-scoped classifier labels the effort `trivial` / `standard` / `complex`
   and maps it onto the pool), and **Auto Intent** (the classifier ranks the request against the
   profile's own intents and routes to the winning intent's model). Auto Intent exposes the intent
   map, the default intent used when classification fails, the margin gate, and a **Recommended
@@ -317,10 +317,12 @@ The gateway-wide defaults, in four sections.
 
 ![Settings](docs/screenshots/16-settings.png)
 
-- **Routing classifier** — the one fast, cheap model that serves both dynamic modes: Turn-1 effort
+- **Routing classifier** — the one fast, cheap model that serves both dynamic modes: effort
   classification (`trivial` / `standard` / `complex`) for Auto Tier, and ranked intent classification
-  for Auto Intent, plus its timeout. Classification is cached per conversation so prompt-cache hits
-  stay intact, and it **fails open** on timeout or error — to `standard` for Auto Tier, to the
+  for Auto Intent, plus its timeout (default 5000 ms). Classification is cached by its input only
+  (profile, mode, prompt version, text, labels/descriptions and classifier backend) in a bounded
+  300 s LRU, so identical instructions reuse the result while a different follow-up is re-classified.
+  It **fails open** on timeout or error — to `standard` for Auto Tier, to the
   profile's default intent for Auto Intent. The test box below the selector runs a sample prompt
   through the effort classifier and shows the tier, latency and model that produced it; Auto Intent
   classifications can be exercised against a profile with
@@ -349,8 +351,8 @@ auth -> strip tools -> cache check -> smart routing -> provider chain -> calcula
 Three modes, chosen per profile on **Profiles → `<name>` → Chain & Routing**.
 
 - **Static** — walk the profile's chain in exact order, falling back on errors or timeouts.
-- **Auto Tier** — classify request effort (`trivial` · `standard` · `complex`) once on Turn 1 using the global **Routing classifier** configured in **Settings**, cache the tier for the conversation, and route to the model mapped to that tier.
-- **Auto Intent** — classify the request against the profile's own intents (each mapped to a model) once on Turn 1; the top-ranked intent's model takes the turn and the choice is cached for the conversation. A full percentage ranking is stored with the decision, the default intent catches classifier failure, and the margin gate keeps the chain head when the top two intents are too close. Repeated winners surface as one-click rule proposals.
+- **Auto Tier** — classify request effort (`trivial` · `standard` · `complex`) with the global **Routing classifier** configured in **Settings**, reuse the classification when the same input was classified within the last 300 s (bounded LRU keyed by classification input, never by conversation id), and route to the model mapped to that tier.
+- **Auto Intent** — classify the request against the profile's own intents (each mapped to a model); the top-ranked intent's model takes the turn. The classification is cached by input (300 s TTL, 8192-entry LRU, single-flight), not pinned to a conversation. A full percentage ranking is stored with the decision, the default intent catches classifier failure, and the margin gate keeps the chain head when the top two intents are too close. Repeated winners surface as one-click rule proposals.
 
 Per-mode flow diagrams live in [docs/SMART_ROUTING.md](docs/SMART_ROUTING.md#mode-flow-diagrams); the Auto Intent wire format is in [docs/AUTO_INTENT.md](docs/AUTO_INTENT.md).
 
@@ -402,7 +404,7 @@ docker compose -f docker-compose.quickstart.yml up -d
 not optional: without `LCP_ADMIN_TOKEN` the process refuses to start rather than serve the
 dashboard to anyone who can reach the port.
 
-**Native Python (zero Docker)** — runs directly on Linux/macOS with SQLite and creates all 14 tables automatically on first boot (~37 ms startup):
+**Native Python (zero Docker)** — runs directly on Linux/macOS with SQLite and creates/ensures its SQLite schema automatically on first boot (~37 ms startup; 17 tables on a fresh database):
 
 ```bash
 git clone https://github.com/aunttwister/simple-lcp.git
@@ -414,6 +416,8 @@ LCP_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
 COST_DB="./data/costs.db" \
 .venv/bin/python -m src.main
 ```
+
+Native boot does not run Alembic and does not alter existing tables; for a migration-managed database run `python -m alembic upgrade head` against the right database first (see [DEPLOY.md](DEPLOY.md)).
 
 > **Using an AI coding agent to set this up?** Point your agent at **[docs/AGENT_SETUP_GUIDE.md](docs/AGENT_SETUP_GUIDE.md)** — it contains a deterministic, security-checked installation, provisioning, client-wiring, and verification playbook.
 
@@ -477,6 +481,9 @@ Environment variables needed to bootstrap:
 | `LISTEN_PORT` | `8734` | listen port |
 | `LCP_MODELS_PATHS` | `/v1/models,/models` | model-listing paths served per profile |
 | `LCP_MODULES_DIR` | `/opt/lcp-modules` | where optional modules install |
+| `LCP_CONVERSATION_STORAGE` | `legacy` | conversation payload storage mode: `legacy` (inline only), `dual` (inline + compressed refs verified equal), `compressed` (zstd payloads in `conv_payloads`, inline fields NULL) |
+| `LCP_DB_WRITE_RETRIES` | `5` | bounded retries for request accounting when SQLite reports a write lock (clamped 1–20) |
+| `LCP_DB_WRITE_BACKOFF_MS` | `200` | initial retry backoff for locked request accounting (exponential, capped at 5000 ms) |
 | `LCP_ALLOW_ANONYMOUS_ADMIN` | — | **dev only.** Runs the admin surface with no token. Never set it on a reachable host. |
 | `LCP_SSRF_ALLOWLIST` | — | comma-separated CIDRs that provider `api_base` URLs may point at, e.g. `192.168.1.0/24` for a LAN inference box. Private ranges are refused by default. |
 | `LCP_EVIDENCE_SIGNING_KEY` | generated | key for signing exported evidence packs (`/export`). |
@@ -640,7 +647,7 @@ Tests: `tests/test_client_disconnect_watch.py`.
 python3 -m pytest                 # unit suite (integration marker excluded by default)
 python3 -m pytest -m integration  # tests that require a running server
 python3 scripts/config-parity.py --seed
-python3 -m alembic heads          # must print a single head (044)
+python3 -m alembic heads          # must print a single head (046)
 ```
 
 3,403 passing tests, 0 skipped, 15 integration deselected (measured 2026-12-06 on Linux/Python 3.11 with
@@ -652,10 +659,10 @@ suite on Python 3.11 and 3.12 — see `.github/workflows/ci.yml`, which also val
 
 | Document | Audience | Contents |
 |---|---|---|
-| **[DEPLOY.md](DEPLOY.md)** | Operators | Docker Quickstart, Native/systemd, Estate bind-mounts, OIDC SSO, SSRF allowlisting, pre-042 migration/backup/rollback, failure-mode table |
+| **[DEPLOY.md](DEPLOY.md)** | Operators | Docker Quickstart, Native/systemd, Estate bind-mounts, OIDC SSO, SSRF allowlisting, backup/migrations/upgrade/rollback, failure-mode table |
 | **[docs/AGENT_SETUP_GUIDE.md](docs/AGENT_SETUP_GUIDE.md)** | AI agents setting up for owners | Preflight discovery, safe secret generation, HTTP API provisioning, client wiring, verification checklist, hard security guardrails |
-| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Engineers | Entity model, request lifecycle, wire translation, 14-table SQLite schema, `src/server/api/` module map, security boundaries |
-| **[docs/SMART_ROUTING.md](docs/SMART_ROUTING.md)** | Operators | Deep guide to `Static`, `Auto Tier`, and `Auto Intent`, global classifier setup, Turn-1 caching, and troubleshooting |
+| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Engineers | Entity model, request lifecycle, wire translation, 17-table SQLite schema, `src/server/api/` module map, security boundaries |
+| **[docs/SMART_ROUTING.md](docs/SMART_ROUTING.md)** | Operators | Deep guide to `Static`, `Auto Tier`, and `Auto Intent`, global classifier setup, request-scoped classification caching, and troubleshooting |
 | **[docs/AUTO_INTENT.md](docs/AUTO_INTENT.md)** | Developers | Auto Intent wire reference: classification prompt, request/response shapes, parsing contract, fail-open behavior, measured cost |
 | **[docs/API_REFERENCE.md](docs/API_REFERENCE.md)** | Integrators | Proxy endpoints (`/<profile>/v1/...`), admin APIs, Smart Routing APIs, and `GET /api/status/bar` for Quickshell/Waybar widgets |
 | **[docs/OUTLOOK_AND_ROADMAP.md](docs/OUTLOOK_AND_ROADMAP.md)** | Maintainers & users | Positioning, distribution tracks, Linux/Omarchy desktop integration vision, and roadmap |

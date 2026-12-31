@@ -48,7 +48,6 @@ from typing import Iterable, Mapping
 
 # ── The published contract ───────────────────────────────────────────────────
 HEADER_CLASS = "x-sparkrelay-refusal"
-HEADER_DYNAMIC = "x-sparkrelay-refusal-dynamic"
 HEADER_ORIGIN = "x-sparkrelay-origin"
 HEADER_VERSION = "x-sparkrelay-version"
 
@@ -283,16 +282,6 @@ def is_queueable(cls: str) -> bool:
     on it, which is exactly what the design forbids.
     """
     return cls in DYNAMIC_CLASSES and cls != MEMORY_CLASS
-
-
-def declared_dynamic(headers) -> bool | None:
-    """The relay's own dynamic/static claim, or ``None`` if it did not say."""
-    raw = _get(headers, HEADER_DYNAMIC).lower()
-    if raw in ("true", "1"):
-        return True
-    if raw in ("false", "0"):
-        return False
-    return None
 
 
 def origin_of(headers) -> str:

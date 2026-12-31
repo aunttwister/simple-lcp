@@ -16,11 +16,31 @@ These tests pin both halves of the contract: the statement count, and that the
 derived figures still equal what the separate queries produced.
 """
 import json
+from datetime import datetime, timezone
 
+import pytest
 from sqlalchemy import func
 
 from src.api.models import Request as RequestModel, get_session
 from src.ui import dashboard as dash
+
+
+@pytest.fixture(autouse=True)
+def _frozen_dashboard_now(monkeypatch):
+    """Pin the period cutoff to the seeded days instead of the wall clock.
+
+    ``dashboard_context`` filters by a rolling ``period='30'`` window computed
+    from today's UTC date, so fixed 2026-12-01/-02 seed rows fall out of the
+    window as time advances. Freeze "now" at 2026-12-02 so the seeded rows are
+    inside the window and the direct comparisons below still cover every row.
+    """
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            fixed = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
+            return fixed.astimezone(tz) if tz is not None else fixed.replace(tzinfo=None)
+
+    monkeypatch.setattr(dash, "datetime", _FrozenDateTime)
 
 
 def _seed(engine):

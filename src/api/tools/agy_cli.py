@@ -203,34 +203,6 @@ def _coerce_float(value: Any) -> Optional[float]:
     return f
 
 
-def _bucket_window(bucket: dict) -> Optional[str]:
-    """Normalise the window identifier: '5h' | 'weekly' | None."""
-    raw = str(
-        bucket.get("window")
-        or bucket.get("pool") or bucket.get("id") or bucket.get("display_name") or ""
-    ).lower()
-    if "week" in raw:
-        return "weekly"
-    if any(k in raw for k in ("5h", "five", "5-hour", "five-hour", "hourly")):
-        return "5h"
-    return None
-
-
-def _bucket_reset(bucket: dict) -> Optional[str]:
-    """Reset timestamp (ISO), from either field spelling."""
-    val = bucket.get("resetTime") or bucket.get("reset_at")
-    if isinstance(val, str) and val:
-        # ``agy`` may hand back epoch seconds as a bare number string.
-        if val.replace(".", "").isdigit() and len(val) < 16:
-            try:
-                secs = float(val)
-                val = datetime.fromtimestamp(secs, tz=timezone.utc).isoformat()
-            except (ValueError, OSError):
-                pass
-        return val
-    return None
-
-
 def usage_snapshot(tools_dir: Optional[Path] = None, timeout: int = 60) -> Optional[dict]:
     """Fetch the account's model-quota snapshot (``agy usage --json``).
 

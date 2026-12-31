@@ -63,5 +63,3 @@ def provider_type(name: str, providers: Optional[dict] = None) -> str:
 def type_of(config: Any, name: str) -> str:
     """As :func:`provider_type`, reading the mapping off a ``Config`` (or any holder)."""
     return provider_type(name, getattr(config, "providers", None) or {})
-    providers = getattr(config, "providers", None) or {}
-    return provider_type(name, providers)

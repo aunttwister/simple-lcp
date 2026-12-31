@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 from unittest.mock import MagicMock, patch
 
@@ -73,11 +74,12 @@ def _acp_handler(temp_db, provider="gemini-sub"):
     }}
     LCPHandler.config.get_profile = lambda name: LCPHandler.config.profiles.get(name)
     # `agy_binary` short-circuits the install check, which runs BEFORE the client
-    # is constructed; /bin/true exists everywhere and is never executed here
-    # because AgyAcpClient itself is stubbed at the transport seam.
+    # is constructed; sys.executable exists on every platform (macOS has no
+    # /bin/true) and is never executed here because AgyAcpClient itself is
+    # stubbed at the transport seam.
     LCPHandler.config.providers = {provider: {
         "wire": "agy_acp", "models": ["gemini-4-neon"],
-        "prompt_byte_limit": 191_587, "agy_binary": "/bin/true",
+        "prompt_byte_limit": 191_587, "agy_binary": sys.executable,
         "identity_scoped": False,
     }}
     LCPHandler.config.get_provider = lambda name: LCPHandler.config.providers.get(name)

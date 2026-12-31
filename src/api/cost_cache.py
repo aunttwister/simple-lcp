@@ -247,23 +247,6 @@ class SettingsStore:
         v = cls.ROUTE_BY_ALIASES.get(value, value)
         return v if v in cls.ROUTE_BY_OPTIONS else None
 
-    def get_route_by(self, default: str = "intent",
-                     profile: Optional[str] = None) -> str:
-        """What the dynamic router keys on for this scope.
-
-        ``intent`` (default) classifies each request and reorders by the
-        capability matrix; ``static`` keeps the chain order and lets only
-        explicit rules act (no intent-model call, no scoring); ``arena``
-        classifies into the board label space and walks that board's ranking,
-        filtered to the pool. A per-profile override wins; otherwise the global
-        value. An unrecognised stored value falls back to *default* — never to
-        a mode nobody chose.
-        """
-        raw = self.get(self._profile_key(self.ROUTE_BY_KEY, profile), None)
-        if raw is None and profile:
-            raw = self.get(self.ROUTE_BY_KEY, None)
-        return self.normalize_route_by(raw) or default
-
     def set_route_by(self, value: str, profile: Optional[str] = None) -> None:
         norm = self.normalize_route_by(value)
         if norm is None:
@@ -638,13 +621,6 @@ class CacheRefresher:
                     self._last_error.pop(key, None)
                     self._quiet.discard(key)
         self._wake.set()
-
-    def clear_cache(self) -> None:
-        self._cache.clear()
-        with self._lock:
-            self._pending.clear()
-            self._refresh_all = False
-            self._quiet.clear()
 
     def diagnostics(self) -> dict:
         """Per-key retry state for the Settings page."""

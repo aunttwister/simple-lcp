@@ -27,6 +27,8 @@ RESOURCE_EXHAUSTED / 4xx / 5xx over ACP).
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from src.api import wire_agy_acp
@@ -79,16 +81,17 @@ class _FakeClient:
         return False
 
 
-_FAKE_BINARY = "/bin/true"  # exists; the binary gate (os.path.exists) passes,
-# and the AgyAcpClient is replaced by the fake before it ever runs.
+_FAKE_BINARY = sys.executable  # exists on every platform (macOS has no /bin/true);
+# the binary gate (os.path.exists) passes and the AgyAcpClient is replaced
+# by the fake before it ever runs.
 
 
 def _provider_cfg(**over):
     """A minimal provider config that passes the ToS / binary gates.
 
     ``agy_binary`` must name a real file (the wire checks ``os.path.exists``
-    and raises an auth error before touching the client), so it points at
-    ``/bin/true``. The client itself is always the fake, so nothing runs.
+    and raises an auth error before touching the client), so it points at the
+    interpreter binary. The client itself is always the fake, so nothing runs.
     """
     cfg = {"provider": "gemini-sub", "interactive_only": False,
            "agy_binary": _FAKE_BINARY}

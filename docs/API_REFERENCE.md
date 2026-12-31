@@ -18,7 +18,7 @@ Unauthenticated health endpoints: `GET /health` and `GET /metrics` (disclose pro
 | `GET` | `/v1/models` | List all configured profiles and models (used by VS Code Copilot LLM Gateway). |
 
 Optional client headers:
-- `x-opencode-session`: conversation identifier (enables Turn-1 Smart Routing tier caching and multi-turn conversation grouping in **Traffic**).
+- Conversation identifier (used for multi-turn conversation grouping in **Traffic**, never for Smart Routing classification caching): `x-lcp-conversation-id` and `x-lcp-session-id` take priority, then `x-opencode-session`, `x-session-id`, `x-conversation-id`, `x-claude-code-session-id`, `x-client-session-id`, `x-codex-session-id`, `x-pi-session-id`, `x-chat-session-id`, `session-id`, `conversation-id`. Names are matched case-insensitively; values are trimmed of surrounding whitespace/quotes and ignored if empty, over 200 characters, or containing control characters. A client may instead send `conversation_id`/`session_id`/`thread_id` (or camelCase forms) in the JSON body, at top level or inside `metadata`/`extra_body`; without either, LCP matches stored message-history anchors scoped to the profile.
 - `X-Agent-Generated`: `true` / `false` (tri-state agent provenance marker).
 - `X-Agent-Identity`: free-text caller identifier (e.g. `hermes-l2`, `opencode`).
 
@@ -95,7 +95,7 @@ Optional client headers:
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/conversations` | Paginated conversation list with profile and text filters. |
-| `GET` | `/api/conversations/messages` | Transcript messages for a conversation (`?id=...`). |
+| `GET` | `/api/conversations/messages` | Transcript messages for a conversation (`?id=...`), decoded from compressed payload refs when present. |
 | `GET` | `/api/logs` | Paginated request log (`profile`, `provider`, `status`, `sort`). |
 | `GET` | `/api/usage/stats` | Aggregated spend, tokens, cache savings, and series by provider/profile/model. |
 | `GET` / `POST` | `/api/budgets` | List or create global/profile/key budgets (`PUT`/`DELETE /api/budgets/<id>`). |

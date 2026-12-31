@@ -72,10 +72,6 @@ def _root() -> Path:
     return Path(TOOLS_DIR).parent / "codex"
 
 
-def codex_root() -> Path:
-    return _root()
-
-
 def binary_path() -> Path:
     return _root() / "bin" / "codex"
 

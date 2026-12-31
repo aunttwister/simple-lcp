@@ -79,7 +79,7 @@ print(f"LCP_SECRET_KEY={secrets.token_urlsafe(32)}")
 chmod 600 ~/.config/simple-lcp/env
 ```
 
-Run once to verify boot (creates all 14 SQLite tables natively in ~40 ms):
+Run once to verify boot (creates/ensures the SQLite schema natively in ~40 ms; 17 tables on a fresh database). Native boot does not run Alembic and does not alter existing tables; for a migration-managed database run Alembic against the actual DB path first (see `../DEPLOY.md` §7):
 
 ```bash
 set -a; source ~/.config/simple-lcp/env; set +a
@@ -248,7 +248,7 @@ curl -sf http://127.0.0.1:8734/coder/v1/chat/completions \
   export OPENAI_BASE_URL="http://127.0.0.1:8734/coder/v1"
   export OPENAI_API_KEY="lcp-..."
   ```
-- **OpenCode / Hermes / Codex / Aider:** Set provider `base_url` to `http://127.0.0.1:8734/<profile>/v1` and API key to `lcp-...`. Pass `x-opencode-session` if supported to enable conversation grouping and Turn-1 tier caching.
+- **OpenCode / Hermes / Codex / Aider:** Set provider `base_url` to `http://127.0.0.1:8734/<profile>/v1` and API key to `lcp-...`. Any supported session header (or body `session_id`) enables conversation grouping; requests without one are matched by stored message history. Smart Routing classification is cached by request input, not per conversation.
 - **VS Code Copilot LLM Gateway:** Point the gateway URL at `http://127.0.0.1:8734` — `/v1/models` advertises every configured profile and its context window automatically.
 - **Desktop Status Bar (Quickshell / Waybar):** Poll `GET http://127.0.0.1:8734/api/status/bar` with `Authorization: Bearer <LCP_ADMIN_TOKEN>` every 10–30 seconds.
 
@@ -263,7 +263,7 @@ Before declaring setup complete, verify **every** item below:
 - [ ] All 6 UI pages (`/`, `/traffic`, `/spend`, `/profiles`, `/providers`, `/settings`) return HTTP `200` when authenticated (and redirect to `/admin` when unauthenticated).
 - [ ] One real proxy request to `POST /<profile>/v1/chat/completions` succeeds with a virtual `lcp-...` key, and appears in **Traffic → Requests** with non-zero tokens.
 - [ ] `.env` (and `host-paths.env` / `.env.*-oidc` if created) are mode `600` and gitignored (`git status` shows none of them untracked).
-- [ ] If upgrading from a pre-`042` installation: an online SQLite backup (`costs.db.pre-042.bak`) was taken before upgrading, and `alembic current` reports `044 (head)`.
+- [ ] If upgrading an existing installation: an online SQLite backup was taken before upgrading, and `alembic current` reports `046 (head)` (container startup runs `alembic upgrade head`). Note `042` is irreversible (drops retired tables) — keep the pre-upgrade backup for rollback.
 
 ---
 
@@ -274,7 +274,7 @@ Finish your setup with a concise handoff message containing:
 1. **Dashboard URL:** `http://localhost:8734` (log in at `/admin` using `LCP_ADMIN_TOKEN` stored in `<path-to-.env>`).
 2. **Configured Providers:** table of provider name, type, models, and live test status.
 3. **Configured Profiles:** table of profile name, endpoint URL (`/<profile>/v1`), routing mode (`Static` / `Auto Tier` / `Auto Intent`), budget cap, and client key prefix.
-4. **Backup Reminder:** remind the owner that `/app/data` (specifically `costs.db`) plus `LCP_SECRET_KEY` in `.env` are the entire state to back up.
+4. **Backup Reminder:** remind the owner that `/app/data` (specifically `costs.db`) plus `LCP_SECRET_KEY` in `.env` are the entire state to back up, and that the safe online copy is the SQLite backup API rather than `cp` of a live file.
 
 ---
 
@@ -287,3 +287,4 @@ Finish your setup with a concise handoff message containing:
 - **NEVER commit `.env`, `host-paths.env`, `.env.*-oidc`, real host paths, or API keys** to git.
 - **NEVER run `docker compose down -v`** on an existing installation — `-v` destroys the database volume.
 - **NEVER skip the online SQLite backup** before upgrading an existing production database across Alembic migrations.
+- **NEVER drop conversation payload tables or delete `conv_payloads` blobs** while any message references them; before downgrading from `LCP_CONVERSATION_STORAGE=compressed`, hydrate and verify a backup.

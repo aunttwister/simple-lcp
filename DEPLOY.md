@@ -95,9 +95,10 @@ re-entered and every session is invalidated.
 
 ### Native Python / `systemd --user` (zero Docker)
 
-`[VERIFIED]` `src/main.py` initializes all 14 SQLite tables natively on boot (~37 ms startup) so
-you can run `simple-lcp` directly on a Linux workstation, mini-PC, or Omarchy desktop without
-Docker:
+`[VERIFIED]` `src/main.py` initializes/ensures the SQLite schema natively on boot (~37 ms
+startup; 17 tables on a fresh database, including the conversation payload tables) so you can run
+`simple-lcp` directly on a Linux workstation, mini-PC, or Omarchy desktop without Docker. Native
+boot does **not** run Alembic and does not alter existing tables; see §7 for migration handling.
 
 ```bash
 python3 -m venv ~/.local/share/simple-lcp/venv
@@ -209,7 +210,7 @@ and the pages would render "no data", which is indistinguishable from a genuinel
 
 | variable | mount target | readers in `src/` | notes |
 |---|---|---|---|
-| `LCP_HOST_DATA_DIR` | `/app/data` | 6 | the real state: SQLite, tiktoken cache, avatars |
+| `LCP_HOST_DATA_DIR` | `/app/data` | 6 | the real state: SQLite, tiktoken cache, avatars, optional fallback secret key |
 | `LCP_HOST_MODULES_DIR` | `/opt/lcp-modules` | 5 | optional-module install target |
 | `LCP_HOST_PROFILES_DIR` | `/app/profiles` | 2 | read via `LCP_PROFILES_DIR`; the Profiles page |
 | `LCP_HOST_WORK_TREE` | `/app/work-tree` | **0** | reserved; the Work surface was cut (CUR-222) |
@@ -243,9 +244,11 @@ facts rather than inventing:
 - **State is one directory:** `/app/data`, holding `costs.db` (SQLite), `tiktoken_cache/`,
   `avatars/`, and possibly `.lcp_secret_key`. Back that up; nothing else is state.
   `/opt/lcp-modules` is a cache — safe to lose, expensive to rebuild.
-- **Startup runs migrations:** `alembic upgrade head && python3 -m src.main`. Do not add a
-  separate migration job unless you also stop the app migrating, or two replicas race one SQLite
-  file.
+- **Startup runs migrations (container):** the image command is
+  `alembic upgrade head && python3 -m src.main`, so every start applies pending migrations. Do not
+  add a separate migration job unless you also stop the app migrating, or two replicas race one
+  SQLite file. Native `python -m src.main` creates missing tables with SQLAlchemy/create_all and
+  does not run Alembic.
 - **`replicas: 1`.** SQLite plus local caches means two replicas are two datasets. More than one
   instance requires separate volumes, separate admin tokens, and no shared spend totals.
 - **Probes:** liveness `GET /health` (unauthenticated, expects 200). Readiness: the same, plus the
@@ -277,6 +280,11 @@ facts rather than inventing:
 | `max_output_tokens` looks wrong or absent for a model on the `agy_acp` wire | that wire sends no output-ceiling parameter; agy decides when to stop, so the value is `null` (not a control the caller has). It is display-only and never enforced | nothing to fix — `null` is the measurement. A positive number here would be an invented placeholder (CUR-408) |
 | a page renders empty | empty estate, not a bug | check the mount table in §4 |
 | write to `/app/work-tree` fails | mounted read-only by design | there is no writable work path; the cron spool was removed |
+| `invalid LCP_CONVERSATION_STORAGE mode` | storage mode is not `legacy`, `dual` or `compressed` | set a valid value in `.env` and restart |
+| transcript read fails with a payload/corruption error | missing/corrupt compressed payload, orphan ref or inline/ref mismatch | stop writes, restore from backup or run `scripts/conv_payloads.py --db PATH verify`; never delete payload blobs |
+| `database is locked` bursts under write load | SQLite write contention | raise `LCP_DB_WRITE_RETRIES` (default 5, max 20) or `LCP_DB_WRITE_BACKOFF_MS` (default 200, capped 5000 ms); request accounting retries bounded with backoff |
+| conversation not grouped across requests | client sends no supported session header/body key, or headerless history has no unique anchor | send a supported session header (e.g. `x-session-id`, `x-opencode-session`) or body `session_id`; see `content/docs/conversations.md` |
+| conversation turn missing with a normal response | capture is fail-open and skips system messages and ephemeral side-channel turns | check logs for `capture_failed`; the request itself is not failed by capture |
 
 ---
 
@@ -285,8 +293,21 @@ facts rather than inventing:
 - **Config is data, not files.** UI edits persist in the `settings` table and survive restarts.
   There is no `gateway.yaml` and no hot reload; settings are read per request, so a UI edit takes
   effect immediately, but a value pinned into `environment:` at container creation does not.
-- **Backup** is a copy of the data directory. `sqlite3 costs.db ".backup /tmp/x.db"` is the safe
-  online form; `cp` of a live SQLite file can capture a torn write.
+- **Backup** is a copy of the data directory. Use the SQLite online backup API
+  (`sqlite3 costs.db ".backup /tmp/x.db"`, or Python `sqlite3.Connection.backup` when the sqlite3
+  CLI is not installed); `cp` of a live SQLite file can miss the WAL and capture a torn write.
+  The container does not install the `sqlite3` CLI, so use `python3` inside the container for a
+  quickstart volume, e.g.
+  `docker compose -f docker-compose.quickstart.yml exec lcp python3 -c "import sqlite3; s=sqlite3.connect('/app/data/costs.db'); d=sqlite3.connect('/app/data/costs.db.pre-upgrade.bak'); s.backup(d); d.close(); s.close()"`.
+- **Conversation storage modes:** `LCP_CONVERSATION_STORAGE=legacy|dual|compressed` (default
+  `legacy`). `dual` writes inline fields plus compressed refs and verifies they decode equal;
+  `compressed` writes zstd payloads into `conv_payloads`/`conv_payload_refs` and leaves inline
+  `content`/`tool_calls`/`reasoning` NULL. Reads verify codec, sizes, digest and UTF-8 and raise on
+  corruption. Before downgrading from `compressed`, run
+  `scripts/conv_payloads.py --db PATH hydrate` (and `verify`), or keep the pre-change backup. The
+  payload tables are created idempotently at boot, not by an Alembic migration. Maintenance CLI:
+  `scripts/conv_payloads.py --db PATH {backfill|verify|reclaim|hydrate}` (bounded; `--max-batches 0`
+  runs to completion, default one batch and prints `next_after`).
 - **Do not run `docker compose down -v`** on a deployment you want to keep — `-v` deletes the
   volumes, which is the entire database.
 - **Upgrading (including pre-042 → 042):** Take an online backup first

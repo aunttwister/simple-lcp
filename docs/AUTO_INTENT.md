@@ -16,8 +16,7 @@ classifier call, and what the gateway does with the response. For the user-facin
    The cache key covers classification INPUT only — profile, mode, prompt version, text,
    labels, descriptions, classifier backend/provider/model. It never includes conversation id,
    timestamps, balances, capacity or provider health. The old Turn-1 conversation-sticky cache
-   is gone; `get_cached_intent`/`set_cached_intent` remain as deprecated no-ops.
-   Failed classifications are not cached.
+   is gone. Failed classifications are not cached.
 3. **Classification is separate from governance.** On every request — cache hit or miss — the
    chain is put through `routing_governance.apply_hard_constraints`: unregistered/disabled
    providers, open circuit breakers (keyed on the RESOLVED provider base URL, fixing the old

@@ -83,19 +83,6 @@ def benchmark_model_name(logical: str, db_path: str = "data/costs.db") -> str:  
     return logical_model_name(logical)
 
 
-def provider_model_name(logical: str, provider: str, db_path: str = "data/costs.db") -> str:  # noqa: ARG001
-    """Return the model identifier as configured."""
-    return logical
-
-
-def invalidate_registry_cache() -> None:
-    """No-op hook retained for callers after removing the MDM registry cache."""
-
-
-def invalidate_router_matrix() -> None:
-    """No-op hook retained for callers after removing the capability matrix."""
-
-
 # ── Classification rationale dataclass ───────────────────────────────────────
 
 
@@ -137,29 +124,6 @@ class CapabilityRouter:
 
     def load_matrix(self) -> dict[str, dict[str, float]]:
         return {}
-
-    def invalidate_matrix(self) -> None:
-        pass
-
-    def _has_profile_override(self, profile: str) -> bool:
-        try:
-            from .smart_routing import get_profile_smart_config
-            from .config import get_config
-            cfg = get_profile_smart_config(get_config(), profile)
-            return cfg.get("mode") != "static"
-        except Exception:  # noqa: BLE001
-            return False
-
-    def _effective_policy(self, config: Optional[object] = None,
-                          profile: Optional[str] = None) -> tuple[str, float]:
-        if config is not None and profile:
-            try:
-                from .smart_routing import get_profile_smart_config
-                sc = get_profile_smart_config(config, profile)
-                return sc.get("mode", "static"), 0.0
-            except Exception:  # noqa: BLE001
-                pass
-        return "static", 0.0
 
     def is_enabled(self, config: Optional[object] = None,
                    profile: Optional[str] = None) -> bool:
@@ -707,11 +671,6 @@ def init_router(db_path: str = "data/costs.db", enabled: bool = False,
     global _dynamic_router
     _dynamic_router = CapabilityRouter(enabled=enabled, db_path=db_path, cost_bias=cost_bias)
     return _dynamic_router
-
-
-def sync_router_enabled_from_settings() -> bool:
-    """Backward-compatible helper; Smart Routing reads per-profile mode from config."""
-    return False
 
 
 class RouterComponent(Component):

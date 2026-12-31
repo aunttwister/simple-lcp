@@ -165,3 +165,32 @@ def test_polluted_stored_order_does_not_reappend_history(store):
     ]
     assert conv_store.append_messages("c1", incoming, origin="capture") == 1
     assert conv_store.read_messages("c1")[-1]["content"] == "u3"
+
+
+def test_compacted_history_replay_with_same_tool_ids_is_skipped(store):
+    """Compaction replaces old content but keeps tool ids: append only new turns."""
+    original = [
+        {"role": "user", "content": "start"},
+        {"role": "assistant", "content": "", "tool_calls": _tc('{"command":"old"}')},
+        {"role": "tool", "content": "old result", "tool_call_id": "call_1"},
+    ]
+    assert conv_store.append_messages("c1", original, origin="capture") == 3
+    replay = [
+        {"role": "user", "content": "start"},
+        {"role": "assistant", "content": "Waiting for tool results.",
+         "tool_calls": _tc('{"command":"old"}')},
+        {"role": "tool", "content": "[collapsed 1 tool call (bash)]",
+         "tool_call_id": "call_1"},
+        {"role": "user", "content": "next"},
+        {"role": "assistant", "content": "",
+         "tool_calls": [{"id": "call_2", "type": "function",
+                         "function": {"name": "bash",
+                                      "arguments": '{"command":"new"}'}}]},
+        {"role": "tool", "content": "new result", "tool_call_id": "call_2"},
+    ]
+    assert conv_store.append_messages("c1", replay, origin="capture") == 3
+    rows = conv_store.read_messages("c1")
+    assert [r["content"] for r in rows if r["role"] == "tool"] == [
+        "old result", "new result"]
+    assert [r["content"] for r in rows if r["role"] == "user"] == [
+        "start", "next"]

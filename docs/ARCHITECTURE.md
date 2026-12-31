@@ -22,7 +22,7 @@ Everything in the UI, HTTP API, and database maps cleanly to six core entities:
 | **Provider** | An upstream or local LLM endpoint (`api_base`, declared models, vendor `type`, encrypted API key, live circuit-breaker health) | `settings` (`gateway_config:providers`), `provider_credentials`, `provider_types`, `provider_health`, `failover_events` |
 | **Profile** | A named routing lane (`/<profile>/v1/...`) owning an ordered `(provider, model)` chain, Smart Routing mode, tool blocklist, budget, and scoped virtual API keys | `settings` (`gateway_config:profiles`, `gateway_config:dynamic_routing`), `api_keys`, `budgets` |
 | **Request** | A single proxied completion call with token counts, prompt-cache hit/miss tokens, computed USD cost, latency, error type, blocked tools, and optional agent provenance | `requests` |
-| **Conversation** | A multi-turn session grouped by client session header (`x-opencode-session`) with captured messages and optional AI-generated titles | `conversations`, `conv_messages` |
+| **Conversation** | A multi-turn session identified from a supported session header, or a session key in the JSON body, or a profile-scoped match on stored message history; captured messages plus optional AI-generated titles | `conversations`, `conv_messages`, `conv_anchors` |
 | **Spend & Alert** | Budget caps (`log` or hard `block` 429), deduplicated firing/resolved alerts with webhook dispatch, and scraped provider balance/subscription caches | `budgets`, `alerts`, `cost_plugin_cache` |
 | **Setting & Audit** | Runtime configuration blobs, global Smart Routing classifier, conversation titling schedule, and redacted control-plane change history | `settings`, `audit_logs`, `routing_decisions` |
 
@@ -48,8 +48,8 @@ flowchart LR
 3. **Tool policy enforcement (`src/api/request_pipeline.py`):** Any tool named in the profile's `forbidden_tools` list is stripped from the outbound `tools` array and recorded on the request row (`tools_blocked`).
 4. **3-Mode Smart Routing (`src/api/router.py`, `src/api/smart_routing.py`):**
    - `static`: walks the profile's chain in exact configured order.
-   - `auto_tier`: classifies Turn 1 effort (`trivial` / `standard` / `complex`) via the global classifier configured in **Settings**, caches the tier per `(profile, conversation_id)` in a bounded LRU cache, and routes to the model mapped to that tier (with full chain failover behind it).
-   - `auto_intent`: same Turn-1 call/cache/fail-open path, but the closed label set is the profile's user-defined `{intent: model}` map. The classifier returns a percentage ranking plus a proposed intent; LCP routes to the proposed intent's model, persists the proposal to `routing_decisions.base_intent` (full ranking in `semantic_json`), and the UI recommends one-click `prefer` rules for the most-frequently proposed intents. An optional margin gate keeps the static head when the top two intents are too close.
+   - `auto_tier`: classifies request effort (`trivial` / `standard` / `complex`) via the global classifier configured in **Settings**, using a request-scoped classification cache (bounded LRU: 300 s TTL, 8192 entries, single-flight; keyed by classification input — profile, mode, prompt version, text, labels, descriptions, classifier backend/provider/model — never by conversation id), and routes to the model mapped to that tier (with full chain failover behind it).
+   - `auto_intent`: same request-scoped call/cache/fail-open path, but the closed label set is the profile's user-defined `{intent: model}` map. The classifier returns a percentage ranking plus a proposed intent; LCP routes to the proposed intent's model, persists the proposal to `routing_decisions.base_intent` (full ranking in `semantic_json`), and the UI recommends one-click `prefer` rules for the most-frequently proposed intents. Governance constraints and the optional margin gate are re-evaluated on every request, cache hit or miss.
 5. **Context pre-flight (`src/api/router.py`):** Counts tokens (using cached `tiktoken` vocabularies) and checks against `config.model_limits[model].context_window` minus an 8,192-token output reserve.
 6. **Wire translation (`src/api/wire_anthropic.py`):** Automatically translates OpenAI chat-completions bodies and SSE streams to/from the Anthropic Messages API (`/messages`) when targeting Claude models, while streaming OpenAI-compatible providers natively.
 7. **Failover & circuit breaker (`src/api/circuit_breaker.py`):** Errors, timeouts, and 5xx/429 responses fail over to the next step in the resolved chain, record `failover_events`, and update persisted `provider_health` state (`healthy` → `degraded` → `dead` with cooldown probing).
@@ -99,7 +99,9 @@ src/
 │   ├── cost_plugins/        # Provider plugins (deepseek, opencode, commandcode, anthropic, llamacpp)
 │   ├── reasoning_store.py   # DeepSeek thinking-mode reasoning_content capture & rehydration
 │   ├── alert_manager.py     # Deduplicated alerting + webhook dispatch
-│   ├── conv_store.py        # Conversation transcript store
+│   ├── conv_store.py        # Conversation transcript capture, identity & storage modes
+│   ├── conv_payloads.py     # Content-addressed zstd payload store + offline maintenance CLI
+│   ├── classification_cache.py # Request-scoped classification LRU/TTL cache
 │   ├── conv_titler.py       # Scheduled & on-demand conversation titling
 │   ├── evidence_export.py   # Ed25519-signed compliance evidence bundle generator
 │   ├── admin_auth.py        # Break-glass token login & HMAC session cookies
@@ -129,9 +131,9 @@ src/
 
 ---
 
-## 6. Database Schema (14 Active Tables, Alembic `044`)
+## 6. Database Schema (17 Tables, Alembic `046`)
 
-All migrations live under `alembic/versions/` and converge to a single head (`044`). On native non-Docker boots, `src/main.py` also ensures all active tables exist idempotently.
+All migrations live under `alembic/versions/` and converge to a single head (`046`). On native non-Docker boots, `src/main.py` calls `Base.metadata.create_all` and the conversation-store setup, which create missing tables idempotently; they do not run Alembic or alter existing tables.
 
 | Table | Purpose |
 |---|---|
@@ -147,7 +149,10 @@ All migrations live under `alembic/versions/` and converge to a single head (`04
 | `cost_plugin_cache` | Cached background scrape results for provider balances & subscriptions |
 | `routing_decisions` | Auditable log of Smart Routing selections (mode, effort tier, chosen vs original step) |
 | `conversations` | Conversation index (profile, title, summary, call/token/cost rollups) |
-| `conv_messages` | Captured per-turn user/assistant/tool messages |
+| `conv_messages` | Captured per-turn user/assistant/tool messages (`content` capped at 64 KiB with `content_len`/`truncated`) |
+| `conv_anchors` | Profile-scoped message hashes for headerless conversation matching |
+| `conv_payloads` | Content-addressed zstd-compressed `content`/`tool_calls`/`reasoning` payload blobs (SHA-256) |
+| `conv_payload_refs` | Per-message occurrence refs to payload digests; reads verify and decode them |
 | `audit_logs` | Redacted control-plane mutation log (actor, action, detail, IP) |
 
 ---

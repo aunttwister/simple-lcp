@@ -11,8 +11,8 @@ Choose a mode per profile on **Profiles → `<profile>` → Chain & Routing**:
 | Mode | Extra AI Call? | How it picks the step | Best for |
 |---|---|---|---|
 | **Static** | None | Follows your ordered chain from step #1 down, failing over on errors/timeouts. | Deterministic workloads, single-model lanes, strict compliance |
-| **Auto Tier** | 1 tiny call on Turn 1 | Classifies the prompt's effort level (`trivial` · `standard` · `complex`) via your global classifier model, caches the tier for the conversation, and routes to the model mapped to that tier. | Cost optimization across mixed daily chat, coding, and deep reasoning |
-| **Auto Intent** | 1 ranked call on Turn 1 | Sends **your own intents** to the classifier, which returns a percentage ranking plus a *proposed* intent; routes to the model mapped to the proposed intent, caches it for the conversation, and recommends rules for the intents proposed most often. | Profiles whose work splits into a few well-defined task types you want to route by name |
+| **Auto Tier** | 1 tiny call per distinct classification input | Classifies the prompt's effort level (`trivial` · `standard` · `complex`) via your global classifier model, caches the classification by input (300 s TTL, bounded LRU), and routes to the model mapped to that tier. | Cost optimization across mixed daily chat, coding, and deep reasoning |
+| **Auto Intent** | 1 ranked call per distinct classification input | Sends **your own intents** to the classifier, which returns a percentage ranking plus a *proposed* intent; routes to the model mapped to the proposed intent, caches the classification by input, and recommends rules for the intents proposed most often. | Profiles whose work splits into a few well-defined task types you want to route by name |
 
 > Every mode respects the **circuit breaker**, **context-window pre-flight checks**, and **automatic chain failover**. Even if a classifier fails or times out, routing fails open to `standard` (or step #1) — never breaking inference.
 
@@ -21,18 +21,18 @@ Choose a mode per profile on **Profiles → `<profile>` → Chain & Routing**:
 ## 2. How `Auto Tier` Works Under the Hood
 
 1. **Structural signals (0 ms):** Before calling any model, LCP inspects the request for structural cues (`vision` images attached, `has_tools`, short follow-ups) and evaluates any explicit deterministic `block` / `prefer` rules.
-2. **Turn-1 Conversation Cache:** If the request carries a session ID (`x-opencode-session`) and LCP already classified Turn 1 for `(profile, conversation_id)`, LCP reuses the cached tier with **0 ms overhead** and **0 extra tokens** for the rest of the conversation.
-3. **Closed-Set Turn-1 Classification:** On a fresh conversation, LCP builds the **exact closed label set** for that profile before calling the global **Routing classifier** configured in **Settings**:
+2. **Request-Scoped Classification Cache:** The classification result is cached in a bounded process-local LRU (default 300 s TTL, 8192 entries, single-flight) keyed by classification **input only** — profile, mode, prompt version, extracted text, allowed labels, label descriptions and classifier backend/provider/model. It never includes conversation id, timestamps, balances, capacity or provider health, so a follow-up instruction in the same conversation is re-classified while a repeated identical instruction reuses the cached result without another classifier call.
+3. **Closed-Set Classification:** On a cache miss, LCP builds the **exact closed label set** for that profile before calling the global **Routing classifier** configured in **Settings**:
    - **Mapped tiers only:** If you only mapped 2 tiers (e.g. `trivial` + `complex` for a binary fast-vs-smart split), the prompt and parser *only* allow those 2 labels — never wasting a pick on an unmapped tier.
    - **Zero-call short-circuit:** If a profile maps ≤1 distinct model and has no custom rule labels, LCP skips the classifier HTTP call completely (0 ms, 0 tokens).
    - **Custom rule labels:** If you define explicit `prefer` / `block` rules with custom `task` labels on an `Auto Tier` profile (e.g. `sql`, `docs`), those exact labels are included in the closed set so the classifier can trigger your rules without bringing back taxonomies or embeddings.
-   - **Strict validation & fail-open:** The classifier prompt (~40 input tokens, `max_tokens: 10`, `temperature: 0`, strict timeout default `1500 ms`, SSRF-checked) requires a single label from that exact list. Any unrecognized output, timeout, or error fails open cleanly to `standard` (or step #1 of the chain).
+   - **Strict validation & fail-open:** The classifier prompt (~40 input tokens, `temperature: 0`, completion budget 900 tokens to accommodate reasoning-capable classifiers, timeout default `5000 ms`, SSRF-checked) requires a single label from that exact list. Any unrecognized output, timeout, or error fails open cleanly to `standard` (or step #1 of the chain).
 4. **Tier → Model → Healthy Provider:** LCP looks up the model you mapped to that tier on the profile's **Chain & Routing** tab, places healthy providers serving that model first (cheapest healthy first), and keeps the rest of the pool behind it as automatic failover.
 5. **Auditability:** Every routing decision is persisted to `routing_decisions` and visible in **Traffic → Decisions** (showing mode, tier, classifier latency, cache hit vs live call, and chosen vs default step).
 
 ### How `Auto Intent` differs
 
-`Auto Intent` reuses the same Turn-1 classifier call, cache, SSRF guard, and fail-open path as `Auto Tier`. Three things change:
+`Auto Intent` reuses the same request-scoped classifier call, cache, SSRF guard, and fail-open path as `Auto Tier`. Three things change:
 
 1. **The label set is yours.** Instead of the fixed `trivial · standard · complex` vocabulary, the closed set is the `{intent: model}` map you define on the profile. Each intent routes to the model you pick for it.
 2. **The reply is a ranking, not one word.** The classifier returns a percentage for *every* intent (e.g. `code: 60`, `qa: 30`, `docs: 10`) plus a `proposed:` line. LCP acts on the argmax (`proposed`) and persists both the proposed intent (`routing_decisions.base_intent`) and the full ranking (`semantic_json`).
@@ -68,10 +68,10 @@ No classifier, no cache, no extra AI call: the same request always walks the sam
 ```mermaid
 flowchart TD
     A[Request arrives] --> B{Structural signals<br/>vision / tools / short follow-up}
-    B --> C{Conversation cached?<br/>x-opencode-session}
-    C -- Turn 2+ --> D[Reuse cached tier<br/>0 ms, 0 tokens]
-    C -- Turn 1 --> E[Build closed label set<br/>mapped tiers + custom rule labels]
-    E --> F[Global classifier call<br/>~40 tok in · max_tokens 10 · temp 0 · 1500 ms]
+    B --> C{Classification input cached?<br/>300 s TTL}
+    C -- hit --> D[Reuse cached classification<br/>0 ms, 0 tokens]
+    C -- miss --> E[Build closed label set<br/>mapped tiers + custom rule labels]
+    E --> F[Global classifier call<br/>~40 tok in · max_tokens 900 · temp 0 · 5000 ms]
     F --> G{Single valid label?}
     G -- yes --> H[Tier: trivial / standard / complex]
     G -- timeout / error / unknown --> I[Fail open to standard<br/>or chain step 1]
@@ -81,16 +81,16 @@ flowchart TD
     J --> K[Serve + record path:<br/>auto_tier / auto_tier_cached / auto_tier_fallback]
 ```
 
-One tiny call per conversation, then 0 ms for every later turn.
+One tiny call per distinct classification input; repeat inputs within the 300 s TTL cost nothing, while a different instruction is classified again.
 
 ### Auto Intent — Turn-1 ranked intents
 
 ```mermaid
 flowchart TD
-    A[Request arrives] --> B{Conversation cached?<br/>x-opencode-session}
-    B -- Turn 2+ --> C[Reuse cached intent<br/>0 ms, 0 tokens]
-    B -- Turn 1 --> D[Build prompt:<br/>profile's intents + % ranking + proposed line]
-    D --> E[Global classifier call<br/>max_tokens 250+60xlabels · temp 0]
+    A[Request arrives] --> B{Classification input cached?<br/>300 s TTL}
+    B -- hit --> C[Reuse cached ranking + proposed intent<br/>0 ms, 0 tokens]
+    B -- miss --> D[Build prompt:<br/>profile's intents + % ranking + proposed line]
+    D --> E[Global classifier call<br/>max_tokens max(900, min(2000, 250+200xlabels)) · temp 0]
     E --> F{finish_reason stop<br/>and parseable content?}
     F -- no: reasoning ate the budget --> G[Fail open to DEFAULT intent<br/>path auto_intent_fallback]
     F -- yes --> H[Parse ranking + proposed winner]
@@ -114,7 +114,7 @@ The full wire reference — exact prompt, request envelope, verbatim response �
 2. Pick a fast, inexpensive `(provider, model)` already registered on your **Providers** page — for example:
    - Local: `ollama / qwen2.5-3b` or `local / glm-flash` (zero marginal cost, ~40–120 ms)
    - Cloud: `deepseek / deepseek-v4-flash`, `openai / gpt-4o-mini`, `google / gemini-2.5-flash-lite`, or `anthropic / claude-haiku`
-3. Set the timeout (default `1500 ms`).
+3. Set the timeout (default `5000 ms`).
 4. Click **Save**, then use the built-in **Test classifier** box with sample prompts (e.g. `"hi there"`, `"write a Python script to parse CSV"`, `"design a distributed consensus protocol"`) to verify latency and classification accuracy live.
 
 ### Step 2 — Enable `Auto Tier` on a profile (`/profiles/<name>`)
@@ -196,6 +196,7 @@ curl -s "http://localhost:8734/api/routing/smart/intent-proposals?profile=coder"
 | Every request lands on `standard` | Classifier timed out, returned an error, or wasn't configured yet | Check **Traffic → Decisions** (`note` column shows the exact fallback reason) and run **Test classifier** in **Settings**. |
 | Classifier fails with SSRF error | Classifier points at a LAN/localhost model server not in `LCP_SSRF_ALLOWLIST` | Add the server's CIDR (e.g. `192.168.1.0/24`) to `LCP_SSRF_ALLOWLIST` in `.env` and restart. |
 | Tier mapped model wasn't selected | The mapped model isn't in the profile's active fallback pool or its provider is tripped/dead | Add the `(provider, model)` step to the profile's **Fallback Pool** or check **Providers → Health & Failovers**. |
-| Turn 2 didn't re-classify | Intentional Turn-1 caching for the conversation | Start a new conversation (new session ID) when switching to a completely different task complexity. |
+| A repeated instruction didn't call the classifier | Intentional request-scoped cache hit within the 300 s TTL (classification input matches) | Wait for the TTL, or change the instruction/labels; the cached classification is shown as `cached` in **Traffic → Decisions** and `classification_source` |
+| A follow-up was routed as the first turn expected | Classification is keyed by request input, not conversation; check that the newest genuine user instruction was extracted and the classifier did not fail open | Inspect the decision row's path (`auto_tier` / `auto_tier_cached` / `auto_intent_cached` / fallback) and `semantic_json`; test the classifier in **Settings** |
 | Auto Intent always takes the static head | Margin gate is suppressing, no intent maps to a pool model, or the classifier errored | Check the `note` in **Traffic → Decisions** (`auto_intent_margin_gate` / `auto_intent_skipped` / `auto_intent_fallback`); lower the gate, confirm each intent maps to a model in the pool, and run **Test classifier**. |
 | Recommended rules is empty | No requests routed through Auto Intent yet, or the DB was cleared | Send a few real requests in Auto Intent mode; proposals are read from `routing_decisions.base_intent`. |

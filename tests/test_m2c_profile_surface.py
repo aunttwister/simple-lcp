@@ -449,11 +449,15 @@ def test_only_a_directory_with_a_config_counts_as_an_agent_profile(agent_root):
 
 
 def test_a_legacy_capitalised_copy_does_not_win_over_the_real_profile(agent_root):
-    legacy = agent_root / "homelab-expert-L2" / "skills"
-    legacy.mkdir(parents=True)
-    (agent_root / "homelab-expert-L2" / "config.yaml").write_text(
+    legacy_root = agent_root / "homelab-expert-L2"
+    (legacy_root / "skills").mkdir(parents=True, exist_ok=True)
+    (legacy_root / "config.yaml").write_text(
         "provider:\n  base_url: http://localhost:8734/l2\n")
     agents = profile_data.agent_profiles(["l2"])
+    # A case-insensitive filesystem cannot hold both names at once, so its
+    # listing collapses them; inject the second entry to exercise the
+    # lowercase-wins preference deterministically on every platform.
+    agents.setdefault("homelab-expert-L2", agents["homelab-expert-l2"])
     assert profile_data.primary_agent_for_lane("l2", agents) == "homelab-expert-l2"
 
 

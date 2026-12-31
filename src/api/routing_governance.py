@@ -105,13 +105,6 @@ def plan_status_of(provider_cfg: Any) -> str:
     return PLAN_STATUS_CANCELLED if raw == PLAN_STATUS_CANCELLED else PLAN_STATUS_ACTIVE
 
 
-def provider_plan_cancelled(config: Any, provider: str) -> bool:
-    """True when *provider*'s plan is marked cancelled in the live config."""
-    providers = getattr(config, "providers", None) or {}
-    pcfg = providers.get(provider) if isinstance(providers, dict) else None
-    return plan_status_of(pcfg) == PLAN_STATUS_CANCELLED
-
-
 @dataclass
 class GovernanceContext:
     """Everything a hard constraint needs, already resolved for one request."""
@@ -131,9 +124,6 @@ class GovernanceResult:
     eligible: list[dict] = field(default_factory=list)
     deprioritised: list[dict] = field(default_factory=list)
     exclusions: list[dict] = field(default_factory=list)
-
-    def as_json(self) -> list[dict]:
-        return list(self.exclusions)
 
     def reason_counts(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -188,29 +178,6 @@ def role_hint_text(hints: Optional[dict]) -> str:
     if not parts:
         return ""
     return "[caller context, hint only: " + " ".join(parts) + "] "
-
-
-def is_trusted_client(remote_addr: Optional[str], api_key_id: Optional[int],
-                      trusted_addrs: Optional[list[str]] = None) -> bool:
-    """A role hint is honoured only from loopback, a configured trusted address, or
-    an authenticated API key. Everything else — including the public proxy path — is
-    untrusted and its headers are ignored."""
-    if api_key_id is not None:
-        return True
-    if not remote_addr:
-        return False
-    addr = str(remote_addr)
-    if addr.startswith("127.") or addr in ("::1", "localhost"):
-        return True
-    for allowed in (trusted_addrs or []):
-        a = str(allowed or "").strip()
-        if not a:
-            continue
-        if a.endswith("*") and addr.startswith(a[:-1]):
-            return True
-        if addr == a:
-            return True
-    return False
 
 
 # ── Constraint helpers ───────────────────────────────────────────────────────

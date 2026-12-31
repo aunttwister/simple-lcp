@@ -1396,26 +1396,6 @@ class _RelayStream:
             close()
 
 
-def _prepend_chunk(reader: Any, head: Any) -> Any:
-    """Re-emit a peeked first chunk as the head of a stream reader, so a
-    quota-inspected (but clean) stream is delivered unchanged after the peek.
-
-    Preserves the ``_RelayStream`` close/upstream_reader contract so the
-    handler's cancel-on-disconnect path still reaches the raw upstream socket.
-    """
-    if head is None:
-        return reader
-    inner = iter(reader)
-    upstream = getattr(reader, "upstream_reader", None)
-
-    def _gen():
-        yield head
-        yield from inner
-
-    wrapped = _RelayStream(_gen(), upstream) if upstream is not None else _gen()
-    return wrapped
-
-
 def _monitored_stream(reader: Any, head: Any, plugin, provider_name: str,
                       base_url: str, profile_name: str, cb) -> Any:
     """Deliver a stream untouched, then audit it once it has been consumed.
@@ -2892,12 +2872,6 @@ def _insert_request_with_retry(session, make_request, *, profile, provider):
             if delay_ms:
                 time.sleep(delay_ms / 1000.0)
     raise RuntimeError("unreachable")
-def _engine_db_path(engine) -> "str | None":
-    """The file behind a SQLAlchemy engine, so identity is read from its own database."""
-    try:
-        return engine.url.database
-    except Exception:  # noqa: BLE001
-        return None
 
 
 def record_cost(engine, profile: str, model: str, provider: str, cost_info: dict,
