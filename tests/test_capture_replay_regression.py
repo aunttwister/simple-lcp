@@ -194,3 +194,145 @@ def test_compacted_history_replay_with_same_tool_ids_is_skipped(store):
         "old result", "new result"]
     assert [r["content"] for r in rows if r["role"] == "user"] == [
         "start", "next"]
+
+
+def _call(call_id: str, arguments: str, name: str = "bash") -> list[dict]:
+    return [{"id": call_id, "type": "function",
+             "function": {"name": name, "arguments": arguments}}]
+
+
+def _history_with_tool() -> list[dict]:
+    return [
+        {"role": "user", "content": "run"},
+        {"role": "assistant", "content": "",
+         "tool_calls": _call("call_1", '{"command":"old"}')},
+        {"role": "tool", "content": "old result", "tool_call_id": "call_1"},
+    ]
+
+
+def test_changed_tool_result_with_same_call_id_is_appended(store):
+    """Same tool_call_id but changed result content is a distinct row."""
+    base = _history_with_tool()
+    assert conv_store.append_messages("c1", base, origin="capture") == 3
+    updated = [
+        base[0],
+        base[1],
+        {"role": "tool", "content": "changed result", "tool_call_id": "call_1"},
+    ]
+    assert conv_store.append_messages("c1", updated, origin="capture") == 1
+    rows = conv_store.read_messages("c1")
+    assert [r["content"] for r in rows if r["role"] == "tool"] == [
+        "old result", "changed result"]
+
+
+def test_same_tool_call_id_different_arguments_is_appended(store):
+    """Reused id with different arguments is a new call and result."""
+    base = _history_with_tool()
+    assert conv_store.append_messages("c1", base, origin="capture") == 3
+    second = base + [
+        {"role": "assistant", "content": "",
+         "tool_calls": _call("call_1", '{"command":"new"}')},
+        {"role": "tool", "content": "new result", "tool_call_id": "call_1"},
+    ]
+    assert conv_store.append_messages("c1", second, origin="capture") == 2
+    rows = conv_store.read_messages("c1")
+    assert [r["content"] for r in rows if r["role"] == "tool"] == [
+        "old result", "new result"]
+    assert [json.loads(r["tool_calls"])[0]["function"]["arguments"]
+            for r in rows if r["role"] == "assistant"] == [
+        '{"command":"old"}', '{"command":"new"}']
+
+
+def test_repeated_identical_tool_turn_is_preserved(store):
+    """A legitimate repeated call/result pair keeps its multiplicity."""
+    base = _history_with_tool()
+    assert conv_store.append_messages("c1", base, origin="capture") == 3
+    repeated = base + base[1:]
+    assert conv_store.append_messages("c1", repeated, origin="capture") == 2
+    rows = conv_store.read_messages("c1")
+    assert [r["role"] for r in rows] == [
+        "user", "assistant", "tool", "assistant", "tool"]
+    assert [r["content"] for r in rows if r["role"] == "tool"] == [
+        "old result", "old result"]
+
+
+def test_second_distinct_tool_result_with_reused_id_is_appended(store):
+    """OMP may reuse a tool_call_id for a later, distinct result."""
+    base = _history_with_tool() + [{"role": "assistant", "content": "done"}]
+    assert conv_store.append_messages("c1", base, origin="capture") == 4
+    later = base + [
+        {"role": "tool", "content": "second result", "tool_call_id": "call_1"},
+    ]
+    assert conv_store.append_messages("c1", later, origin="capture") == 1
+    rows = conv_store.read_messages("c1")
+    assert [r["content"] for r in rows if r["role"] == "tool"] == [
+        "old result", "second result"]
+
+
+def test_mixed_reused_and_new_calls_append_every_new_turn(store):
+    base = _history_with_tool()
+    assert conv_store.append_messages("c1", base, origin="capture") == 3
+    mixed = base + [
+        {"role": "assistant", "content": "",
+         "tool_calls": _call("call_1", '{"command":"again"}')},
+        {"role": "tool", "content": "again result", "tool_call_id": "call_1"},
+        {"role": "assistant", "content": "",
+         "tool_calls": _call("call_2", '{"command":"next"}')},
+        {"role": "tool", "content": "next result", "tool_call_id": "call_2"},
+    ]
+    assert conv_store.append_messages("c1", mixed, origin="capture") == 4
+    rows = conv_store.read_messages("c1")
+    assert [r["content"] for r in rows if r["role"] == "tool"] == [
+        "old result", "again result", "next result"]
+
+
+def test_sliding_window_with_reused_id_appends_only_new_turns(store):
+    history = _history_with_tool() + [
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "a2"},
+        {"role": "user", "content": "u3"},
+        {"role": "assistant", "content": "a3"},
+    ]
+    assert conv_store.append_messages("c1", history, origin="capture") == 7
+    window = history[-2:] + [
+        {"role": "assistant", "content": "",
+         "tool_calls": _call("call_1", '{"command":"window"}')},
+        {"role": "tool", "content": "window result", "tool_call_id": "call_1"},
+    ]
+    assert conv_store.append_messages("c1", window, origin="capture") == 2
+    rows = conv_store.read_messages("c1")
+    assert len(rows) == 9
+    assert [r["content"] for r in rows[-2:]] == [
+        "", "window result"]
+    assert rows[-1]["tool_call_id"] == "call_1"
+
+
+def test_changed_tool_result_in_compressed_mode_is_stored_losslessly(
+        tmp_path, monkeypatch):
+    import sqlite3
+
+    db = tmp_path / "costs.db"
+    monkeypatch.setattr(conv_store, "db_path", lambda: str(db))
+    monkeypatch.setenv("LCP_CONVERSATION_STORAGE", "compressed")
+    conv_store.ensure_store()
+    base = _history_with_tool()
+    assert conv_store.append_messages("c1", base, origin="capture") == 3
+    updated = [
+        base[0],
+        base[1],
+        {"role": "tool", "content": "changed result", "tool_call_id": "call_1"},
+    ]
+    assert conv_store.append_messages("c1", updated, origin="capture") == 1
+    rows = conv_store.read_messages("c1")
+    assert [r["content"] for r in rows if r["role"] == "tool"] == [
+        "old result", "changed result"]
+    con = sqlite3.connect(str(db))
+    inline = con.execute(
+        "SELECT content FROM conv_messages WHERE conversation_id=? ORDER BY seq",
+        ("c1",)).fetchall()
+    refs = con.execute(
+        "SELECT COUNT(*) FROM conv_payload_refs WHERE conversation_id=?",
+        ("c1",)).fetchone()[0]
+    con.close()
+    assert all(r[0] is None for r in inline)
+    assert refs >= 4

@@ -433,21 +433,23 @@ def _suffix_prefix_overlap(stored_keys: list[set[str]],
 
 def _multiset_surplus(stored_keys: list[set[str]],
                       incoming: list[dict[str, Any]],
-                      incoming_keys: list[set[str]]) -> list[dict[str, Any]]:
+                      incoming_keys: list[set[str]]
+                      ) -> tuple[list[tuple[int, dict[str, Any]]], set[int]]:
     """Incoming rows whose multiplicity exceeds the stored conversation.
 
     Order-independent on purpose: historical capture distortion left stored
     rows out of canonical order (and with replay duplicates). Each incoming
     row consumes one unused stored row; genuine repeats still append once the
-    stored copies are exhausted.
+    stored copies are exhausted. Returns the surplus rows with their incoming
+    positions and the stored positions consumed by exact matches.
     """
     index: dict[str, list[int]] = {}
     for pos, keys in enumerate(stored_keys):
         for key in keys:
             index.setdefault(key, []).append(pos)
     used: set[int] = set()
-    surplus: list[dict[str, Any]] = []
-    for row, keys in zip(incoming, incoming_keys):
+    surplus: list[tuple[int, dict[str, Any]]] = []
+    for i, (row, keys) in enumerate(zip(incoming, incoming_keys)):
         best = None
         for key in keys:
             for p in index.get(key, ()):
@@ -456,10 +458,80 @@ def _multiset_surplus(stored_keys: list[set[str]],
                         best = p
                     break
         if best is None:
-            surplus.append(row)
+            surplus.append((i, row))
         else:
             used.add(best)
-    return surplus
+    return surplus, used
+
+
+def _filter_compaction_rewrites(
+        incoming: list[dict[str, Any]],
+        surplus: list[tuple[int, dict[str, Any]]],
+        stored: list[dict[str, Any]],
+        used: set[int]) -> list[dict[str, Any]]:
+    """Drop rows that only rewrite an already-stored turn during compaction.
+
+    A compaction replay may rewrite an assistant turn and replace its tool
+    result with a placeholder while reusing the same ``tool_call_id``. Exact
+    hashing cannot match those rows, so they look new. Suppress them only when
+    they are rewrites of stored rows that no exact match consumed:
+
+    * an assistant rewrite has the same canonical ``tool_calls`` (same ids,
+      names and arguments) as an unused stored assistant row;
+    * a tool rewrite follows such a suppressed assistant rewrite and shares
+      its ``tool_call_id`` with an unused stored tool row.
+
+    This keeps genuinely distinct turns that reuse a ``tool_call_id`` — changed
+    tool results, different arguments, repeated legitimate turns and sliding
+    windows — because their stored counterparts were consumed by exact matches
+    or their call arguments differ.
+    """
+    suppressed_assistant: set[int] = set()
+    kept: list[dict[str, Any]] = []
+    for idx, m in surplus:
+        role = m.get("role")
+        if role == "assistant":
+            call_ids = _tool_call_ids(m.get("tool_calls"))
+            canonical = _canonical_tool_calls(m.get("tool_calls"))
+            match_pos = None
+            if call_ids and canonical is not None:
+                for pos, srow in enumerate(stored):
+                    if pos in used or srow.get("role") != "assistant":
+                        continue
+                    if _tool_call_ids(srow.get("tool_calls")) != call_ids:
+                        continue
+                    if _canonical_tool_calls(srow.get("tool_calls")) != canonical:
+                        continue
+                    match_pos = pos
+                    break
+            if match_pos is not None:
+                used.add(match_pos)
+                suppressed_assistant.add(idx)
+                continue
+        elif role == "tool":
+            tid = m.get("tool_call_id")
+            if tid is not None:
+                tid = str(tid)
+                previous = None
+                for j in range(idx - 1, -1, -1):
+                    if (incoming[j].get("role") == "assistant"
+                            and tid in _tool_call_ids(incoming[j].get("tool_calls"))):
+                        previous = j
+                        break
+                if previous is not None and previous in suppressed_assistant:
+                    match_pos = None
+                    for pos, srow in enumerate(stored):
+                        if pos in used or srow.get("role") != "tool":
+                            continue
+                        if str(srow.get("tool_call_id") or "") != tid:
+                            continue
+                        match_pos = pos
+                        break
+                    if match_pos is not None:
+                        used.add(match_pos)
+                        continue
+        kept.append(m)
+    return kept
 
 
 def _tool_call_ids(value: Any) -> set[str]:
@@ -610,41 +682,15 @@ def append_messages(conversation_id: str, messages: Iterable[dict[str, Any]],
                                      matching=True)
         stored_keys = [_message_keys(row, incoming=False) for row in stored]
         incoming_keys = [_message_keys(m, incoming=True) for m in prepared]
-        seen_call_ids: set[str] = set()
-        seen_result_ids: set[str] = set()
-        for row in stored:
-            if row.get("role") == "assistant":
-                seen_call_ids.update(_tool_call_ids(row.get("tool_calls")))
-            elif row.get("role") == "tool" and row.get("tool_call_id"):
-                seen_result_ids.add(row["tool_call_id"])
 
         overlap = _suffix_prefix_overlap(stored_keys, incoming_keys)
         if overlap and overlap == len(incoming_keys):
             surplus = []
         else:
-            surplus = _multiset_surplus(stored_keys, prepared, incoming_keys)
-        if not surplus:
-            con.commit()
-            return 0
-        # A harness may replay compacted history whose tool results were replaced
-        # by placeholders (same tool_call_id, different content).  A tool_call_id
-        # identifies a call, so a repeated assistant call id or tool result id is
-        # a replay, not a new turn; only append rows carrying unseen ids.  This
-        # keeps compaction replays from duplicating the whole transcript.
-        filtered: list[dict[str, Any]] = []
-        for m in surplus:
-            call_ids = _tool_call_ids(m.get("tool_calls"))
-            if m.get("role") == "assistant" and call_ids and all(
-                    tid in seen_call_ids for tid in call_ids):
-                continue
-            if m.get("role") == "tool" and m.get("tool_call_id") in seen_result_ids:
-                continue
-            filtered.append(m)
-            if m.get("role") == "assistant":
-                seen_call_ids.update(call_ids)
-            elif m.get("role") == "tool" and m.get("tool_call_id"):
-                seen_result_ids.add(m["tool_call_id"])
-        surplus = filtered
+            surplus_rows, used = _multiset_surplus(
+                stored_keys, prepared, incoming_keys)
+            surplus = _filter_compaction_rewrites(
+                prepared, surplus_rows, stored, used)
         if not surplus:
             con.commit()
             return 0
