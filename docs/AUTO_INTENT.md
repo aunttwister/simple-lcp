@@ -92,7 +92,7 @@ Note the descriptions are generated from the label text, not curated — sharp s
 ```
 
 - URL: the provider's `api_base` + `/chat/completions` (e.g. `https://api.commandcode.ai/provider/v1/chat/completions`).
-- Headers: `Content-Type: application/json`, `User-Agent: simple-lcp/0.7` — **the UA is load-bearing**:
+- Headers: `Content-Type: application/json`, `User-Agent: simple-lcp/0.8` — **the UA is load-bearing**:
   Cloudflare-fronted providers answer urllib's default `Python-urllib/x.y` with `403 / error 1010`
   before auth is evaluated.
 - `max_tokens = min(1000, 250 + 60 × len(labels))`. Reasoning-capable classifiers burn the budget on

@@ -5,6 +5,40 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.0] — Conversation storage, usability, and readiness hardening
+
+### Added
+- **Harness-agnostic conversation capture.** Conversation identity is resolved from
+  explicit LCP headers, common harness session headers or body keys, and finally
+  message-history anchors when a client sends no identifier.
+- **Lossless compressed conversation payload storage.** Content-addressed `zstd`
+  payloads with byte-verified reads, occurrence-preserving deduplication, and
+  `legacy` / `dual` / `compressed` migration modes.
+- **Public documentation and website publishing.** Markdown files under `content/docs`
+  and `content/blog` are rendered into standalone pages and served through the LCP
+  website artifact, including generated documentation hubs and a static GitHub Pages
+  publishing path.
+- **Reorganized admin navigation and UX.** Consolidated navigation, consistent page
+  vocabulary and components, live provider/budget health indicators, responsive
+  mobile layout fixes, and removal of duplicate or unreachable controls.
+- **Hardened backup and restore tooling.** Isolated restore drills with manifest,
+  schema, ledger, payload, digest, and corruption negative-control checks.
+
+### Fixed
+- **Compaction replay capture.** Canonical tool-call matching now handles streamed
+  and client-echoed argument formatting. Changed assistant text or changed tool
+  results that reuse a tool-call ID are preserved; only explicitly bracketed
+  compaction placeholders are collapsed. Ephemeral prediction/recap turns and old
+  side-channel marker text in normal history no longer pollute or suppress capture.
+- **Streaming failover and accounting.** Client disconnects are distinguished from
+  empty provider turns; completed empty streams fail over and record an empty-response
+  failure, while partial client-cancelled streams remain successful and carry a
+  `ClientDisconnectedError` marker instead of silently looking like zero-token success.
+- **SQLite accounting under contention.** Locked write transactions retry with bounded
+  backoff, reducing missing cost rows during maintenance and concurrent load.
+- **Test and documentation portability.** Corrected checkout-dependent test paths,
+  explicit integration-test gating, and stale API/setup documentation.
+
 ## [0.7.0] — Auto Intent: ranked user intents as a third Smart Routing mode
 
 ### Added

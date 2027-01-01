@@ -32,7 +32,7 @@ from ..logging_config import get_logger
 
 #: Cloudflare rejects urllib's default UA with HTTP 403 on chatgpt.com; an
 #: honest product UA passes (verified 2026-12-20: 200, 45 KB).
-_USER_AGENT = "simple-lcp/0.7 (+codex-install)"
+_USER_AGENT = "simple-lcp/0.8 (+codex-install)"
 
 logger = get_logger("lcp.tools.codex")
 
