@@ -4,6 +4,19 @@
 
 Add `content/docs/slug.md` or `content/blog/YYYY-MM-DD-slug.md` at the repository root. Start with `# Title`, a blank line, then Markdown. Use lowercase ASCII letters, digits, underscores and hyphens in filenames. Push to `main` to publish. Docs sort by filename; posts sort newest filename first. Raw HTML renders as text. Only the public Pages build includes these articles, not the gateway's bundled `/welcome/`.
 
+Articles may add optional front matter before the title:
+
+```text
+---
+description: One-sentence description for search and social cards.
+date: 2027-01-02
+author: LCP
+---
+# Title
+```
+
+If `description` is omitted, the publisher derives it from the article body. The publisher validates the slug and unique title, emits canonical/Open Graph/Twitter/JSON-LD metadata, and writes `robots.txt`, `sitemap.xml`, and `llms.txt` to the build output. Set the repository variable `SITE_URL` to the fully qualified origin (for example `https://lcp.curci.cc`) to switch canonical URLs and the sitemap without editing pages; the default is `https://aunttwister.github.io/simple-lcp`.
+
 The public marketing page for the control plane, served at `/welcome/` (see
 `handler._serve_landing`). Plain HTML, CSS and ~5 KB of JS — no build step, no
 framework, so it ships inside the existing container image (`COPY landing/`).

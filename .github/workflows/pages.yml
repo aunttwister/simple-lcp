@@ -19,6 +19,8 @@ jobs:
           persist-credentials: false
       - run: python -m pip install markdown-it-py==4.0.0
       - run: python publish.py
+        env:
+          SITE_URL: ${{ vars.SITE_URL || 'https://aunttwister.github.io/simple-lcp' }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
