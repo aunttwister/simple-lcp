@@ -336,3 +336,68 @@ def test_changed_tool_result_in_compressed_mode_is_stored_losslessly(
     con.close()
     assert all(r[0] is None for r in inline)
     assert refs >= 4
+
+
+def test_changed_assistant_and_tool_result_with_same_call_is_appended(store):
+    """A changed assistant text plus changed result is a real new turn, not compaction."""
+    base = _history_with_tool()
+    assert conv_store.append_messages("c1", base, origin="capture") == 3
+    updated = [
+        base[0],
+        {"role": "assistant", "content": "revised explanation",
+         "tool_calls": _call("call_1", '{"command":"old"}')},
+        {"role": "tool", "content": "changed result", "tool_call_id": "call_1"},
+    ]
+    assert conv_store.append_messages("c1", updated, origin="capture") == 2
+    rows = conv_store.read_messages("c1")
+    assert [r["content"] for r in rows if r["role"] == "assistant"] == [
+        "", "revised explanation"]
+    assert [r["content"] for r in rows if r["role"] == "tool"] == [
+        "old result", "changed result"]
+
+
+def test_changed_assistant_text_with_unchanged_result_is_appended(store):
+    """Rewritten assistant text alone must survive when the result is not a placeholder."""
+    base = _history_with_tool()
+    assert conv_store.append_messages("c1", base, origin="capture") == 3
+    updated = [
+        base[0],
+        {"role": "assistant", "content": "revised explanation",
+         "tool_calls": _call("call_1", '{"command":"old"}')},
+        base[2],
+    ]
+    assert conv_store.append_messages("c1", updated, origin="capture") == 1
+    rows = conv_store.read_messages("c1")
+    assert [r["content"] for r in rows if r["role"] == "assistant"] == [
+        "", "revised explanation"]
+    assert [r["content"] for r in rows if r["role"] == "tool"] == ["old result"]
+
+
+def test_compaction_placeholder_result_with_unchanged_assistant_is_skipped(store):
+    """A replayed placeholder result with the same tool id must not duplicate."""
+    base = _history_with_tool()
+    assert conv_store.append_messages("c1", base, origin="capture") == 3
+    replay = [
+        base[0],
+        base[1],
+        {"role": "tool", "content": "[collapsed 1 tool call (bash)]",
+         "tool_call_id": "call_1"},
+    ]
+    assert conv_store.append_messages("c1", replay, origin="capture") == 0
+    rows = conv_store.read_messages("c1")
+    assert [r["content"] for r in rows if r["role"] == "tool"] == ["old result"]
+
+
+def test_bracketed_non_placeholder_result_is_appended(store):
+    """Ordinary bracketed output is not mistaken for a compaction placeholder."""
+    base = _history_with_tool()
+    assert conv_store.append_messages("c1", base, origin="capture") == 3
+    updated = [
+        base[0],
+        base[1],
+        {"role": "tool", "content": "[build] ok", "tool_call_id": "call_1"},
+    ]
+    assert conv_store.append_messages("c1", updated, origin="capture") == 1
+    rows = conv_store.read_messages("c1")
+    assert [r["content"] for r in rows if r["role"] == "tool"] == [
+        "old result", "[build] ok"]

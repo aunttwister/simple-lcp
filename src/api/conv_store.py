@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -464,6 +465,32 @@ def _multiset_surplus(stored_keys: list[set[str]],
     return surplus, used
 
 
+_COMPACTION_PLACEHOLDER_RE = re.compile(
+    r"^\s*\[[^\]\n]*\b(?:collapsed|omitted|truncated|placeholder)\b[^\]\n]*\]\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_compaction_placeholder_tool_result(content: Any) -> bool:
+    """True only for an explicit bracketed compaction placeholder result."""
+    return isinstance(content, str) and bool(
+        _COMPACTION_PLACEHOLDER_RE.match(content))
+
+
+def _paired_tool_rows(incoming: list[dict[str, Any]], assistant_idx: int,
+                      call_ids: set[str]) -> list[tuple[int, dict[str, Any]]]:
+    """Tool results directly following an assistant turn for its call ids."""
+    rows: list[tuple[int, dict[str, Any]]] = []
+    for idx in range(assistant_idx + 1, len(incoming)):
+        row = incoming[idx]
+        role = row.get("role")
+        if role != "tool":
+            break
+        if str(row.get("tool_call_id") or "") in call_ids:
+            rows.append((idx, row))
+    return rows
+
+
 def _filter_compaction_rewrites(
         incoming: list[dict[str, Any]],
         surplus: list[tuple[int, dict[str, Any]]],
@@ -472,19 +499,22 @@ def _filter_compaction_rewrites(
     """Drop rows that only rewrite an already-stored turn during compaction.
 
     A compaction replay may rewrite an assistant turn and replace its tool
-    result with a placeholder while reusing the same ``tool_call_id``. Exact
-    hashing cannot match those rows, so they look new. Suppress them only when
-    they are rewrites of stored rows that no exact match consumed:
+    result with a recognized bracketed placeholder while reusing the same
+    ``tool_call_id``. Exact hashing cannot match those rows, so they look new.
+    Suppress them only when they are rewrites of stored rows that no exact
+    match consumed:
 
     * an assistant rewrite has the same canonical ``tool_calls`` (same ids,
-      names and arguments) as an unused stored assistant row;
-    * a tool rewrite follows such a suppressed assistant rewrite and shares
-      its ``tool_call_id`` with an unused stored tool row.
+      names and arguments) as an unused stored assistant row **and every
+      paired tool result is a recognized compaction placeholder**;
+    * a placeholder tool result follows a suppressed assistant rewrite, or a
+      replayed unchanged assistant, and shares its ``tool_call_id`` with an
+      unused stored tool row.
 
-    This keeps genuinely distinct turns that reuse a ``tool_call_id`` — changed
-    tool results, different arguments, repeated legitimate turns and sliding
-    windows — because their stored counterparts were consumed by exact matches
-    or their call arguments differ.
+    Changed assistant text plus a changed non-placeholder result is a new
+    turn and is preserved. Genuinely distinct turns that reuse a
+    ``tool_call_id`` — changed results, different arguments, repeated
+    legitimate turns and sliding windows — remain lossless.
     """
     suppressed_assistant: set[int] = set()
     kept: list[dict[str, Any]] = []
@@ -505,12 +535,22 @@ def _filter_compaction_rewrites(
                     match_pos = pos
                     break
             if match_pos is not None:
-                used.add(match_pos)
-                suppressed_assistant.add(idx)
-                continue
+                paired = _paired_tool_rows(incoming, idx, call_ids)
+                placeholders = [
+                    _is_compaction_placeholder_tool_result(r.get("content"))
+                    for _, r in paired
+                ]
+                # Suppress only when every paired result is a recognized
+                # compaction placeholder. Changed assistant text plus a real
+                # changed result is a new turn, not a rewrite.
+                if placeholders and all(placeholders):
+                    used.add(match_pos)
+                    suppressed_assistant.add(idx)
+                    continue
         elif role == "tool":
             tid = m.get("tool_call_id")
-            if tid is not None:
+            if (tid is not None
+                    and _is_compaction_placeholder_tool_result(m.get("content"))):
                 tid = str(tid)
                 previous = None
                 for j in range(idx - 1, -1, -1):
@@ -518,7 +558,19 @@ def _filter_compaction_rewrites(
                             and tid in _tool_call_ids(incoming[j].get("tool_calls"))):
                         previous = j
                         break
-                if previous is not None and previous in suppressed_assistant:
+                can_suppress = previous is not None and previous in suppressed_assistant
+                if previous is not None and not can_suppress:
+                    prev = incoming[previous]
+                    prev_ids = _tool_call_ids(prev.get("tool_calls"))
+                    prev_canonical = _canonical_tool_calls(prev.get("tool_calls"))
+                    if prev_canonical is not None:
+                        for pos, srow in enumerate(stored):
+                            if (pos in used and srow.get("role") == "assistant"
+                                    and _canonical_tool_calls(srow.get("tool_calls")) == prev_canonical
+                                    and _tool_call_ids(srow.get("tool_calls")) == prev_ids):
+                                can_suppress = True
+                                break
+                if can_suppress:
                     match_pos = None
                     for pos, srow in enumerate(stored):
                         if pos in used or srow.get("role") != "tool":

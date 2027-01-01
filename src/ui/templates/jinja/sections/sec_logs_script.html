@@ -82,7 +82,8 @@ document.addEventListener('DOMContentLoaded', function () {
           return latency(r.latency_ms);
         }},
         {key: 'success', label: 'Status', cell: function (r) {
-          return r.success ? chip('ok', 'ok') : chip('error', r.error_type || 'error');
+          if (!r.success) return chip('error', r.error_type || 'error');
+          return r.error_type ? chip('partial', r.error_type) : chip('ok', 'ok');
         }},
         {key: 'conversation_id', label: 'Conversation', cell: function (r) {
           if (!r.conversation_id) return '—';

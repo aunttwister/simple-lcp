@@ -1261,9 +1261,11 @@ tbody tr:hover td { background: hsl(var(--secondary) / 0.4); }
 .work-chip-paused { color: #d29922; border-color: #d29922; }
 .work-chip-disabled { color: var(--text-muted, #8b949e); }
 .work-chip-error { color: #f85149; border-color: #f85149; }
+.work-chip-partial { color: #d29922; border-color: #d29922; }
 /* Status survives a monochrome render: dot + word, never colour alone */
 .work-chip-ok::before, .work-chip-active::before { content: "\25CF "; font-size: 0.55rem; vertical-align: 0.08em; }
 .work-chip-error::before { content: "\25CF "; font-size: 0.55rem; vertical-align: 0.08em; }
+.work-chip-partial::before { content: "\25CF "; font-size: 0.55rem; vertical-align: 0.08em; }
 /* Log table: the header stays visible while the panel scrolls */
 .work-scroll .work-table thead th {
   position: sticky; top: 0; z-index: 2;
@@ -3632,6 +3634,7 @@ body.dp-resizing { user-select: none; cursor: col-resize; }
 /* Status survives a monochrome render: dot + word, never colour alone */
 .work-chip-ok::before, .work-chip-active::before { content: "\25CF "; font-size: 0.55rem; vertical-align: 0.08em; }
 .work-chip-error::before { content: "\25CF "; font-size: 0.55rem; vertical-align: 0.08em; }
+.work-chip-partial::before { content: "\25CF "; font-size: 0.55rem; vertical-align: 0.08em; }
 /* Log table: the header stays visible while the panel scrolls */
 .work-scroll .work-table thead th {
   position: sticky; top: 0; z-index: 2;

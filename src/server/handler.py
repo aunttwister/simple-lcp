@@ -1121,10 +1121,20 @@ class LCPHandler(
                         logger.warning("stream_empty_turn_delivered", profile=profile,
                                        provider=provider, model=model,
                                        latency_ms=latency_ms, bytes=len(full_sse))
+                    partial_cancel = bool(client_gone)
+                    ledger_error_type = (
+                        "ProviderEmptyResponseError" if empty_turn else
+                        ("ClientDisconnectedError" if partial_cancel else None)
+                    )
+                    ledger_error_detail = (
+                        "client disconnected mid-stream before final usage"
+                        if partial_cancel else None
+                    )
                     record_cost(self.engine, profile, model, provider, cost_info,
                                 (not empty_turn),
-                                ("ProviderEmptyResponseError" if empty_turn else None),
+                                ledger_error_type,
                                 blocked_tools,
+                                error_detail=ledger_error_detail,
                                 conversation_id=conversation_id,
                                 agent_generated=agent_generated,
                                 agent_identity=agent_identity,

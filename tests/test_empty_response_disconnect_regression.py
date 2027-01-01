@@ -378,7 +378,33 @@ def test_handler_records_one_success_row_for_reasoning_then_client_disconnect(te
     record.assert_called_once()
     # record_cost(engine, profile, model, provider, cost_info, success, error_type, ...)
     assert record.call_args[0][5] is True
-    assert record.call_args[0][6] is None
+    assert record.call_args[0][6] == "ClientDisconnectedError"
+    assert "client disconnected" in (record.call_args.kwargs.get("error_detail") or "")
+
+
+def _content_then_disconnect():
+    yield _sse([ROLE])
+    yield _sse([CONTENT])
+    raise ClientDisconnectedError("client disconnected after partial content")
+
+
+def test_handler_marks_partial_text_disconnect_as_cancelled_not_failed(temp_engine):
+    h, cfg = _streaming_handler(temp_engine)
+    with patch.object(LCPHandler, "config", cfg), \
+         patch.object(LCPHandler, "engine", temp_engine), \
+         patch("src.server.handler.try_chain",
+               return_value=(_content_then_disconnect(), 200, "sparks", "m1")), \
+         patch("src.server.handler.get_prompt_cache") as cache, \
+         patch("src.server.handler.record_cost") as record, \
+         patch("src.server.handler.get_alert_manager"):
+        cache.return_value.get.return_value = None
+        h.do_POST()
+
+    assert h.send_response.call_args[0][0] == 200
+    record.assert_called_once()
+    assert record.call_args[0][5] is True
+    assert record.call_args[0][6] == "ClientDisconnectedError"
+    assert "client disconnected" in (record.call_args.kwargs.get("error_detail") or "")
 
 
 def test_handler_completed_empty_stream_records_one_empty_failure(temp_engine):
